@@ -9,7 +9,7 @@
       "description": "Nodig om muziek te herkennen die de provider nog niet heeft geleerd. Zonder token worden alleen eerder geleerde nummers (lokaal) herkend. AudD is een betaalde dienst met een gratis proefperiode; een token krijg je op https://dashboard.audd.io"
     },
     "discogs_token": {
-      "label": "Discogs persoonlijke toegangstoken",
+      "label": "Discogs persoonlijke toegangstoken (optioneel)",
       "description": "Optioneel. Hiermee leest de provider je platencollectie op Discogs, zodat hij de tracklists van je platen kent. Maak een token op discogs.com onder Settings > Developers > Generate new token. De collectie wordt één keer per dag gelezen. Gegevens afkomstig van Discogs."
     },
     "audio_sources": {

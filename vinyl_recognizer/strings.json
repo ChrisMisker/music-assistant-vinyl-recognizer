@@ -9,7 +9,7 @@
       "description": "Needed to identify music the provider has not learned yet. Without a token only previously learned tracks are recognized (locally). AudD is a paid service with a free trial; get a token at https://dashboard.audd.io"
     },
     "discogs_token": {
-      "label": "Discogs personal access token",
+      "label": "Discogs personal access token (optional)",
       "description": "Optional. Lets the provider read your record collection on Discogs, so it knows the tracklists of your records. Create a token on discogs.com under Settings > Developers > Generate new token. The collection is read once a day. Data provided by Discogs."
     },
     "audio_sources": {

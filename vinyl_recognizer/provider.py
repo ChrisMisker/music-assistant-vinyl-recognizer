@@ -268,7 +268,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 key=CONF_DISCOGS_TOKEN,
                 type=ConfigEntryType.SECURE_STRING,
                 required=False,
-                label="Discogs personal access token",
+                label="Discogs personal access token (optional)",
                 description=(
                     "Optional. Lets the provider read your record collection on Discogs, so it "
                     "knows the tracklists of your records. Create a token on discogs.com under "
