@@ -20,6 +20,10 @@ well, AudD names new tracks meanwhile; see [Shazam](shazam.md).
 Shazam's pauses bother you or it misses many of your records. Use AudD alone if you prefer an
 official API: Shazam's is unofficial.
 
+**A track was learned under the wrong name.** Open the provider's page (*Vinyl Recognizer* in
+Music Assistant's main menu), go to *Learned tracks* and choose *Rename*; or *Forget* it, so the
+next play is identified again. If only one play went wrong, forget that play under *Played*.
+
 **Do I need Discogs?** No. It adds your own records' names and covers and shows the next track at
 once; see [Discogs](discogs.md).
 

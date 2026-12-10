@@ -28,6 +28,9 @@ record it is recognized **on your own server**, without asking any online servic
 - **More than a title.** It knows the track's length and where you are in the song, so Music
   Assistant and players that support it show a progress bar, also after you drop the needle in
   the middle of a track. Records without silence between tracks are handled too.
+- **Its own page in Music Assistant:** what you played (and how it was recognized), the tracks
+  it has learned (rename or forget one), and with Discogs your records with the tracks learned so
+  far. See [The provider's page](#the-providers-page).
 - **Lightweight, also on simple hardware.** Developed on a Home Assistant Blue (a 2019 ARM board).
   It adds two Python packages (SciPy and shazamio-core) and nothing else: no add-on, container,
   machine-learning model or database server. Heavy work runs at low priority, outside Music
@@ -84,6 +87,24 @@ Music Assistant installation:
 
 Updates of the provider come through the Marketplace as well. Settings: [Settings](docs/settings.md).
 
+## The provider's page
+
+Vinyl Recognizer adds a page to Music Assistant's main menu (*Vinyl Recognizer*; Music Assistant
+2.11 from the Nightly of 19 November 2026 or beta 2.11.0b10). It opens in a new tab, with three
+lists:
+
+- **Played:** every track played on your inputs, with when, which record and side (with Discogs),
+  and how it was recognized (locally, Shazam, AudD, or as the next track on the record).
+  Stretches of music that were not recognized are listed too. *Details* shows more: after how many
+  seconds, how many requests, what was learned.
+- **Learned tracks:** everything the provider has learned, with how often it was played and how
+  much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps
+  reaching it), or **forget** it: the next play asks a recognition service again. A single play can
+  be forgotten from *Played*. Only users who may change provider settings can do this.
+- **My records** (with Discogs): your collection, and per record which tracks have been learned.
+
+Opened through Home Assistant, the page opens on Music Assistant's address on your home network.
+
 ## Shazam: unofficial
 
 The provider talks to Shazam the way the Shazam apps do: through Shazam's **unofficial API**, with
@@ -125,6 +146,9 @@ What is **stored**, only on your Music Assistant server (in the provider's data 
   collection's releases and tracklists (deleted when you remove the Discogs token, and records
   you no longer own are removed). When a track shown from your collection could not be confirmed,
   the fingerprints of that one play are kept until it plays again.
+- In the same database, **what you played**: per track or stretch of music, when it played, on
+  which input, what was shown and how it was recognized. It is kept for **one year** and shown
+  only on the provider's page.
 - `speed_calibration.json` (AudD only) and `noise_floor.json`: a few numbers per source, no audio.
 - Debug options (off by default) keep samples or recordings for troubleshooting; they stay on
   your server and are deleted automatically.

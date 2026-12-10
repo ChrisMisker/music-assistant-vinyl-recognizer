@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Vinyl Recognizer</title>
+<style>
+  :root {
+    --bg: #fafafa; --fg: #1d1d1f; --muted: #6e6e73; --line: #e3e3e6; --card: #fff;
+    --accent: #6750a4; --ok: #2e7d32; --warn: #b26a00; --bad: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141416; --fg: #ececef; --muted: #9a9aa2; --line: #2c2c31; --card: #1c1c20;
+      --accent: #b9a6ff; --ok: #81c784; --warn: #ffb74d; --bad: #ef9a9a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg);
+    border-bottom: 1px solid var(--line); padding: 14px 20px 0; }
+  h1 { margin: 0 0 2px; font-size: 20px; }
+  .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  nav { display: flex; gap: 4px; align-items: flex-end; flex-wrap: wrap; }
+  nav button { border: 0; background: none; color: var(--muted); font: inherit; padding: 8px 12px;
+    border-bottom: 2px solid transparent; cursor: pointer; }
+  nav button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+  nav label { margin-left: auto; color: var(--muted); font-size: 13px; padding: 8px 0; cursor: pointer; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px 20px 40px; }
+  .row { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .cover { width: 48px; height: 48px; border-radius: 4px; flex: none; object-fit: cover;
+    background: var(--line); }
+  .grow { flex: 1; min-width: 0; }
+  .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .time { color: var(--muted); font-size: 13px; text-align: right; white-space: nowrap; }
+  .day { margin: 18px 0 2px; font-size: 13px; font-weight: 600; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .04em; }
+  .badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 9px;
+    border: 1px solid var(--line); margin-left: 4px; }
+  .badge.ok { color: var(--ok); border-color: currentColor; }
+  .badge.warn { color: var(--warn); border-color: currentColor; }
+  .details { display: none; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted); margin-top: 3px; white-space: pre-wrap; word-break: break-word; }
+  body.show-details .details { display: block; }
+  .actions { display: flex; gap: 6px; flex: none; }
+  button.small { font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  button.small.danger { color: var(--bad); }
+  .now { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+    margin-bottom: 8px; }
+  .empty, .note { color: var(--muted); padding: 20px 0; }
+  .more { margin: 16px auto; display: block; }
+  input[type="search"], input[type="text"] { font: inherit; padding: 6px 10px; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  input[type="search"] { width: 100%; margin-bottom: 8px; }
+  .tracks { margin: 4px 0 8px 60px; }
+  .tracks .row { padding: 5px 0; }
+  .pos { width: 32px; color: var(--muted); flex: none; }
+  .learned { color: var(--ok); }
+  .notlearned { color: var(--muted); }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--fg);
+    max-width: 420px; width: 90vw; }
+  dialog form { display: grid; gap: 10px; }
+  dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
+  footer a { color: inherit; }
+  .error { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vinyl Recognizer</h1>
+  <div class="subtitle">Your records, recognized and remembered</div>
+  <nav role="tablist">
+    <button role="tab" data-tab="history" aria-selected="true">Played</button>
+    <button role="tab" data-tab="tracks" aria-selected="false">Learned tracks</button>
+    <button role="tab" data-tab="records" aria-selected="false">My records</button>
+    <label><input type="checkbox" id="details"> Details</label>
+  </nav>
+</header>
+<main id="main"></main>
+<dialog id="rename">
+  <form method="dialog">
+    <strong>Rename track</strong>
+    <div class="meta">The old name keeps working: a service that answers with it reaches this track.</div>
+    <input type="text" name="artist" placeholder="Artist" required maxlength="300">
+    <input type="text" name="title" placeholder="Title" required maxlength="300">
+    <div class="buttons">
+      <button class="small" value="cancel" formnovalidate>Cancel</button>
+      <button class="small" value="ok">Rename</button>
+    </div>
+  </form>
+</dialog>
+<script>
+"use strict";
+const main = document.getElementById("main");
+let tab = "history";
+let canEdit = false;
+let discogsOn = false;
+
+document.getElementById("details").addEventListener("change", (e) => {
+  document.body.classList.toggle("show-details", e.target.checked);
+});
+for (const button of document.querySelectorAll("nav button")) {
+  button.addEventListener("click", () => show(button.dataset.tab));
+}
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat()) {
+    if (child === undefined || child === null || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  let data = null;
+  try { data = await response.json(); } catch (err) { data = null; }
+  if (response.status === 410) throw new Error("This page has expired: open it again from Music Assistant.");
+  if (!response.ok) throw new Error((data && data.error) || `Request failed (${response.status})`);
+  return data;
+}
+
+function cover(url) {
+  return url ? el("img", { class: "cover", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
+             : el("div", { class: "cover" });
+}
+function minutes(seconds) {
+  if (seconds === null || seconds === undefined) return "";
+  const s = Math.round(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function clock(unix) {
+  return new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function day(unix) {
+  const date = new Date(unix * 1000);
+  const today = new Date();
+  const yesterday = new Date(Date.now() - 86400000);
+  if (date.toDateString() === today.toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+function dateOf(text) {
+  if (!text) return "";
+  return new Date(String(text).replace(" ", "T") + "Z").toLocaleDateString();
+}
+function bytes(n) {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1e3))} KB`;
+}
+const VIA = {
+  local: "recognized locally",
+  Shazam: "Shazam",
+  AudD: "AudD",
+  Discogs: "next on the record",
+};
+function how(play) {
+  if (!play.via) return el("span", { class: "badge warn" }, "not recognized");
+  const via = play.via.startsWith("local") ? "local" : play.via.split(" ")[0];
+  const label = VIA[via] || play.via;
+  if (play.outcome === "confirmed") return el("span", { class: "badge ok" }, `${label} · confirmed`);
+  if (play.outcome === "not confirmed") return el("span", { class: "badge warn" }, `${label} · not confirmed`);
+  if (play.outcome === "predicted") return el("span", { class: "badge" }, `${label} · not confirmed yet`);
+  return el("span", { class: via === "local" ? "badge ok" : "badge" }, label);
+}
+function showError(err) {
+  main.replaceChildren(el("p", { class: "error" }, err.message));
+}
+function confirmAndPost(question, path, done) {
+  if (!window.confirm(question)) return;
+  api(path, { method: "POST" }).then(done).catch((err) => window.alert(err.message));
+}
+
+async function show(name) {
+  tab = name;
+  for (const button of document.querySelectorAll("nav button")) {
+    button.setAttribute("aria-selected", String(button.dataset.tab === name));
+  }
+  main.replaceChildren(el("p", { class: "note" }, "Loading…"));
+  try {
+    if (name === "history") await showHistory();
+    else if (name === "tracks") await showTracks();
+    else await showRecords();
+  } catch (err) {
+    showError(err);
+  }
+}
+
+// ---------------------------------------------------------------- played
+
+async function showHistory() {
+  const data = await api("api/history");
+  canEdit = data.can_edit;
+  discogsOn = data.discogs;
+  main.replaceChildren();
+  for (const now of data.now_playing) {
+    main.append(el("div", { class: "now" },
+      el("div", { class: "meta" }, `Playing now on ${now.source || "a source"}`),
+      el("div", { class: "name" }, now.title ? `${now.artist} – ${now.title}` : "Listening…")));
+  }
+  if (!data.plays.length) {
+    main.append(el("p", { class: "empty" },
+      "Nothing played yet. Play a record: every track appears here once it has ended."));
+    return;
+  }
+  const list = el("div");
+  main.append(list);
+  appendPlays(list, data.plays, null);
+}
+
+function appendPlays(list, plays, lastDay) {
+  let current = lastDay;
+  for (const play of plays) {
+    const playDay = day(play.started_at);
+    if (playDay !== current) {
+      list.append(el("div", { class: "day" }, playDay));
+      current = playDay;
+    }
+    list.append(playRow(play));
+  }
+  if (plays.length) {
+    const before = plays[plays.length - 1].started_at;
+    const more = el("button", { class: "small more", onclick: async () => {
+      more.remove();
+      try {
+        const data = await api(`api/history?before=${before}`);
+        appendPlays(list, data.plays, current);
+      } catch (err) { window.alert(err.message); }
+    } }, "Show earlier");
+    if (plays.length >= 50) list.append(more);
+  }
+}
+
+function playRow(play) {
+  const recognized = Boolean(play.title);
+  const name = recognized ? `${play.artist || ""} – ${play.title}` : "Unknown music";
+  const parts = [];
+  if (play.album) parts.push(play.album);
+  if (play.position) parts.push(play.position);
+  parts.push(minutes(play.seconds));
+  if (play.source) parts.push(play.source);
+  const details = [
+    play.identified_after !== null && play.identified_after !== undefined
+      ? `recognized after ${Math.round(play.identified_after)} s` : "",
+    `requests to a service: ${play.requests}`,
+    play.learned ? "learned from this play" : "nothing learned from this play",
+    play.details.length_seconds ? `length ${minutes(play.details.length_seconds)}` : "",
+    play.details.song_start_exact ? "song start known" : "",
+    play.details.service_metadata ? `service said: ${play.details.service_metadata.artist} – ${play.details.service_metadata.title}` : "",
+    play.details.records ? `on: ${play.details.records.join("; ")}` : "",
+    `passage ${play.details.passage || play.passage_id.slice(0, 8)}`,
+  ].filter(Boolean).join(" · ");
+  const actions = el("div", { class: "actions" });
+  if (canEdit && play.learned) {
+    actions.append(el("button", { class: "small danger", title: "Forget what this play taught",
+      onclick: () => confirmAndPost(
+        "Forget what was learned from this play? The track stays; only this play's fingerprints go.",
+        `api/plays/${play.passage_id}/forget`, () => show("history")) }, "Forget play"));
+  }
+  return el("div", { class: "row" },
+    cover(play.artwork),
+    el("div", { class: "grow" },
+      el("div", { class: "name" }, name),
+      el("div", { class: "meta" }, parts.join(" · "), " ", how(play)),
+      el("div", { class: "details" }, details)),
+    actions,
+    el("div", { class: "time" }, clock(play.started_at)));
+}
+
+// ---------------------------------------------------------------- learned tracks
+
+async function showTracks() {
+  const data = await api("api/tracks");
+  canEdit = data.can_edit;
+  main.replaceChildren();
+  main.append(el("p", { class: "meta" },
+    `${data.tracks.length} learned tracks · database ${bytes(data.database_bytes)}`));
+  if (!data.tracks.length) {
+    main.append(el("p", { class: "empty" }, "No tracks learned yet."));
+    return;
+  }
+  const search = el("input", { type: "search", placeholder: "Search artist or title" });
+  const list = el("div");
+  main.append(search, list);
+  const render = () => {
+    const q = search.value.trim().toLowerCase();
+    list.replaceChildren(...data.tracks
+      .filter((t) => !q || `${t.artist} ${t.title}`.toLowerCase().includes(q))
+      .map(trackRow));
+  };
+  search.addEventListener("input", render);
+  render();
+}
+
+function trackRow(track) {
+  const parts = [];
+  if (track.album) parts.push(track.album);
+  if (track.duration_seconds) parts.push(minutes(track.duration_seconds));
+  parts.push(track.times_played === 1 ? "played once" : `played ${track.times_played}×`);
+  if (track.last_played) parts.push(`last ${new Date(track.last_played * 1000).toLocaleDateString()}`);
+  const details = [
+    `id ${track.id}`,
+    `${track.kept_plays} plays kept`,
+    `${track.references_count} fingerprint windows`,
+    bytes(track.bytes),
+    `learned ${dateOf(track.created_at)}`,
+    track.aliases ? `${track.aliases} other name(s)` : "",
+  ].filter(Boolean).join(" · ");
+  const actions = el("div", { class: "actions" });
+  if (canEdit) {
+    actions.append(
+      el("button", { class: "small", onclick: () => rename(track) }, "Rename"),
+      el("button", { class: "small danger", onclick: () => confirmAndPost(
+        `Forget “${track.artist} – ${track.title}”? Everything learned of it is deleted; ` +
+        "the next play asks a recognition service again.",
+        `api/tracks/${track.id}/forget`, () => show("tracks")) }, "Forget"));
+  }
+  return el("div", { class: "row" },
+    el("div", { class: "grow" },
+      el("div", { class: "name" }, `${track.artist} – ${track.title}`),
+      el("div", { class: "meta" }, parts.join(" · ")),
+      el("div", { class: "details" }, details)),
+    actions);
+}
+
+function rename(track) {
+  const dialog = document.getElementById("rename");
+  const form = dialog.querySelector("form");
+    const fields = form.elements;
+  fields.namedItem("artist").value = track.artist || "";
+  fields.namedItem("title").value = track.title || "";
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "ok") return;
+    try {
+      await api(`api/tracks/${track.id}/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          artist: fields.namedItem("artist").value,
+          title: fields.namedItem("title").value,
+        }),
+      });
+      show("tracks");
+    } catch (err) {
+      window.alert(err.message);
+    }
+  };
+  dialog.showModal();
+}
+
+// ---------------------------------------------------------------- records
+
+async function showRecords() {
+  const data = await api("api/records");
+  main.replaceChildren();
+  if (!data.discogs) {
+    main.append(el("p", { class: "empty" },
+      "Add a Discogs personal access token in the provider's settings to see your records here, " +
+      "with which tracks have been learned."));
+    return;
+  }
+  if (data.unavailable) {
+    main.append(el("p", { class: "empty" }, "Discogs could not be reached. Try again later."));
+    footer();
+    return;
+  }
+  const learnedTotal = data.records.reduce((n, r) => n + r.learned_count, 0);
+  const trackTotal = data.records.reduce((n, r) => n + r.track_count, 0);
+  main.append(el("p", { class: "meta" },
+    `${data.records.length} records · ${learnedTotal} of ${trackTotal} tracks learned`));
+  const search = el("input", { type: "search", placeholder: "Search records" });
+  const list = el("div");
+  main.append(search, list);
+  const render = () => {
+    const q = search.value.trim().toLowerCase();
+    list.replaceChildren(...data.records
+      .filter((r) => !q || `${r.artist} ${r.title}`.toLowerCase().includes(q))
+      .map(recordRow));
+  };
+  search.addEventListener("input", render);
+  render();
+  footer();
+}
+
+function recordRow(record) {
+  const tracks = el("div", { class: "tracks" });
+  let open = false;
+  const toggle = async () => {
+    open = !open;
+    if (!open) { tracks.replaceChildren(); return; }
+    tracks.replaceChildren(el("div", { class: "meta" }, "Loading…"));
+    try {
+      const full = await api(`api/records/${record.release_id}`);
+      tracks.replaceChildren(...full.tracks.map((t) => el("div", { class: "row" },
+        el("div", { class: "pos" }, t.position),
+        el("div", { class: "grow" },
+          el("div", {}, t.artist && t.artist !== full.artist ? `${t.artist} – ${t.title}` : t.title),
+          el("div", { class: "details" }, t.times_played ? `played ${t.times_played}× on this record` : "")),
+        el("div", { class: "meta" }, minutes(t.duration_seconds)),
+        el("div", { class: t.learned_track_id ? "learned" : "notlearned",
+          title: t.learned_track_id ? "Learned: recognized locally" : "Not learned yet" },
+          t.learned_track_id ? "✓" : "–"))));
+    } catch (err) {
+      tracks.replaceChildren(el("div", { class: "error" }, err.message));
+    }
+  };
+  const parts = [`${record.learned_count} of ${record.track_count} learned`];
+  if (record.year) parts.unshift(String(record.year));
+  if (record.last_played) parts.push(`last played ${new Date(record.last_played * 1000).toLocaleDateString()}`);
+  return el("div", {},
+    el("div", { class: "row", style: "cursor:pointer", onclick: toggle },
+      cover(record.cover_url),
+      el("div", { class: "grow" },
+        el("div", { class: "name" }, `${record.artist} – ${record.title}`),
+        el("div", { class: "meta" }, parts.join(" · ")),
+        el("div", { class: "details" }, `Discogs release ${record.release_id}`))),
+    tracks);
+}
+
+function footer() {
+  main.append(el("footer", {},
+    "This application uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. " +
+    "‘Discogs’ is a trademark of Zink Media, LLC. Data provided by ",
+    el("a", { href: "https://www.discogs.com/", target: "_blank", rel: "noopener" }, "Discogs"), "."));
+}
+
+show("history");
+</script>
+</body>
+</html>

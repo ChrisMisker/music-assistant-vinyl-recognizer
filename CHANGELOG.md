@@ -20,6 +20,9 @@ Music Assistant, and remembers them.
   reads your collection once a day and shows the names and cover of your pressing. When a track
   ends where the record says, the next track on the side is shown as soon as it starts, without
   asking any service. If it ends at another length, one sample confirms it.
+- **Its own page in Music Assistant:** what was played and how it was recognized (kept for a
+  year), the learned tracks (rename or forget one), and with Discogs your records with the tracks
+  learned so far.
 - **Length and position** of the song, also after a needle drop, and track changes on records
   without silence between tracks.
 - **Simple settings:** nothing needs to be filled in. Every live input that allows audio analysis

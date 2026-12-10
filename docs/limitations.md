@@ -43,8 +43,8 @@ These are known and documented on purpose. Some are being worked on.
 - **Artwork is best effort:** from your Discogs record, or from the recognition service (Apple
   Music, Spotify or Deezer). Some recordings have none.
 - **Live audio sources only.** Radio streams without song info are not supported yet.
-- **The learned database can't be edited yet.** You can't view or remove individual learned
-  tracks. The database stays small on its own (at most about two plays of each part of a track are
+- **The learned database can be edited only track by track** on the provider's page (rename,
+  forget a track or one play); merging two tracks is not possible there yet. The database stays small on its own (at most about two plays of each part of a track are
   kept), and it is deleted when you remove the provider.
 
 [Back to the README](../README.md)

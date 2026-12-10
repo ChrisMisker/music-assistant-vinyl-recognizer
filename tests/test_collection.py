@@ -205,6 +205,6 @@ def test_an_unconfirmed_play_is_kept_apart_from_the_sync_state(db_path: Path) ->
     store.keep_unconfirmed_play(track, play)
     assert store.unconfirmed_play(track) == play
     assert store.unconfirmed_play(store.tracklist(1)[1]) is None
-    assert set(store.state()) == {"username", "synced_on"}  # the sync never reads it
+    assert set(store.state()) == {"username", "synced_on", "list_read_at"}  # not read by the sync
     store.keep_unconfirmed_play(track, None)
     assert store.unconfirmed_play(track) is None

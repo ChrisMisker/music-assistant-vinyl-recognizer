@@ -31,11 +31,12 @@ dev = [
 # template. The server version this provider is developed against: a commit after the @ (must
 # include live AudioSource analysis and report_stream_metadata); change it and run `uv lock`.
 server = [
-  "music-assistant @ git+https://github.com/music-assistant/server@c94d07a9a1f490e3282bef2088d2b650c362b9d7",
+  "music-assistant @ git+https://github.com/music-assistant/server@956661eccbd1a4a5384128db48d86fdca77d4ecf",
   # the requirements of the server's Sendspin provider, which it starts at every boot; they follow
   # music_assistant/providers/sendspin/manifest.json of the server
-  "aiosendspin[server]==10.3.0",
+  "aiosendspin[server]==13.1.0",
   "av==19.0.2",
+  "soxr==1.1.0",
   "pytest-aiohttp==1.1.1",
 ]
 

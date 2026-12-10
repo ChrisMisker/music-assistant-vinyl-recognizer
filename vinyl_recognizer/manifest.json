@@ -12,5 +12,10 @@
     "shazamio-core==2.0.0"
   ],
   "documentation": "https://github.com/ChrisMisker/music-assistant-vinyl-recognizer#readme",
-  "multi_instance": false
+  "multi_instance": false,
+  "page": {
+    "label": "Vinyl Recognizer",
+    "scope": "library.read",
+    "icon": "mdi-album"
+  }
 }

@@ -13,6 +13,9 @@ add-on). **It grows as you play new music, and it can grow quickly**:
 - with [Discogs](discogs.md), the copy of your collection's names and tracklists adds little
   (text only).
 
+The list of what you played (on the provider's page) adds a few hundred bytes per track played and
+is kept for a year.
+
 Rough upper limits (add ~25 % with fast start, on by default):
 
 | Your music | Database size (max) |
@@ -26,7 +29,7 @@ Things to keep in mind:
   your backups larger too.
 - On a small system (e.g. a Raspberry Pi or Home Assistant Green/Blue with limited storage), keep
   an eye on free disk space if you play a large collection.
-- **Removing the provider** in Music Assistant deletes the database. There is no way yet to
-  remove individual tracks (planned).
+- **Removing the provider** in Music Assistant deletes the database. Single tracks can be
+  forgotten on the provider's page.
 
 [Back to the README](../README.md)

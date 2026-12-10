@@ -2867,8 +2867,10 @@ class RecognitionEngine:
         }
         if passage.song_start_at is not None and passage.track_end_at is not None:
             details["length_seconds"] = round(passage.track_end_at - passage.song_start_at, 1)
-        if passage.metadata and passage.metadata.get("artist") != shown.get("artist"):
-            details["service_name"] = describe(passage.metadata)
+        names = ("artist", "title", "album", "artwork")
+        if passage.metadata and any(passage.metadata.get(k) != shown.get(k) for k in names):
+            # the names the service gave, shown on the page when the record's may not be
+            details["service_metadata"] = {key: passage.metadata.get(key) for key in names}
         if len(passage.record_tracks) > 1:
             details["records"] = [f"{t.position} {t.release_title}" for t in passage.record_tracks]
         self._play_log(

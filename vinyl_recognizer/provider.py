@@ -12,9 +12,11 @@ import asyncio
 import logging
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aiohttp import web
 from music_assistant_models.config_entries import (
     ConfigActionResult,
     ConfigEntry,
@@ -32,6 +34,7 @@ from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
 from .engine import PLACEHOLDER, GapSettings, RecognitionEngine
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
+from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
 from .loopwatch import LoopWatch
 from .noise_floor import (
     NOISE_FLOOR_FILENAME,
@@ -39,6 +42,7 @@ from .noise_floor import (
     load_noise_floors,
     save_noise_floor,
 )
+from .page import PageApi, PageResponse
 from .quiet_gc import SILENCE_SECONDS as QUIET_GC_SILENCE_SECONDS
 from .quiet_gc import QuietCollector, tracked_objects
 from .recording import (
@@ -197,6 +201,9 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._records: RecordLookup | None = None
         self._shazam: ShazamClient | None = None  # one client: its Apple lengths are cached
         self._discogs_task: asyncio.Task[None] | None = None
+        self._play_log: PlayLog | None = None  # the play history behind the provider's page
+        self._page: PageApi | None = None
+        self._source_names: dict[str, str] = {}  # session id -> the source's name
 
     async def handle_async_init(self) -> None:
         """Open the persistent fingerprint database off the event loop."""
@@ -247,6 +254,16 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             # Discogs API terms: keep its data no longer than needed (the token was removed)
             await asyncio.to_thread(self._collection.clear)
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
+        history = HistoryStore(self._db)
+        self._play_log = PlayLog(history, asyncio.to_thread, self.logger)
+        self._page = PageApi(
+            self._db,
+            history,
+            self._collection,
+            self._discogs,
+            asyncio.to_thread,
+            self._now_playing,
+        )
         # imports and first-call costs now, not during the first track (they stall MA's loop)
         self._load_tasks.append(
             self.mass.create_task(self._warm_up(), task_name=f"{self.domain}_warm_up")
@@ -791,7 +808,9 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             noise_floor=noise_floor,
             save_noise_floor=lambda floor: self._store_noise_floor(calibration_key, floor),
             records=self._records,
+            play_log=lambda event: self._log_play(session_id, event),
         )
+        self._source_names[session_id] = await self._source_name(streamdetails)
         watch_only = await asyncio.to_thread((self._storage_dir() / WATCH_ONLY_FLAG).exists)
         if watch_only or await asyncio.to_thread((self._storage_dir() / RECORD_ONLY_FLAG).exists):
             self._record_only.add(session_id)
@@ -1073,6 +1092,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         """Unload; when the user removes the provider, also delete its fingerprint database."""
         if self._discogs_task is not None:
             self._discogs_task.cancel()
+        if self._play_log is not None:
+            await self._play_log.close()
         for session_id in list(self._recorders) + list(self._session_logs):
             await self._stop_recording(session_id)
         if self._snapshot_task is not None:
@@ -1093,6 +1114,52 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 self.logger.info(
                     "Provider removed: deleted its fingerprint database %s", storage_dir
                 )
+
+    # ---------------------------------------------------------------- the provider's page
+
+    def _log_play(self, session_id: str, event: PlayRecord | PlayUpdate) -> None:
+        """Pass an engine's play report to the history, with the source's name."""
+        if self._play_log is None or session_id in self._record_only:
+            return
+        if isinstance(event, PlayRecord):
+            event = replace(event, source=self._source_names.get(session_id))
+        self._play_log.report(event)
+
+    async def _source_name(self, streamdetails: StreamDetails) -> str:
+        """Return the source's name as the settings list it, e.g. 'Sendspin: Lenco'."""
+        key = source_key(streamdetails.provider, streamdetails.item_id)
+        for option in await self._audio_source_options():
+            if option.value == key and option.title:
+                return str(option.title).removesuffix(NOT_ALLOWED)
+        return str(streamdetails.item_id)
+
+    def _now_playing(self) -> list[dict[str, Any]]:
+        """Return what each running session plays now, for the page."""
+        playing = []
+        for session_id, engine in self._engines.items():
+            passage = engine.passage
+            shown = (passage.shown or passage.metadata or {}) if passage is not None else {}
+            playing.append(
+                {
+                    "source": self._source_names.get(session_id),
+                    "artist": shown.get("artist"),
+                    "title": shown.get("title"),
+                    "listening": passage is not None,
+                }
+            )
+        return playing
+
+    async def handle_page_request(self, request: web.Request, path: str) -> web.StreamResponse:
+        """Serve the provider's page: what was played, learned tracks, the user's records."""
+        if self._page is None:
+            return web.Response(status=503, text="Vinyl Recognizer is still starting.")
+        body = await request.read() if request.method == "POST" else b""
+        answer: PageResponse = await self._page.handle(
+            request.method, path, dict(request.query), body, can_edit=_may_edit()
+        )
+        if answer.html is not None:
+            return web.Response(text=answer.html, content_type="text/html", charset="utf-8")
+        return web.json_response(answer.payload, status=answer.status)
 
     async def process_pcm_chunk(self, session_id: str, pcm_chunk: bytes) -> None:
         """Feed a chunk; returns immediately (heavy work runs in tasks)."""
@@ -1125,6 +1192,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if (engine := self._engines.pop(session_id, None)) is not None:
             engine.close()
             self.logger.info("Analysis ended: session=%s", session_id)
+        self._source_names.pop(session_id, None)
         if not self._engines:
             self._loopwatch.stop()
             self._quiet_gc.release()
@@ -1153,3 +1221,18 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._record_only.discard(session_id)
         self._formats.pop(session_id, None)
         return None
+
+
+def _may_edit() -> bool:
+    """Return whether the page's user may rename or forget tracks (manages provider settings)."""
+    try:
+        from music_assistant_models.auth import Scope  # noqa: PLC0415 - newer servers only
+
+        from music_assistant.controllers.webserver.helpers.auth_middleware import (  # noqa: PLC0415
+            get_current_user,
+            has_scope,
+        )
+    except ImportError:
+        return False
+    user = get_current_user()
+    return user is not None and has_scope(user, Scope.CONFIG_PROVIDERS_WRITE)

@@ -72,5 +72,8 @@
       "label": "Vaker AudD vragen (live en gapless platen)",
       "description": "Vraag AudD elke 30 seconden zolang muziek nog niet herkend is, in plaats van na drie pogingen terug te gaan naar elke 90 seconden. Helpt bij live en gapless platen, waar nummers in elkaar overlopen, maar kost meer AudD-verzoeken (ongeveer 8 in plaats van 5 voor een nummer van 4 minuten dat AudD niet kent)."
     }
+  },
+  "page": {
+    "label": "Vinyl Recognizer"
   }
 }

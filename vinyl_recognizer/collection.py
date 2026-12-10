@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -383,7 +384,9 @@ async def sync_collection(
     except DiscogsError as err:
         return SyncResult(skipped=False, error=str(err))
     added, removed = await run_blocking(store.replace_collection, items)
-    await run_blocking(store.set_state, **{STATE_USERNAME: name})
+    await run_blocking(
+        store.set_state, **{STATE_USERNAME: name, STATE_LIST_READ_AT: str(time.time())}
+    )
     fetched = 0
     error = None
     for release_id in await run_blocking(store.releases_without_tracklist):
@@ -407,6 +410,39 @@ async def sync_collection(
         tracklists=fetched,
         error=error,
     )
+
+
+STATE_LIST_READ_AT = "list_read_at"  # unix time the collection list was last read
+
+
+async def refresh_collection_list(
+    client: DiscogsClient,
+    store: CollectionStore,
+    run_blocking: Callable[..., Awaitable[Any]],
+    now: float,
+    max_age_hours: float = DISPLAY_MAX_AGE_HOURS,
+) -> bool:
+    """
+    Read the collection list again before it is shown, when the copy is too old (terms, 5.).
+
+    One request per 100 records; tracklists are not fetched here. Returns whether the cached
+    list may be shown now (False: too old and Discogs could not be reached).
+    """
+    state = await run_blocking(store.state)
+    try:
+        read_at = float(state.get(STATE_LIST_READ_AT) or 0.0)
+    except ValueError:
+        read_at = 0.0
+    if now - read_at < max_age_hours * 3600:
+        return True
+    try:
+        name = state.get(STATE_USERNAME) or await client.username()
+        items = [item async for item in client.collection(name)]
+    except DiscogsError:
+        return False
+    await run_blocking(store.replace_collection, items)
+    await run_blocking(store.set_state, **{STATE_USERNAME: name, STATE_LIST_READ_AT: str(now)})
+    return True
 
 
 async def refresh_for_display(

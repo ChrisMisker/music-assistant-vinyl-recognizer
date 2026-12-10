@@ -1,0 +1,234 @@
+"""
+The provider's own page (Music Assistant provider pages): history, learned tracks, records.
+
+MA-independent: ``PageApi.handle`` answers one request with a status and a JSON payload (or
+the page's HTML), so it is tested without a server; provider.py turns that into an aiohttp
+response. The page runs sandboxed in its own origin and calls these sub-paths of its address:
+
+- ``""``: the page (page.html)
+- ``api/history?before=<unix time>``: the latest plays, and what plays now
+- ``api/tracks``, ``api/tracks/<id>``: learned tracks; one track's learned plays
+- ``api/records``, ``api/records/<id>``: the Discogs collection; one record's tracks
+- POST ``api/tracks/<id>/rename`` (JSON ``{artist, title}``), ``api/tracks/<id>/forget``,
+  ``api/plays/<passage id>/forget``: only for a user who may change provider settings
+
+Discogs content is shown only when its copy is at most 6 hours old (API terms, 5.): a stale
+release is fetched again first, and without Discogs the service's names are shown instead.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .collection import refresh_collection_list, refresh_for_display
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from .collection import CollectionStore
+    from .database import FingerprintDatabase
+    from .discogs import DiscogsClient
+    from .history import HistoryStore
+
+PAGE_FILE = Path(__file__).with_name("page.html")
+HISTORY_PAGE_SIZE = 50
+MAX_HISTORY_PAGE_SIZE = 200
+# releases refreshed for one history page at most (Discogs allows 60 requests a minute)
+MAX_REFRESHES_PER_PAGE = 10
+MAX_NAME_LENGTH = 300
+
+_TRACK = re.compile(r"api/tracks/(\d+)")
+_TRACK_ACTION = re.compile(r"api/tracks/(\d+)/(rename|forget)")
+_RECORD = re.compile(r"api/records/(\d+)")
+_PLAY_FORGET = re.compile(r"api/plays/([0-9a-f]{32})/forget")
+
+
+@dataclass(frozen=True)
+class PageResponse:
+    """What to answer: a status with JSON, or the page's HTML."""
+
+    status: int
+    payload: Any = None
+    html: str | None = None
+
+
+class PageApi:
+    """Answer the page's requests from the database (and Discogs, for fresh names)."""
+
+    def __init__(  # noqa: PLR0913, PLR0917 - the page's view of the provider, all injected
+        self,
+        db: FingerprintDatabase,
+        history: HistoryStore,
+        collection: CollectionStore | None,
+        discogs: DiscogsClient | None,
+        run_blocking: Callable[..., Awaitable[Any]],
+        now_playing: Callable[[], list[dict[str, Any]]],
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        """Serve from these stores; Discogs (client and collection) is optional."""
+        self._db = db
+        self._history = history
+        self._collection = collection
+        self._discogs = discogs
+        self._run_blocking = run_blocking
+        self._now_playing = now_playing
+        self._clock = clock
+        self._html: str | None = None
+
+    async def handle(
+        self, method: str, path: str, query: dict[str, str], body: bytes, *, can_edit: bool
+    ) -> PageResponse:
+        """Answer one request to the page (path: after the page's root)."""
+        path = path.strip("/")
+        if method == "GET":
+            return await self._get(path, query, can_edit=can_edit)
+        if method == "POST":
+            if not can_edit:
+                return PageResponse(403, {"error": "You may not change this provider's data."})
+            return await self._post(path, body)
+        return PageResponse(405, {"error": "Method not allowed"})
+
+    async def _get(  # noqa: PLR0911 - one return per route
+        self, path: str, query: dict[str, str], *, can_edit: bool
+    ) -> PageResponse:
+        if path in {"", "index.html"}:
+            if self._html is None:
+                self._html = await self._run_blocking(PAGE_FILE.read_text, "utf-8")
+            return PageResponse(200, html=self._html)
+        if path == "api/history":
+            return PageResponse(200, await self._history_page(query, can_edit=can_edit))
+        if path == "api/tracks":
+            return PageResponse(200, {**await self._tracks(), "can_edit": can_edit})
+        if found := _TRACK.fullmatch(path):
+            track_id = int(found[1])
+            plays = await self._run_blocking(self._history.track_plays, track_id)
+            return PageResponse(200, {"track_id": track_id, "plays": plays})
+        if path == "api/records":
+            return PageResponse(200, await self._records())
+        if found := _RECORD.fullmatch(path):
+            return await self._record(int(found[1]))
+        return PageResponse(404, {"error": "Not found"})
+
+    async def _post(self, path: str, body: bytes) -> PageResponse:  # noqa: PLR0911 - per route
+        if found := _TRACK_ACTION.fullmatch(path):
+            track_id, action = int(found[1]), found[2]
+            if action == "forget":
+                deleted = await self._run_blocking(self._db.forget_track, track_id)
+                return PageResponse(200, {"forgotten": track_id, "references": deleted})
+            try:
+                data = json.loads(body or b"{}")
+            except ValueError:
+                return PageResponse(400, {"error": "Send JSON with artist and title."})
+            artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
+            title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
+            if not artist or not title:
+                return PageResponse(400, {"error": "Artist and title are both needed."})
+            try:
+                taken = await self._run_blocking(self._db.rename_track, track_id, artist, title)
+            except KeyError:
+                return PageResponse(404, {"error": "That track no longer exists."})
+            if taken is not None:
+                return PageResponse(
+                    409, {"error": "Another learned track already has that name.", "id": taken}
+                )
+            return PageResponse(200, {"renamed": track_id, "artist": artist, "title": title})
+        if found := _PLAY_FORGET.fullmatch(path):
+            deleted = await self._run_blocking(self._db.forget_passage, found[1])
+            return PageResponse(200, {"forgotten": found[1], "references": deleted})
+        return PageResponse(404, {"error": "Not found"})
+
+    async def _history_page(self, query: dict[str, str], *, can_edit: bool) -> dict[str, Any]:
+        try:
+            before = float(query["before"]) if query.get("before") else None
+            limit = int(query.get("limit") or HISTORY_PAGE_SIZE)
+        except ValueError:
+            before, limit = None, HISTORY_PAGE_SIZE
+        limit = max(1, min(limit, MAX_HISTORY_PAGE_SIZE))
+        plays = await self._run_blocking(self._history.recent, limit, before)
+        fresh = await self._fresh_releases({p["release_id"] for p in plays if p["release_id"]})
+        for play in plays:
+            if play["release_id"] and play["release_id"] not in fresh:
+                _show_service_names(play)
+        return {
+            "plays": plays,
+            "now_playing": self._now_playing(),
+            "can_edit": can_edit,
+            "discogs": self._discogs is not None,
+        }
+
+    async def _fresh_releases(self, release_ids: set[int]) -> set[int]:
+        """Return the releases whose Discogs content may be shown (refreshed if needed)."""
+        if self._discogs is None or self._collection is None:
+            return set()
+        fresh = set()
+        for count, release_id in enumerate(sorted(release_ids)):
+            if count >= MAX_REFRESHES_PER_PAGE:
+                break
+            if await refresh_for_display(
+                self._discogs, self._collection, release_id, self._run_blocking
+            ):
+                fresh.add(release_id)
+        return fresh
+
+    async def _tracks(self) -> dict[str, Any]:
+        tracks = await self._run_blocking(self._history.tracks)
+        size = await self._run_blocking(_file_size, self._db.path)
+        landmarks = sum(t["landmarks"] for t in tracks) or 1
+        for track in tracks:
+            track["bytes"] = round(size * track["landmarks"] / landmarks)
+        return {"tracks": tracks, "database_bytes": size}
+
+    async def _records(self) -> dict[str, Any]:
+        if self._discogs is None or self._collection is None:
+            return {"discogs": False, "records": []}
+        if not await refresh_collection_list(
+            self._discogs, self._collection, self._run_blocking, self._clock()
+        ):
+            return {"discogs": True, "unavailable": True, "records": []}
+        records = await self._run_blocking(self._history.records)
+        for record in records:
+            tracks = record.pop("tracks")
+            record["track_count"] = len(tracks)
+            record["learned_count"] = sum(1 for t in tracks if t["learned_track_id"])
+            record["times_played"] = sum(t["times_played"] for t in tracks)
+            record["last_played"] = max(
+                (t["last_played"] for t in tracks if t["last_played"]), default=None
+            )
+        return {"discogs": True, "records": records}
+
+    async def _record(self, release_id: int) -> PageResponse:
+        if self._discogs is None or self._collection is None:
+            return PageResponse(404, {"error": "Discogs is not set up."})
+        if not await refresh_for_display(
+            self._discogs, self._collection, release_id, self._run_blocking
+        ):
+            return PageResponse(503, {"error": "Discogs could not be reached; try again later."})
+        records = await self._run_blocking(self._history.records)
+        record = next((r for r in records if r["release_id"] == release_id), None)
+        if record is None:
+            return PageResponse(404, {"error": "That record is not in your collection."})
+        return PageResponse(200, record)
+
+
+def _show_service_names(play: dict[str, Any]) -> None:
+    """Replace the record's names by the service's (the Discogs copy may not be shown)."""
+    if service := play["details"].get("service_metadata"):
+        for key in ("artist", "title", "album", "artwork"):
+            play[key] = service.get(key)
+    else:  # shown from the record alone: keep the track's name, not the record's album or cover
+        play["album"] = play["artwork"] = None
+    play["position"] = None
+
+
+def _file_size(path: Path) -> int:
+    """Return the size of the database file and its write-ahead log."""
+    return sum(
+        candidate.stat().st_size
+        for candidate in (path, path.with_name(path.name + "-wal"))
+        if candidate.exists()
+    )
