@@ -2,7 +2,8 @@
 
 [Discogs](https://www.discogs.com/) is a free database of records, where many collectors keep a
 list of the records they own (their *collection*). With a Discogs token the provider uses your
-collection to show **your own records**: free, and optional.
+collection to show **your own records**: free, and optional, but if your records are on Discogs it
+makes recognition noticeably better.
 
 ## What it adds
 
@@ -15,6 +16,17 @@ collection to show **your own records**: free, and optional.
   it starts. With Shazam on, Shazam hears it once to check (a skipped track or another pressing's
   order is then corrected while it plays); with AudD alone, its length on the record confirms it.
   A track that is recognized locally as something else always wins.
+- **Tracks no service knows.** Shazam and AudD don't know every song (a record's lesser-known
+  tracks, compilations, small labels). When the track before and the track after it on the record
+  are known, the one in between is named from your record and learned, so the next time it is
+  recognized locally. The last track of a side is confirmed the same way when the side ends after
+  it.
+- **Other names, the right record.** Services often name another release of a song: a karaoke or
+  cover credit, a solo name for a duo, "Live" or "Alternate Version" added to the title. A track
+  with the same (or a very similar) title on the record you are playing counts as that record's
+  track, also afterwards, once the next track shows which record plays. Across your whole
+  collection only the same title counts, and not when the service's artist has records of their
+  own there.
 - **Lengths of your pressing.** Discogs often lists each track's length on that record, which
   helps to see where a track ends on records without silence between tracks.
 

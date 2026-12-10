@@ -22,9 +22,17 @@ record it is recognized **on your own server**, without asking any online servic
 - **It remembers your records.** Every identified track is learned with the provider's own
   fingerprints. Next time it is recognized locally, usually within 4 to 20 seconds, with no request
   to any service, also when the service is down or refuses.
-- **Your own records, with Discogs (optional).** With a Discogs token the provider reads your
-  Discogs collection and shows the names and cover of **your pressing**, as printed on the record.
-  It also knows which track comes next on the side and shows it as soon as it starts.
+- **Much better with your Discogs collection (optional, free).** A recognition service knows the
+  recording, not your record. With a Discogs token the provider knows what is on your shelf, and
+  that makes a real difference:
+  - it shows the names, album and cover of **your pressing**, as printed on the record;
+  - it knows which track comes next on the side and shows it **as soon as it starts**;
+  - it fills in tracks **no service knows** (a record's lesser-known songs, compilations, small
+    labels) when the tracks around them are known, and learns them for next time;
+  - it puts a track a service names differently (another release, a karaoke or cover credit) on
+    the right record.
+
+  Without Discogs everything else works the same. If you keep your records on Discogs, connect it.
 - **More than a title.** It knows the track's length and where you are in the song, so Music
   Assistant and players that support it show a progress bar, also after you drop the needle in
   the middle of a track. Records without silence between tracks are handled too.
@@ -77,8 +85,9 @@ Music Assistant installation:
 2. Open the **⋮** menu (top right) and **enable the community catalog** (you need the admin role).
 3. Go to the **Audio analysis** tab, find **Vinyl Recognizer** (marked *Community* and *Beta*) and
    choose **Add**.
-4. That's it: Shazam is on by default. Optionally enter a **Discogs token** for the names and
-   covers of your own records, and an **AudD token** (next to Shazam, or turn Shazam off to use
+4. That's it: Shazam is on by default. If your records are on Discogs, enter a **Discogs token**
+   (recommended: your own records' names and covers, the next track at once, and tracks no service
+   knows), and an **AudD token** (next to Shazam, or turn Shazam off to use
    AudD alone). Every live input that allows
    audio analysis is recognized (*Allow analysis of the audio input* in the input's own settings,
    on by default); to recognize only your turntable, choose it under *Only recognize these audio

@@ -20,7 +20,9 @@ Music Assistant, and remembers them.
   reads your collection once a day and shows the names and cover of your pressing. When a track
   ends where the record says, the next track on the side is shown as soon as it starts, without
   waiting for a service. With Shazam on, Shazam hears it once to check it (a skipped track is
-  corrected while it plays); with AudD alone, its length on the record confirms it.
+  corrected while it plays); with AudD alone, its length on the record confirms it. A track no
+  service knows is named from your record when the tracks around it are known (or the side ends
+  after it), and learned; a track a service names differently is put on the right record.
 - **Its own page in Music Assistant:** what was played and how it was recognized (kept for a
   year), the learned tracks (rename or forget one), and with Discogs your records with the tracks
   learned so far.
