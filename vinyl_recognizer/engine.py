@@ -26,6 +26,7 @@ Invariants
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import uuid
 from collections import Counter
@@ -64,7 +65,6 @@ from .recognition import NoMatch, RecognitionError, hit_timecode
 from .speed_calibration import SpeedCalibration, edge_speeds, wall_clock
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
     from contextlib import AbstractContextManager
 
@@ -1070,6 +1070,28 @@ class _AwaitingNeighbour:
     threshold: float
 
 
+class _ServiceNamed(logging.LoggerAdapter):  # type: ignore[type-arg]
+    """
+    Name the recognition service in log messages.
+
+    "AudD" in a message becomes the engine's service_name ("Shazam", "Shazam + AudD"). The
+    messages were written when AudD was the only service; the speed-calibration ones only run
+    with AudD alone, so they stay right.
+    """
+
+    def __init__(self, logger: logging.Logger, engine: RecognitionEngine) -> None:
+        """Log through logger, naming engine.service_name."""
+        super().__init__(logger, {})
+        self._engine = engine
+
+    def process(self, msg: Any, kwargs: Any) -> tuple[Any, Any]:
+        """Put the service's name in the message."""
+        name = self._engine.service_name
+        if isinstance(msg, str) and name != "AudD":
+            msg = msg.replace("AudD", name)
+        return msg, kwargs
+
+
 @dataclass(eq=False)
 class Passage:
     """Active state of one continuous piece of music. Discarded at the next gap."""
@@ -1283,7 +1305,7 @@ class RecognitionEngine:
         self._spawn = spawn
         self._run_blocking = run_blocking
         self._hole_cache: tuple[bytes, tuple[int, float]] | None = None
-        self.logger = logger
+        self.logger = _ServiceNamed(logger, self)
         self.window_bytes = fmt.bytes_per_second * SAMPLE_SECONDS
         self.stream_seconds = 0.0
         self.stopped = False
@@ -3946,7 +3968,12 @@ class RecognitionEngine:
             passage.short_id,
         )
         await self._close_needle_drop(
-            passage, new_id, metadata, new_start, "AudD (end check)", _track_length(metadata, hit)
+            passage,
+            new_id,
+            metadata,
+            new_start,
+            f"{self.service_name} (end check)",
+            _track_length(metadata, hit),
         )
 
     async def _close_needle_drop(  # noqa: PLR0913, PLR0917 - one step of two end checks
@@ -4160,7 +4187,7 @@ class RecognitionEngine:
             passage,
             new_id,
             metadata,
-            via="AudD (title checked)",
+            via=f"{self.service_name} (title checked)",
             song_start_at=start,
             song_start_exact=True,
             duration=_track_length(metadata, hit),

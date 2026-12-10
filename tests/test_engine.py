@@ -2151,3 +2151,4 @@ async def test_a_shazam_hit_gives_an_exact_start_and_names_the_service(
     assert passage.track_end_at == pytest.approx(60.0)
     assert messages(caplog, "Shazam attempt 1/")
     assert messages(caplog, "Shazam HIT: Artist 1 - Song 1")
+    assert not [r.getMessage() for r in caplog.records if "AudD" in r.getMessage()]
