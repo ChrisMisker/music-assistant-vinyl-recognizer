@@ -70,9 +70,35 @@ class Variant:
     fast_start: float = 30.0
     postpone: bool = True
     needle_drops: bool = False  # also run the needle-drop test
+    first_attempt: float | None = None  # the service's first sample (None: the engine's 24 s)
+    thorough: bool = False  # the service every 30 s, max 40 (as with Shazam)
 
 
 VARIANTS = [
+    # Shazam as the provider runs it (2026-12-10): first sample at 12 s, every 30 s; the oracle
+    # answers every sample, as Shazam did for 40 of 40 start samples (logs still say "AudD")
+    Variant(
+        "shazam", "Shazam: first sample at 12 s, every 30 s", first_attempt=12.0, thorough=True
+    ),
+    Variant(
+        "shazam-postpone-3",
+        "Shazam, postponed for a local candidate from 3 votes (not 4)",
+        ["POSTPONE_MIN_VOTES=3"],
+        first_attempt=12.0,
+        thorough=True,
+    ),
+    Variant(
+        "shazam-at-18",
+        "Shazam with the first sample at 18 s",
+        first_attempt=18.0,
+        thorough=True,
+    ),
+    Variant(
+        "shazam-at-24",
+        "Shazam with the first sample at 24 s (as AudD)",
+        first_attempt=24.0,
+        thorough=True,
+    ),
     Variant("baseline", "everything as shipped", needle_drops=True),
     Variant("no-fast-start", "no denser fingerprints in the first 30 s", fast_start=0.0),
     Variant("no-postpone", "AudD is not postponed for a local candidate", postpone=False),
@@ -244,6 +270,10 @@ def _options(variant: Variant) -> list[str]:
     options = ["--oracle", "--fast-start", f"{variant.fast_start:g}"]
     if variant.postpone:
         options.append("--postpone-audd")
+    if variant.first_attempt is not None:
+        options += ["--first-attempt", f"{variant.first_attempt:g}"]
+    if variant.thorough:
+        options.append("--thorough")
     for assignment in variant.sets:
         options += ["--set", assignment]
     return options
@@ -287,6 +317,7 @@ def run_chain(variant: Variant, folders: list[Path], out: Path) -> dict[str, Any
             print(f"  {variant.name}: {folder.name} done", flush=True)
     local = [p for p in passages if p.via == "local"]
     times = [p.after for p in local if p.after is not None]
+    shown = [p.after for p in passages if p.track is not None and p.after is not None]
     with sqlite3.connect(f"file:{db_path}?immutable=1", uri=True) as db:
         landmarks = db.execute("SELECT COUNT(*) FROM landmarks").fetchone()[0]
     return {
@@ -296,6 +327,7 @@ def run_chain(variant: Variant, folders: list[Path], out: Path) -> dict[str, Any
         "unidentified": sum(1 for p in passages if p.track is None),
         "audd_calls": sum(p.audd_calls for p in passages),
         "median_local_s": statistics.median(times) if times else None,
+        "median_shown_s": statistics.median(shown) if shown else None,
         "wrong": sum(1 for p in passages if p.wrong),
         "wrong_detail": [f"{p.start} {p.track} (live: {p.truth})" for p in passages if p.wrong],
         "max_other_votes": max((p.max_other_votes for p in passages), default=0),
@@ -323,13 +355,14 @@ def run_needle_drops(variant: Variant, folders: list[Path], out: Path, jobs: int
 def _report(summary: dict[str, dict[str, Any]], variants: list[Variant]) -> str:
     rows = [
         (
-            "variant                  pass local AudD none calls  med wrong acc soft unc moved"
+            "variant                  pass local AudD none calls  med shown wrong acc soft unc moved"
             " adopt cap     MB | recent drops: ok wrong close far unc"
         ),
     ]
     for v in variants:
         s = summary[v.name]
         med = f"{s['median_local_s']:.0f}s" if s.get("median_local_s") is not None else "-"
+        shown = f"{s['median_shown_s']:.0f}s" if s.get("median_shown_s") is not None else "-"
         n = s.get("needle", {})
         drops = (
             f"{n.get('recognized', '-'):>3}/{n.get('drops', '-'):<3} {n.get('wrong', '-'):>4} "
@@ -340,7 +373,7 @@ def _report(summary: dict[str, dict[str, Any]], variants: list[Variant]) -> str:
         )
         rows.append(
             f"{v.name:24} {s['passages']:4d} {s['local']:5d} {s['audd']:4d} "
-            f"{s['unidentified']:4d} {s['audd_calls']:5d} {med:>4} {s['wrong']:5d} "
+            f"{s['unidentified']:4d} {s['audd_calls']:5d} {med:>4} {shown:>5} {s['wrong']:5d} "
             f"{s['max_other_votes']:3d} {s['soft_boundaries']:4d} "
             f"{s['uncertain_positions']:3d} {s['tails_moved']:5d} {s['lengths_adopted']:5d} "
             f"{s['learning_capped']:3d} {s['mb']:6.1f} | {drops}"

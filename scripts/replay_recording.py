@@ -360,6 +360,19 @@ def _parse_args() -> argparse.Namespace:
         "tracks: [[position, artist, title, duration]]}} (never asks Discogs)",
     )
     parser.add_argument(
+        "--first-attempt",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="engine option: passage seconds of the first sample for the service (default 24 = "
+        "AudD; the provider uses 12 with Shazam)",
+    )
+    parser.add_argument(
+        "--thorough",
+        action="store_true",
+        help="engine option: ask the service every 30 s, max 40 (the provider does with Shazam)",
+    )
+    parser.add_argument(
         "--set",
         action="append",
         default=[],
@@ -368,6 +381,20 @@ def _parse_args() -> argparse.Namespace:
         "(repeatable; the value gets the constant's own type)",
     )
     return parser.parse_args()
+
+
+def _engine_options(args: argparse.Namespace, noise_floor: Any) -> dict[str, Any]:
+    """Return the engine options the command line asks for."""
+    options: dict[str, Any] = {
+        "postpone_audd": args.postpone_audd,
+        "fast_start_seconds": args.fast_start,
+        "lookup_phases": args.lookup_phases,
+        "noise_floor": noise_floor,
+        "audd_thorough": args.thorough,
+    }
+    if args.first_attempt is not None:
+        options["first_attempt_seconds"] = args.first_attempt
+    return options
 
 
 def main() -> None:
@@ -414,12 +441,7 @@ def main() -> None:
                         file=sys.stderr,
                     )
             oracle = _oracle(args.oracle, args.folder, started)
-            options = {
-                "postpone_audd": args.postpone_audd,
-                "fast_start_seconds": args.fast_start,
-                "lookup_phases": args.lookup_phases,
-                "noise_floor": noise_floor,
-            }
+            options = _engine_options(args, noise_floor)
             asyncio.run(
                 _replay(
                     group_files,
