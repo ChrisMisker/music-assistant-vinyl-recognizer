@@ -216,6 +216,11 @@ RECORD_SIDE_END_SILENCE_SECONDS = 12.0
 # AudD is not asked, and its lookup windows are kept (up to this many, ~10 minutes) to be learned
 # under the predicted track only once a real gap confirms it at the expected length.
 MAX_PREDICTED_WINDOWS = 100
+# A predicted track without a length on the record cannot be confirmed by its end. It is learned
+# once the next passage is recognized as the track after it on the record (its neighbour; user,
+# 2026-12-10); that next passage is not predicted, so it is recognized independently. Only a
+# passage of at least this length (not a fragment) waits for its neighbour.
+NEIGHBOUR_MIN_SECONDS = 60.0
 # metadata flag of a reported prediction (kept internally and in the logs, never shown)
 PREDICTED = "predicted"
 
@@ -988,6 +993,17 @@ class ClosedPlay:
     closed_at: float  # passage seconds at the soft boundary
 
 
+@dataclass(frozen=True)
+class _AwaitingNeighbour:
+    """A closed predicted passage with its windows, learned if the next track confirms it."""
+
+    passage: Passage
+    track: CollectionTrack
+    kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]]
+    song_end: float
+    threshold: float
+
+
 @dataclass(eq=False)
 class Passage:
     """Active state of one continuous piece of music. Discarded at the next gap."""
@@ -1208,6 +1224,8 @@ class RecognitionEngine:
         self._record_epoch = 0
         self._next_prediction: CollectionTrack | None = None
         self._record_release: int | None = None  # the record identified last (a tie breaker)
+        # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
+        self._awaiting_neighbour: _AwaitingNeighbour | None = None
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
@@ -1255,6 +1273,17 @@ class RecognitionEngine:
 
     def _drop_prediction_at_side_end(self) -> None:
         """In a long silence the side has ended: the next side waits for a recognition."""
+        if (
+            self._awaiting_neighbour is not None
+            and self.gap.in_gap
+            and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
+        ):
+            waiting, self._awaiting_neighbour = self._awaiting_neighbour, None
+            self.logger.info(
+                "RECORD CONTEXT: the side ended after %s %s: it stays unconfirmed; nothing learned",
+                waiting.track.position,
+                waiting.track.title,
+            )
         if (
             self._next_prediction is not None
             and self.gap.in_gap
@@ -1340,6 +1369,15 @@ class RecognitionEngine:
             return
         self._record_epoch += 1
         self._next_prediction = None
+        if (waiting := self._awaiting_neighbour) is not None and waiting.passage is not passage:
+            self._awaiting_neighbour = None
+            self.logger.info(
+                "RECORD CONTEXT: %s %s not confirmed: the next passage was not recognized as the "
+                "track after it; nothing learned (passage %s)",
+                waiting.track.position,
+                waiting.track.title,
+                waiting.passage.short_id,
+            )
         self._record_context_at_gap(passage, level, chunk_seconds)
         self._release(passage)
         self._commit_pending_length()
@@ -2806,6 +2844,20 @@ class RecognitionEngine:
         song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
         if (predicted := passage.prediction) is not None and not passage.identified:
             expected = self._played_length(predicted)
+            if expected is None and song_end >= NEIGHBOUR_MIN_SECONDS:
+                windows, passage.early_windows = passage.early_windows, []
+                holes, passage.early_holes = passage.early_holes, {}
+                self._awaiting_neighbour = _AwaitingNeighbour(
+                    passage, predicted, (windows, holes), song_end, self.gap.silence_dbfs
+                )
+                self.logger.info(
+                    "RECORD CONTEXT: %s %s has no length on the record: learned once the next "
+                    "passage is recognized as the track after it (passage %s)",
+                    predicted.position,
+                    predicted.title,
+                    passage.short_id,
+                )
+                return
             if expected is not None and abs(song_end - expected) <= RECORD_LENGTH_TOLERANCE_SECONDS:
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
@@ -2969,7 +3021,7 @@ class RecognitionEngine:
             passage.short_id,
         )
 
-    async def _attach_record(  # noqa: C901 - guarded after each await
+    async def _attach_record(  # noqa: C901, PLR0911, PLR0912 - guarded after each await
         self, passage: Passage, predicted: CollectionTrack | None
     ) -> None:
         """Find an identified passage's track in the collection; show the record's names."""
@@ -2986,9 +3038,17 @@ class RecognitionEngine:
             preferred = {predicted.release_id} if predicted is not None else set()
             if self._record_release is not None:
                 preferred.add(self._record_release)
+                if not candidates:
+                    # a cover on a compilation: another act's name for the same title
+                    candidates = await records.on_record(
+                        self._record_release, str(metadata.get("title") or "")
+                    )
+                    if not self._is_current(passage):
+                        return
             if same := [track for track in candidates if track.release_id in preferred]:
                 candidates = same  # the record in context decides between records
             passage.record_tracks = tuple(candidates)
+            self._confirm_by_neighbour(candidates)
             if not candidates:
                 self.logger.debug("RECORD CONTEXT: %s is not in the collection", describe(metadata))
                 return
@@ -3033,6 +3093,38 @@ class RecognitionEngine:
         except Exception:
             self.logger.exception("Record context failed (passage %s)", passage.short_id)
 
+    def _confirm_by_neighbour(self, candidates: list[CollectionTrack]) -> None:
+        """Learn the waiting predicted passage if this track is the one after it on the record."""
+        waiting = self._awaiting_neighbour
+        if waiting is None:
+            return
+        self._awaiting_neighbour = None
+        track = waiting.track
+        if not any(
+            c.release_id == track.release_id
+            and c.track_index == track.track_index + 1
+            and c.side == track.side
+            for c in candidates
+        ):
+            self.logger.info(
+                "RECORD CONTEXT: %s %s not confirmed: the next track is not the one after it on "
+                "the record; nothing learned (passage %s)",
+                track.position,
+                track.title,
+                waiting.passage.short_id,
+            )
+            return
+        self._in_background(
+            self._learn_prediction(
+                waiting.passage,
+                track,
+                kept=waiting.kept,
+                song_end=waiting.song_end,
+                threshold=waiting.threshold,
+                epoch=None,
+            )
+        )
+
     async def _learn_prediction(  # noqa: PLR0913 - one closed passage's whole state
         self,
         passage: Passage,
@@ -3041,9 +3133,14 @@ class RecognitionEngine:
         kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]],
         song_end: float,
         threshold: float,
-        epoch: int,
+        epoch: int | None,
     ) -> None:
-        """Learn a predicted passage under its name: a real gap came at the track's length."""
+        """
+        Learn a predicted passage under its name: confirmed by its end or by its neighbour.
+
+        epoch: predict what follows it (its end confirmed it just now); None: its neighbour
+        confirmed it, which is already playing.
+        """
         windows, holes = kept
         try:
             metadata = self._display({"artist": track.artist, "title": track.title}, track)
@@ -3077,7 +3174,7 @@ class RecognitionEngine:
                 MIN_UNIQUE_COVERAGE_SECONDS,
             )
             self.logger.info(
-                "RECORD CONTEXT: confirmed %s %s - %s: the gap came at %.0fs; learned %d "
+                "RECORD CONTEXT: confirmed %s %s - %s (ended at %.0fs); learned %d "
                 "references as track %d (passage %s)",
                 track.position,
                 metadata.get("artist"),
@@ -3095,7 +3192,8 @@ class RecognitionEngine:
                 "Could not learn the predicted track (passage %s)", passage.short_id
             )
             return
-        await self._prepare_prediction((track,), None, epoch, passage.short_id)
+        if epoch is not None:
+            await self._prepare_prediction((track,), None, epoch, passage.short_id)
 
     def _set_track_timing(
         self, passage: Passage, song_start_at: float | None, duration: Any

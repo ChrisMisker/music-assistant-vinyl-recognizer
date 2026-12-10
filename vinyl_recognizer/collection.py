@@ -371,6 +371,10 @@ class RecordSource(Protocol):
         """Return the next track on the same side, None at the end of a side."""
         ...
 
+    async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
+        """Return the tracks of one record with this title, whoever the artist is."""
+        ...
+
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
         ...
@@ -401,6 +405,12 @@ class RecordLookup:
         """Return the next track on the same side, None at the end of a side."""
         result: CollectionTrack | None = await self._run_blocking(self._store.next_on_side, track)
         return result
+
+    async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
+        """Return the tracks of one record with this title, whoever the artist is."""
+        key = title_key(title)
+        tracks: list[CollectionTrack] = await self._run_blocking(self._store.tracklist, release_id)
+        return [t for t in tracks if title_key(t.title) == key]
 
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""

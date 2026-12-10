@@ -46,9 +46,12 @@ class FakeRecords:
         self.shown: list[str] = []
 
     async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
-        """Match on the exact title (the fake names are unique)."""
-        del artist
-        return [t for t in self.tracks if t.title == title]
+        """Match on the exact title and artist (the fake names are unique)."""
+        return [t for t in self.tracks if t.title == title and t.artist == artist]
+
+    async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
+        """Match one record's tracks on the title only."""
+        return [t for t in self.tracks if t.release_id == release_id and t.title == title]
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side."""
@@ -171,3 +174,49 @@ async def test_a_gapless_record_predicts_at_the_soft_boundary(make_harness: Any)
     await h.play(2, 10)  # no gap: the soft boundary comes 5 s after song 1's end
     assert _titles(h)[-1] == ("Song 2", True)
     assert _songs_sent_to_audd(h) == {1}
+
+
+# the same side without lengths on Discogs (like many old compilations)
+NO_LENGTHS = [_track(0, "A1", 1, None), _track(1, "A2", 2, None), _track(2, "A3", 3, None)]
+
+
+async def test_a_prediction_without_a_length_is_confirmed_by_its_neighbour(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 3}, durations={1: 60.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 60)  # AudD's length shows it really ended
+    await h.quiet(GAP)
+    await h.play(2, 1)
+    assert _titles(h)[-1] == ("Song 2", True)
+    second = h.engine.passage.id
+    await h.play(2, 69, start=1)
+    await h.quiet(GAP)
+    assert second not in [p for _, p in h.references()]  # not yet: no length to confirm it
+    await h.play(3, 40)  # recognized independently (no prediction): the track after song 2
+    assert ("Song 3", True) not in _titles(h)
+    assert 3 in _songs_sent_to_audd(h)
+    assert second in [p for _, p in h.references()]
+    assert any("RECORD CONTEXT: confirmed A2" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_wrong_neighbour_leaves_the_prediction_unlearned(make_harness: Any) -> None:
+    h = make_harness(audd_known={1, 5}, durations={1: 60.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 70)  # predicted song 2
+    second = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(5, 40)  # not the track after song 2 on this record
+    assert second not in [p for _, p in h.references()]
+
+
+async def test_a_cover_on_the_record_in_context_matches_on_its_title(make_harness: Any) -> None:
+    cover = CollectionTrack(**{**vars(SIDE_A[1]), "artist": "David Johnson"})
+    records = FakeRecords([SIDE_A[0], cover, SIDE_A[2]])
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=records)
+    await h.play(1, 45)  # lifted early: no prediction, song 2 goes to AudD
+    await h.quiet(GAP)
+    await h.play(2, 40)  # AudD: "Artist 2 - Song 2"; the record: "David Johnson - Song 2"
+    assert h.published[-1]["artist"] == "David Johnson"
+    assert h.published[-1]["album"] == "The Record"
