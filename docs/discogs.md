@@ -39,6 +39,8 @@ Records that are not in your collection are shown with the service's names, as w
 2. Paste the token in the provider's settings under *Discogs personal access token (optional)*.
 3. The collection is read when the provider starts. Make sure the records you play are in your
    Discogs collection (the exact pressing works best: its tracklist and lengths are used).
+4. Added a record on Discogs just now? On the provider's page, *My records* → **Refresh from
+   Discogs** reads the collection at once (*Refresh tracklist* re-reads one record).
 
 ## How it is used
 
@@ -48,17 +50,29 @@ Records that are not in your collection are shown with the service's names, as w
   6 hours, as Discogs' terms require.
 - **Nothing about what you play is sent to Discogs.** The token is used only to read your own
   collection.
-- The copy lives in the provider's database on your server. Removing the token deletes it.
+- The copy lives in the provider's database on your server. Removing the token deletes it
+  (records you added yourself stay).
+- A track placed on the wrong record (or on none) can be linked by hand on the page: *Link* next
+  to it under *Learned tracks* or *Played*. A linked track is placed on that record from then on.
 - A track shown from your collection is checked once by Shazam (with Shazam on), else confirmed
   by its length. If it ends at a clearly different length, one sample is sent to Shazam (or AudD);
   when no service can answer, the fingerprints of that play are kept (a few tens of KB) until the
   same record plays again, to compare.
 
+## Without Discogs: add records yourself
+
+On the page, *My records* → **Add a record**: artist, title, optionally year and a cover image
+address, and the tracklist, one line per track: position, title and optionally the length, e.g.
+`A1 Sudden Stop 2:45`; on a compilation `A2 Paul Williams - I Won't Last A Day Without You 4:30`.
+These records are used exactly like Discogs ones (names, the next track, placing tracks), are
+stored only in the provider's database, and are never sent anywhere. Edit or delete them on the
+same page.
+
 ## Limits
 
 - A record whose Discogs entry has no track lengths still gets its names and cover, but the next
   track is predicted less often.
-- After a side ends (a long silence, the record turned over) nothing is predicted: the first track
+- After a side ends (30 seconds of silence, the record turned over) nothing is predicted: the first track
   of the new side is recognized first.
 - If you own the same album twice (different pressings), the provider picks the one whose track
   lengths fit what it heard.

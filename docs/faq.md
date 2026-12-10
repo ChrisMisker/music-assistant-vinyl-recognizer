@@ -25,7 +25,11 @@ Music Assistant's main menu), go to *Learned tracks* and choose *Rename*; or *Fo
 next play is identified again. If only one play went wrong, forget that play under *Played*.
 
 **Do I need Discogs?** No. It adds your own records' names and covers and shows the next track at
-once; see [Discogs](discogs.md).
+once; see [Discogs](discogs.md). Without Discogs you can add a record yourself on the page (*My
+records* → *Add a record*, with its tracklist); it then works the same way.
+
+**A track was put on the wrong record, or on none.** On the page, choose *Link* next to the track
+under *Learned tracks* (or next to one play under *Played*) and pick the record and track.
 
 **AudD (with Shazam off) doesn't recognize many of my tracks, even well-known ones.** Usually your turntable's
 speed: AudD accepts a sample only within about 1 % of the speed of the recording it knows, while

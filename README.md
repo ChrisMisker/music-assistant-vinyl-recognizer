@@ -109,8 +109,13 @@ lists:
 - **Learned tracks:** everything the provider has learned, with how often it was played and how
   much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps
   reaching it), or **forget** it: the next play asks a recognition service again. A single play can
-  be forgotten from *Played*. Only users who may change provider settings can do this.
-- **My records** (with Discogs): your collection, and per record which tracks have been learned.
+  be forgotten from *Played*. **Link** a track (or a single play) to a track on one of your records
+  when it was not placed on the right one. Only users who may change provider settings can do this.
+- **My records:** your Discogs collection, and per record which tracks have been learned. **Refresh
+  from Discogs** reads your collection now (otherwise once a day); *Refresh tracklist* re-reads one
+  record. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,
+  title and its tracklist, one line per track (`A1 Title 3:45`). Your own records are used just like
+  Discogs ones and are stored only in the provider's local database.
 
 Opened through Home Assistant, the page opens in a new tab on Music Assistant's address on your
 home network; if nothing opens, allow pop-ups for your Home Assistant address in the browser.

@@ -24,8 +24,9 @@ Music Assistant, and remembers them.
   service knows is named from your record when the tracks around it are known (or the side ends
   after it), and learned; a track a service names differently is put on the right record.
 - **Its own page in Music Assistant:** what was played and how it was recognized (kept for a
-  year), the learned tracks (rename or forget one), and with Discogs your records with the tracks
-  learned so far.
+  year), the learned tracks (rename, forget or link one to a track of a record), and your records
+  with the tracks learned so far: from Discogs (refresh any time) or added by hand with a typed
+  tracklist, so the record context works without Discogs too.
 - **Length and position** of the song, also after a needle drop, and track changes on records
   without silence between tracks.
 - **Simple settings:** nothing needs to be filled in. Every live input that allows audio analysis
