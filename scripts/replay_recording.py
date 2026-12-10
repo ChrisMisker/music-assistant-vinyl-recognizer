@@ -227,6 +227,13 @@ def _copy_collection(db: FingerprintDatabase, source: Path) -> None:
         if tracks:
             marks = ",".join("?" * len(tracks[0]))
             conn.executemany(f"INSERT INTO discogs_tracks VALUES ({marks})", tracks)  # noqa: S608
+        # fresh for the replay, whenever it runs: a copy older than 6 h would be refetched before
+        # it is shown (Discogs' terms), and the replay never asks Discogs (2026-12-10: a run after
+        # the copy turned 6 h old lost every Discogs name)
+        conn.execute(
+            "UPDATE discogs_releases SET tracks_fetched_at=CURRENT_TIMESTAMP"
+            " WHERE tracks_fetched_at IS NOT NULL"
+        )
 
 
 async def _replay(  # noqa: PLR0913 - the replay's whole setup
