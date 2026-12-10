@@ -23,7 +23,7 @@ resolve_container
 if [[ $FILTER == 1 ]]; then
   # filter on the Mac: the HA host has BusyBox grep (no --line-buffered)
   remote "$DOCKER logs $FOLLOW --since '$SINCE' '$MA_CONTAINER' 2>&1" \
-    | grep --line-buffered -iE 'audd|local_recognizer|AudD \+ Local'
+    | grep --line-buffered -iE 'Vinyl Recognizer|vinyl_recognizer|discogs'
 else
   remote "$DOCKER logs $FOLLOW --since '$SINCE' '$MA_CONTAINER' 2>&1"
 fi
