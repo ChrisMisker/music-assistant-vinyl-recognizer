@@ -40,7 +40,9 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.discogs import DiscogsRelease, DiscogsTrack, parse_duration, side_of
 from vinyl_recognizer.engine import GapSettings, RecognitionEngine
 from vinyl_recognizer.fingerprints import PcmFormat, fingerprint_window
 from vinyl_recognizer.noise_floor import MIN_RUNS, NoiseFloor
@@ -170,14 +172,56 @@ def _metadata(label: str) -> dict[str, Any]:
     return {"artist": artist, "title": title or artist, "album": None, "artwork": None, "uri": None}
 
 
-async def _replay(
+class _NoDiscogs:
+    """The replay never asks Discogs: the loaded collection is fresh, so nothing is refetched."""
+
+    async def release(self, release_id: int) -> DiscogsRelease:
+        msg = f"the replay does not ask Discogs (release {release_id})"
+        raise RuntimeError(msg)
+
+
+def load_collection(db: FingerprintDatabase, path: Path) -> CollectionStore:
+    """
+    Put a collection into the replay database: JSON {release_id: {title, artists, year, tracks}}.
+
+    tracks: [[position, artist, title, duration "m:ss" or ""], ...] (the private lookup cache's
+    format; Discogs' "(n)" suffixes are removed).
+    """
+    import json  # noqa: PLC0415
+
+    from vinyl_recognizer.discogs import clean_name  # noqa: PLC0415
+
+    store = CollectionStore(db)
+    for release_id, release in json.loads(path.read_text()).items():
+        artist = ", ".join(clean_name(a) for a in release.get("artists") or [])
+        tracks = tuple(
+            DiscogsTrack(
+                position, side_of(position), clean_name(name), title, parse_duration(length)
+            )
+            for position, name, title, length in release["tracks"]
+        )
+        item_year = int(release["year"]) if release.get("year") else None
+        store.save_tracklist_of_new(
+            DiscogsRelease(
+                int(release_id), release["title"], artist, item_year, ("Vinyl",), None, tracks
+            )
+        )
+    return store
+
+
+async def _replay(  # noqa: PLR0913 - the replay's whole setup
     files: list[Path],
     db: FingerprintDatabase,
     clock: _RecordingClock,
     oracle: Oracle | None,
     options: dict[str, Any],
+    *,
+    collection: Path | None = None,
 ) -> None:
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
+    if collection is not None:
+        store = await asyncio.to_thread(load_collection, db, collection)
+        options = {**options, "records": RecordLookup(store, _NoDiscogs(), asyncio.to_thread)}  # type: ignore[arg-type]
     rate, channels = _segment_format(files[0])
     fmt = PcmFormat(rate, channels, 2, "s16le")
     start = datetime.strptime(files[0].name[:15], "%Y%m%d-%H%M%S")  # noqa: DTZ007
@@ -197,7 +241,7 @@ async def _replay(
         fingerprint=fingerprint,
         db=db,
         audd=perfect_audd if oracle else None,  # never the real AudD
-        publish=lambda _metadata: True,
+        publish=lambda metadata: _check_prediction(metadata, oracle, clock, logger),
         spawn=loop.create_task,
         logger=logger,
         **options,
@@ -211,6 +255,22 @@ async def _replay(
             if engine.task is not None and not engine.task.done():
                 await engine.task
     engine.close()
+
+
+def _check_prediction(
+    metadata: dict[str, Any], oracle: Oracle | None, clock: _RecordingClock, logger: logging.Logger
+) -> bool:
+    """Log whether a prediction from the record names what really played (with --oracle)."""
+    if metadata.get("predicted") and oracle is not None:
+        truth = oracle.answer(clock.now + timedelta(seconds=20))  # well inside the new song
+        really = f"{truth.get('artist')} - {truth.get('title')}" if truth else "<unknown>"
+        logger.info(
+            "REPLAY CHECK: predicted %s - %s; really %s",
+            metadata.get("artist"),
+            metadata.get("title"),
+            really,
+        )
+    return True
 
 
 def override_engine_constant(assignment: str) -> None:
@@ -290,6 +350,13 @@ def _parse_args() -> argparse.Namespace:
         "in dBFS to start from (e.g. -48.6)",
     )
     parser.add_argument(
+        "--collection",
+        type=Path,
+        metavar="JSON",
+        help="record context: a Discogs collection as JSON {release_id: {title, artists, year, "
+        "tracks: [[position, artist, title, duration]]}} (never asks Discogs)",
+    )
+    parser.add_argument(
         "--set",
         action="append",
         default=[],
@@ -350,7 +417,16 @@ def main() -> None:
                 "lookup_phases": args.lookup_phases,
                 "noise_floor": noise_floor,
             }
-            asyncio.run(_replay(group_files, FingerprintDatabase(db_path), clock, oracle, options))
+            asyncio.run(
+                _replay(
+                    group_files,
+                    FingerprintDatabase(db_path),
+                    clock,
+                    oracle,
+                    options,
+                    collection=args.collection,
+                )
+            )
     lines = stream.lines
     print(f"Replayed {len(files)} segments in {time.monotonic() - began:.0f}s", file=sys.stderr)
     if args.report:

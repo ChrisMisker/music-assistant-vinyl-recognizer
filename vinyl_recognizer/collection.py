@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .database import artist_key, title_key
 from .discogs import CollectionItem, DiscogsClient, DiscogsError, DiscogsRelease
@@ -190,6 +190,22 @@ class CollectionStore:
             ).fetchone()
         return None if row is None or row[0] is None else float(row[0])
 
+    def save_tracklist_of_new(self, release: DiscogsRelease) -> None:
+        """Add a release with its tracklist (offline replays and tests: no collection listing)."""
+        with self._db.transaction() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO discogs_releases(release_id, title, artist, year,"
+                " formats_json) VALUES(?, ?, ?, ?, ?)",
+                (
+                    release.release_id,
+                    release.title,
+                    release.artist,
+                    release.year,
+                    json.dumps(list(release.formats)),
+                ),
+            )
+        self.save_tracklist(release)
+
     def mark_tracklist_missing(self, release_id: int) -> None:
         """Remember that a release has no readable tracklist (e.g. removed from Discogs)."""
         with self._db.transaction() as db:
@@ -342,3 +358,57 @@ async def refresh_for_display(
         return False
     await run_blocking(store.save_tracklist, release)
     return True
+
+
+class RecordSource(Protocol):
+    """What the engine asks about the user's records (see RecordLookup; fakes in tests)."""
+
+    async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
+        """Return the collection tracks an identified track can be."""
+        ...
+
+    async def following(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the next track on the same side, None at the end of a side."""
+        ...
+
+    async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
+        ...
+
+
+class RecordLookup:
+    """The collection store and the Discogs client behind the engine's record context."""
+
+    def __init__(
+        self,
+        store: CollectionStore,
+        client: DiscogsClient,
+        run_blocking: Callable[..., Awaitable[Any]],
+    ) -> None:
+        """Answer from store; refresh a release through client before it is shown."""
+        self._store = store
+        self._client = client
+        self._run_blocking = run_blocking
+
+    async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
+        """Return the collection tracks an identified track can be."""
+        found: list[CollectionTrack] = await self._run_blocking(
+            self._store.find_tracks, artist, title
+        )
+        return found
+
+    async def following(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the next track on the same side, None at the end of a side."""
+        result: CollectionTrack | None = await self._run_blocking(self._store.next_on_side, track)
+        return result
+
+    async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
+        if not await refresh_for_display(
+            self._client, self._store, track.release_id, self._run_blocking
+        ):
+            return None
+        tracks: list[CollectionTrack] = await self._run_blocking(
+            self._store.tracklist, track.release_id
+        )
+        return next((t for t in tracks if t.track_index == track.track_index), None)

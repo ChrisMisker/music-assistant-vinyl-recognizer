@@ -152,6 +152,7 @@ class Harness:
     # automatic silence detection (None = the fixed thresholds of GapSettings)
     noise_floor: NoiseFloor | None = None
     noise_floor_saves: list[list[float]] = field(default_factory=list)
+    records: Any = None  # a RecordSource (record context), see test_record_context.py
     engine: RecognitionEngine = field(init=False)
 
     def build(self, logger: logging.Logger) -> Harness:
@@ -176,6 +177,7 @@ class Harness:
             clock=lambda: self.now,
             noise_floor=self.noise_floor,
             save_noise_floor=self._save_noise_floor,
+            records=self.records,
         )
         return self
 

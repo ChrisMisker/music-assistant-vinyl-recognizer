@@ -1,0 +1,173 @@
+"""Record context: the next track on the record follows from the user's Discogs collection."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from vinyl_recognizer.collection import CollectionTrack
+from vinyl_recognizer.engine import PREDICTED
+
+if TYPE_CHECKING:
+    import pytest
+
+GAP = 3
+SIDE_END = 15
+
+
+def _track(index: int, position: str, song: int, seconds: float | None) -> CollectionTrack:
+    return CollectionTrack(
+        release_id=7,
+        release_title="The Record",
+        release_artist="Various",
+        year=1979,
+        cover_url="https://example.invalid/7.jpg",
+        track_index=index,
+        position=position,
+        side=position[0],
+        artist=f"Artist {song}",
+        title=f"Song {song}",
+        duration_seconds=seconds,
+    )
+
+
+# side A: songs 1 (60 s), 2 (40 s), 3 (30 s); side B: song 4
+SIDE_A = [_track(0, "A1", 1, 60.0), _track(1, "A2", 2, 40.0), _track(2, "A3", 3, 30.0)]
+RECORD = [*SIDE_A, _track(3, "B1", 4, 50.0)]
+
+
+class FakeRecords:
+    """A collection with one record; counts what was shown from it."""
+
+    def __init__(self, tracks: list[CollectionTrack], *, showable: bool = True) -> None:
+        """Hold the record's tracks; showable=False: Discogs cannot be reached."""
+        self.tracks = tracks
+        self.showable = showable
+        self.shown: list[str] = []
+
+    async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
+        """Match on the exact title (the fake names are unique)."""
+        del artist
+        return [t for t in self.tracks if t.title == title]
+
+    async def following(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the next track on the same side."""
+        after = [t for t in self.tracks if t.track_index == track.track_index + 1]
+        return after[0] if after and after[0].side == track.side else None
+
+    async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track, or None when Discogs is unreachable."""
+        self.shown.append(track.title)
+        return track if self.showable else None
+
+
+def _titles(h: Any) -> list[tuple[str, bool]]:
+    return [(m["title"], bool(m.get(PREDICTED))) for m in h.published]
+
+
+def _songs_sent_to_audd(h: Any) -> set[int]:
+    return {c // 1000 for call in h.audd_calls for c in call if c}
+
+
+async def test_the_next_track_is_shown_at_once_and_learned_when_the_gap_confirms_it(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    # AudD's names first, then the record's (album and cover of the user's pressing)
+    assert h.published[-1]["album"] == "The Record"
+    assert h.published[-1]["artwork"] == "https://example.invalid/7.jpg"
+    await h.quiet(GAP)
+    await h.play(2, 1)
+    assert _titles(h)[-1] == ("Song 2", True)  # at once, flagged internally only
+    second = h.engine.passage.id
+    await h.play(2, 39, start=1)
+    await h.quiet(GAP)
+    assert _songs_sent_to_audd(h) == {1}  # song 2 never went to AudD
+    stored = [p for _, p in h.references()]
+    assert stored.count(second) >= 4  # learned under the predicted name once confirmed
+    assert any("RECORD CONTEXT: confirmed A2" in r.getMessage() for r in caplog.records)
+    await h.play(3, 1)
+    assert _titles(h)[-1] == ("Song 3", True)  # the chain goes on
+    h.engine.close()
+
+    # the learned prediction is now recognized locally, under the record's names
+    replay = make_harness(audd_known=set(), records=FakeRecords(RECORD))
+    await replay.play(2, 20)
+    assert ("Song 2", False) in _titles(replay)
+
+
+async def test_no_prediction_when_the_track_did_not_play_its_length(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 45)  # the needle was lifted 15 s early
+    await h.quiet(GAP)
+    await h.play(2, 30)
+    assert not any(predicted for _, predicted in _titles(h))
+    assert 2 in _songs_sent_to_audd(h)
+    assert any("not at its length on the record" in r.getMessage() for r in caplog.records)
+
+
+async def test_after_the_side_ends_the_next_side_waits_for_a_recognition(
+    make_harness: Any,
+) -> None:
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(SIDE_END)
+    await h.play(2, 30)
+    assert not any(predicted for _, predicted in _titles(h))
+    assert 2 in _songs_sent_to_audd(h)
+
+
+async def test_the_last_track_of_a_side_predicts_nothing(make_harness: Any) -> None:
+    h = make_harness(audd_known={3, 4}, durations={3: 30.0}, records=FakeRecords(RECORD))
+    await h.play(3, 30)
+    await h.quiet(GAP)
+    await h.play(4, 30)
+    assert not any(predicted for _, predicted in _titles(h))
+
+
+async def test_an_unconfirmed_prediction_is_not_learned(make_harness: Any) -> None:
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 25)  # not song 2's 40 s: something else, or the needle was lifted
+    passage = h.engine.passage.id
+    await h.quiet(GAP)
+    assert passage not in [p for _, p in h.references()]
+
+
+async def test_a_local_hit_on_another_track_wins(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    first = make_harness(audd_known={3})
+    await first.play(3, 30)  # song 3 is known locally
+    first.engine.close()
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(3, 20)  # predicted song 2, but song 3 plays (a track skipped)
+    assert _titles(h)[-1] == ("Song 3", False)
+    assert any("A2 Artist 2 - Song 2 was predicted" in r.getMessage() for r in caplog.records)
+
+
+async def test_nothing_is_predicted_when_discogs_cannot_be_reached(make_harness: Any) -> None:
+    records = FakeRecords(RECORD, showable=False)
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=records)
+    await h.play(1, 60)
+    assert h.published[-1]["album"] is None  # AudD's names stay
+    await h.quiet(GAP)
+    await h.play(2, 30)
+    assert not any(predicted for _, predicted in _titles(h))
+
+
+async def test_a_gapless_record_predicts_at_the_soft_boundary(make_harness: Any) -> None:
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.play(2, 10)  # no gap: the soft boundary comes 5 s after song 1's end
+    assert _titles(h)[-1] == ("Song 2", True)
+    assert _songs_sent_to_audd(h) == {1}

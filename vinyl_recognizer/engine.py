@@ -42,6 +42,8 @@ from .database import (
     LENGTH_CHECKED,
     POSITION_CHECKED,
     SONG_STARTS,
+    artist_key,
+    title_key,
     track_key,
 )
 from .fingerprints import (
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
     from contextlib import AbstractContextManager
 
+    from .collection import CollectionTrack, RecordSource
     from .database import FingerprintDatabase, LocalLookup, MatchRow
 
 # Window and cadence (seconds of passage audio).
@@ -199,6 +202,22 @@ LOCAL_END_CHECK_CANDIDATES = 3  # other tracks with the most shared hashes, judg
 # the first ~2 minutes) and stored as references once the passage is identified, so the
 # start of a track is learned too even when identification only succeeds later.
 MAX_EARLY_WINDOWS = 20
+
+# Record context (Discogs collection, 2026-12-10, user's decisions): once a passage is identified
+# and its track is on a record in the user's collection, the next track on that side is shown as
+# soon as the following passage starts after a real gap, but only when this track really ended:
+# the passage played its length on the record (Discogs' length x speed) within this tolerance. A
+# lifted needle, a quiet part that split a song or a needle drop gives no prediction.
+RECORD_LENGTH_TOLERANCE_SECONDS = 10.0
+# A silence this long ends the side (the record is turned over or another goes on): the context
+# is dropped and the next side waits for a recognition (user, 2026-12-10).
+RECORD_SIDE_END_SILENCE_SECONDS = 12.0
+# A predicted passage is not identified: local lookups go on (a local hit on another track wins),
+# AudD is not asked, and its lookup windows are kept (up to this many, ~10 minutes) to be learned
+# under the predicted track only once a real gap confirms it at the expected length.
+MAX_PREDICTED_WINDOWS = 100
+# metadata flag of a reported prediction (kept internally and in the logs, never shown)
+PREDICTED = "predicted"
 
 # AudD cadence per unknown passage. The first attempt waits for 24 s of audio: in real vinyl
 # tests AudD missed the first 12 s (intro) of every track (6/6) and matched 30-42 s, while
@@ -1022,6 +1041,10 @@ class Passage:
     calibration_requests: int = 0  # AudD requests of that sweep (not counted as attempts)
     tentative_checked: bool = False  # counted once as a track missed at the estimate
     speed_checked: bool = False  # the learned speed was checked on this (known) track
+    # record context: the collection tracks this passage can be, and the predicted one (if any)
+    record_tracks: tuple[CollectionTrack, ...] = ()
+    prediction: CollectionTrack | None = None
+    record_epoch: int = 0  # the engine's record epoch when the passage opened
 
     @property
     def short_id(self) -> str:
@@ -1126,6 +1149,7 @@ class RecognitionEngine:
         clock: Callable[[], float] = wall_clock,
         noise_floor: NoiseFloor | None = None,
         save_noise_floor: Callable[[NoiseFloor], Awaitable[None]] | None = None,
+        records: RecordSource | None = None,
     ) -> None:
         """
         Create the engine; the stream starts inside a passage.
@@ -1178,6 +1202,12 @@ class RecognitionEngine:
         self.audd_backoff_seconds = 0
         self.audd_blocked_until = 0.0
         self._warned_no_token = False
+        self._records = records
+        # bumped at every passage close and side end: a late prediction for an older moment is
+        # discarded; the prediction prepared during the current gap waits here
+        self._record_epoch = 0
+        self._next_prediction: CollectionTrack | None = None
+        self._record_release: int | None = None  # the record identified last (a tie breaker)
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
@@ -1199,7 +1229,11 @@ class RecognitionEngine:
         if event is GapEvent.GAP:
             self._close_passage(level, chunk_seconds)
         elif event is GapEvent.RESUME:
-            self._open_passage(f"audio resumed at {level:.1f} dBFS").after_gap = True
+            resumed = self._open_passage(f"audio resumed at {level:.1f} dBFS")
+            resumed.after_gap = True
+            if (prediction := self._next_prediction) is not None:
+                self._next_prediction = None
+                self._apply_prediction(resumed, prediction)
         elif (passage := self.passage) is not None and self._past_track_end(passage):
             self._end_at_track_end(passage)
         if self.passage is None:
@@ -1214,9 +1248,26 @@ class RecognitionEngine:
                 and self.gap.silence_seconds >= WITHDRAW_AFTER_SILENCE_SECONDS
             ):
                 self._withdraw_shown_track(f"{WITHDRAW_AFTER_SILENCE_SECONDS:.0f}s of silence")
+            self._drop_prediction_at_side_end()
             return  # inside a gap: no buffering, fingerprinting, matching or AudD
         self.passage.append(chunk, chunk_seconds)
         self._schedule(self.passage)
+
+    def _drop_prediction_at_side_end(self) -> None:
+        """In a long silence the side has ended: the next side waits for a recognition."""
+        if (
+            self._next_prediction is not None
+            and self.gap.in_gap
+            and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
+        ):
+            self._record_epoch += 1
+            self.logger.info(
+                "RECORD CONTEXT: %.0fs of silence, the side ended: no prediction of %s %s",
+                self.gap.silence_seconds,
+                self._next_prediction.position,
+                self._next_prediction.title,
+            )
+            self._next_prediction = None
 
     def _gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
         """Update the gap detector, treating a short run of digital zeros as a dropout."""
@@ -1256,6 +1307,7 @@ class RecognitionEngine:
             evidence=TimelineEvidence(self.frame_seconds, self._timed),
             opened_at=self.stream_seconds,
             next_local_at=min(EARLY_LOOKUP_FIRST_SECONDS, float(SAMPLE_SECONDS)),
+            record_epoch=self._record_epoch,
         )
         self.passage = passage
         self.logger.info(
@@ -1286,6 +1338,9 @@ class RecognitionEngine:
         self.passage = None  # in-flight tasks for it now discard their results
         if passage is None:
             return
+        self._record_epoch += 1
+        self._next_prediction = None
+        self._record_context_at_gap(passage, level, chunk_seconds)
         self._release(passage)
         self._commit_pending_length()
         self.last_close_at = self.stream_seconds
@@ -1438,7 +1493,15 @@ class RecognitionEngine:
             passage.seconds,
         )
         self.soft_boundaries += 1
+        self._record_epoch += 1
+        self._next_prediction = None
         following = self._open_passage("no gap after the expected end of the previous track")
+        if self._records is not None and (passage.prediction or passage.record_tracks):
+            # the previous track ran its length: what follows it on the record comes next
+            tracks = (passage.prediction,) if passage.prediction else passage.record_tracks
+            self._in_background(
+                self._prepare_prediction(tracks, None, self._record_epoch, passage.short_id)
+            )
         if passage.track_id is not None:
             following.follows = ClosedPlay(
                 passage.id,
@@ -1510,7 +1573,8 @@ class RecognitionEngine:
                 return
             full = len(pcm) >= self.window_bytes  # an early lookup has less audio
             window_start = window_end - len(pcm) / self.fmt.bytes_per_second
-            if full and len(passage.early_windows) < MAX_EARLY_WINDOWS:
+            kept = MAX_PREDICTED_WINDOWS if passage.prediction else MAX_EARLY_WINDOWS
+            if full and len(passage.early_windows) < kept:
                 passage.early_windows.append((window_end, query))
                 passage.early_holes[window_end] = await self._holes(pcm)
             local = await self._run_blocking(self._db.lookup, query, passage.id)
@@ -1536,7 +1600,11 @@ class RecognitionEngine:
                 return
             if not full:
                 return  # AudD and the placeholder wait for the first full window
-            if not await self._postpone_audd(passage):
+            if passage.prediction is not None:
+                self.logger.debug(
+                    "AudD skipped (passage %s): predicted from the record", passage.short_id
+                )
+            elif not await self._postpone_audd(passage):
                 await self._recognize_with_audd(passage, pcm, query, window_end)
             if self._is_current(passage) and not passage.identified:
                 self._clear_stale_track(passage)
@@ -2501,6 +2569,18 @@ class RecognitionEngine:
                 self.pending_length = None
             else:
                 self._commit_pending_length()
+        if (predicted := passage.prediction) is not None:
+            passage.prediction = None
+            passage.track_end_at = None  # the predicted track's end, not this one's
+            self.logger.info(
+                "RECORD CONTEXT: %s %s - %s was predicted; %s identified %s (passage %s)",
+                predicted.position,
+                predicted.artist,
+                predicted.title,
+                via,
+                describe(metadata),
+                passage.short_id,
+            )
         passage.track_id = track_id
         passage.metadata = metadata
         passage.identified_locally = via == "local"
@@ -2530,6 +2610,8 @@ class RecognitionEngine:
         if self._publish(self._report(passage, metadata)):
             self.shown_passage_id = passage.id
             self.logger.info("Reported stream metadata: %s", describe(metadata))
+            if self._records is not None:
+                self._in_background(self._attach_record(passage, predicted))
         else:
             # MA declined: the source has metadata of its own, or the session is gone.
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
@@ -2691,6 +2773,329 @@ class RecognitionEngine:
             if passage.track_end_at is not None:
                 report["playback_duration_seconds"] = passage.track_end_at - passage.song_start_at
         return report
+
+    # ---------------------------------------------------------------- record context
+
+    def _played_length(self, track: CollectionTrack) -> float | None:
+        """Return how long a collection track plays on this turntable (Discogs' length x speed)."""
+        if not _positive(track.duration_seconds):
+            return None
+        return track.duration_seconds * self._speed_factor
+
+    @staticmethod
+    def _display(metadata: dict[str, Any], track: CollectionTrack) -> dict[str, Any]:
+        """
+        Return metadata with the names, album and cover of the user's record (user, 2026-12-10).
+
+        Discogs writes names as they are printed on the record. A compilation track without its
+        own artist on Discogs gets the release artist ("Various"): then the known artist stays.
+        """
+        shown = dict(metadata)
+        if artist_key(track.artist) not in {"", "various"}:
+            shown["artist"] = track.artist
+        shown["title"] = track.title
+        shown["album"] = track.release_title
+        if track.cover_url:
+            shown["artwork"] = track.cover_url
+        return shown
+
+    def _record_context_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
+        """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
+        if self._records is None or level <= DROPOUT_DBFS:
+            return  # digital zeros: the source stopped, not the end of a track
+        song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
+        if (predicted := passage.prediction) is not None and not passage.identified:
+            expected = self._played_length(predicted)
+            if expected is not None and abs(song_end - expected) <= RECORD_LENGTH_TOLERANCE_SECONDS:
+                windows, passage.early_windows = passage.early_windows, []
+                holes, passage.early_holes = passage.early_holes, {}
+                self._in_background(
+                    self._learn_prediction(
+                        passage,
+                        predicted,
+                        kept=(windows, holes),
+                        song_end=song_end,
+                        threshold=self.gap.silence_dbfs,
+                        epoch=self._record_epoch,
+                    )
+                )
+            else:
+                self.logger.info(
+                    "RECORD CONTEXT: predicted %s %s - %s not confirmed: the passage ended after "
+                    "%.0fs, its length on the record is %s; nothing learned (passage %s)",
+                    predicted.position,
+                    predicted.artist,
+                    predicted.title,
+                    song_end,
+                    f"{expected:.0f}s" if expected is not None else "unknown",
+                    passage.short_id,
+                )
+            return
+        if not passage.identified or not passage.record_tracks or passage.song_start_at is None:
+            return
+        length = song_end - passage.song_start_at
+        known = (
+            passage.track_end_at - passage.song_start_at
+            if passage.track_end_at is not None
+            else None
+        )
+        self._in_background(
+            self._prepare_prediction(
+                passage.record_tracks, (length, known), self._record_epoch, passage.short_id
+            )
+        )
+
+    async def _prepare_prediction(
+        self,
+        tracks: tuple[CollectionTrack, ...],
+        ended: tuple[float, float | None] | None,
+        epoch: int,
+        source_id: str,
+    ) -> None:
+        """
+        Find what follows these tracks on the record and show it when the next passage starts.
+
+        ended: (played length, length known otherwise) of a passage that ended in a real gap;
+        only tracks that played their length on the record count. None: no length check (a
+        soft boundary or a confirmed prediction, both at the track's length already).
+        """
+        records = self._records
+        if records is None:
+            return
+        try:
+            following = await self._following(records, tracks, ended, source_id)
+            shown = None if following is None else await records.for_display(following)
+            if following is not None and shown is None:
+                self.logger.info(
+                    "RECORD CONTEXT: Discogs could not be reached to show %s: no prediction",
+                    following.title,
+                )
+            if shown is None or epoch != self._record_epoch or self.stopped:
+                return  # nothing to show, or a later boundary (or the side's end) came first
+            passage = self.passage
+            if passage is None:
+                if self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS:
+                    return
+                self._next_prediction = shown
+                self.logger.info(
+                    "RECORD CONTEXT: next on the record is %s %s - %s (shown when the music "
+                    "resumes)",
+                    shown.position,
+                    shown.artist,
+                    shown.title,
+                )
+            elif (
+                passage.record_epoch == epoch
+                and not passage.identified
+                and passage.prediction is None
+            ):
+                self._apply_prediction(passage, shown)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception("Record context failed (passage %s)", source_id)
+
+    async def _following(
+        self,
+        records: RecordSource,
+        tracks: tuple[CollectionTrack, ...],
+        ended: tuple[float, float | None] | None,
+        source_id: str,
+    ) -> CollectionTrack | None:
+        """Return the one track that follows these on the record, or None (logged why)."""
+        fitting = list(tracks)
+        if ended is not None:
+            length, known = ended
+            fitting = [
+                track
+                for track in tracks
+                if (expected := self._played_length(track) or known) is not None
+                and abs(length - expected) <= RECORD_LENGTH_TOLERANCE_SECONDS
+            ]
+            if not fitting:
+                self.logger.info(
+                    "RECORD CONTEXT: %s ended after %.0fs, not at its length on the record: "
+                    "no prediction (passage %s)",
+                    tracks[0].title,
+                    length,
+                    source_id,
+                )
+                return None
+        following = [await records.following(track) for track in fitting]
+        nexts = [track for track in following if track is not None]
+        if len(nexts) < len(following):
+            self.logger.info(
+                "RECORD CONTEXT: %s %s was the last track of the side: the next side waits "
+                "for a recognition (passage %s)",
+                fitting[0].position,
+                fitting[0].title,
+                source_id,
+            )
+            return None
+        if len({title_key(track.title) for track in nexts}) != 1:
+            self.logger.info(
+                "RECORD CONTEXT: the records in the collection disagree on what follows %s: "
+                "no prediction (passage %s)",
+                fitting[0].title,
+                source_id,
+            )
+            return None
+        return nexts[0]
+
+    def _apply_prediction(self, passage: Passage, track: CollectionTrack) -> None:
+        """Show the predicted track for a passage that has just started (not identified yet)."""
+        passage.prediction = track
+        passage.record_tracks = (track,)
+        # after a gap the song starts with the passage; a soft boundary opens it a guard late
+        song_start = 0.0 if passage.after_gap else -float(TRACK_END_GUARD_SECONDS)
+        played = self._played_length(track)
+        report = self._display({"artist": track.artist, "title": track.title, "uri": None}, track)
+        report[PREDICTED] = True
+        report["elapsed_seconds"] = max(0.0, passage.seconds - song_start)
+        if played is not None:
+            passage.track_end_at = song_start + played
+            report["playback_duration_seconds"] = played
+        if not self._publish(report):
+            self.logger.info("Music Assistant declined our metadata; recognition stopped")
+            self.stopped = True
+            return
+        self.shown_passage_id = passage.id
+        self.logger.info(
+            "RECORD CONTEXT: predicted %s %s - %s on %s (passage %s; not confirmed yet, no AudD)",
+            track.position,
+            report.get("artist"),
+            track.title,
+            track.release_title,
+            passage.short_id,
+        )
+
+    async def _attach_record(  # noqa: C901 - guarded after each await
+        self, passage: Passage, predicted: CollectionTrack | None
+    ) -> None:
+        """Find an identified passage's track in the collection; show the record's names."""
+        records = self._records
+        metadata = passage.metadata
+        if records is None or metadata is None:
+            return
+        try:
+            candidates = await records.candidates(
+                str(metadata.get("artist") or ""), str(metadata.get("title") or "")
+            )
+            if not self._is_current(passage):
+                return
+            preferred = {predicted.release_id} if predicted is not None else set()
+            if self._record_release is not None:
+                preferred.add(self._record_release)
+            if same := [track for track in candidates if track.release_id in preferred]:
+                candidates = same  # the record in context decides between records
+            passage.record_tracks = tuple(candidates)
+            if not candidates:
+                self.logger.debug("RECORD CONTEXT: %s is not in the collection", describe(metadata))
+                return
+            self.logger.info(
+                "RECORD CONTEXT: %s is %s (passage %s)",
+                describe(metadata),
+                ", ".join(
+                    f"{t.position} on {t.release_title} [{t.release_id}]" for t in candidates
+                ),
+                passage.short_id,
+            )
+            if len({track.release_id for track in candidates}) != 1:
+                return  # the length at the end decides which record plays
+            self._record_release = candidates[0].release_id
+            shown = await records.for_display(candidates[0])
+            if (
+                shown is None
+                or not self._is_current(passage)
+                or self.shown_passage_id != passage.id
+                or passage.metadata is not metadata
+            ):
+                return
+            if (
+                passage.track_end_at is None
+                and passage.song_start_at is not None
+                and _positive(shown.duration_seconds)
+            ):
+                self._set_track_timing(passage, passage.song_start_at, shown.duration_seconds)
+            if not self._publish(self._report(passage, self._display(metadata, shown))):
+                self.logger.info("Music Assistant declined our metadata; recognition stopped")
+                self.stopped = True
+                return
+            self.logger.info(
+                "Reported the record's names: %s %s - %s (%s)",
+                shown.position,
+                shown.artist,
+                shown.title,
+                shown.release_title,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception("Record context failed (passage %s)", passage.short_id)
+
+    async def _learn_prediction(  # noqa: PLR0913 - one closed passage's whole state
+        self,
+        passage: Passage,
+        track: CollectionTrack,
+        *,
+        kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]],
+        song_end: float,
+        threshold: float,
+        epoch: int,
+    ) -> None:
+        """Learn a predicted passage under its name: a real gap came at the track's length."""
+        windows, holes = kept
+        try:
+            metadata = self._display({"artist": track.artist, "title": track.title}, track)
+            metadata.update(
+                uri=None,
+                duration_seconds=track.duration_seconds,
+                source="discogs",
+                discogs_release_id=track.release_id,
+                discogs_position=track.position,
+            )
+            track_id = await self._run_blocking(self._db.upsert_track, metadata)
+            windows = [(end, hashes) for end, hashes in windows if self._storable(passage, hashes)]
+            results = []
+            if windows:
+                results = await self._run_blocking(
+                    self._db.add_references,
+                    track_id,
+                    passage.id,
+                    [(max(0.0, end - SAMPLE_SECONDS), hashes) for end, hashes in windows],
+                    [holes.get(end) for end, _ in windows],
+                )
+            # the passage began after a real gap, with the song (a gap-confirmed start)
+            await self._run_blocking(self._db.set_song_start, track_id, passage.id, 0.0)
+            await self._observe_length(track_id, song_end, threshold)
+            await self._run_blocking(
+                self._db.prune_track,
+                track_id,
+                passage.id,
+                MAX_PLAYS_PER_TRACK,
+                float(LEARN_INTERVAL_SECONDS),
+                MIN_UNIQUE_COVERAGE_SECONDS,
+            )
+            self.logger.info(
+                "RECORD CONTEXT: confirmed %s %s - %s: the gap came at %.0fs; learned %d "
+                "references as track %d (passage %s)",
+                track.position,
+                metadata.get("artist"),
+                track.title,
+                song_end,
+                sum(1 for ref, _ in results if ref),
+                track_id,
+                passage.short_id,
+            )
+            self._record_release = track.release_id
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception(
+                "Could not learn the predicted track (passage %s)", passage.short_id
+            )
+            return
+        await self._prepare_prediction((track,), None, epoch, passage.short_id)
 
     def _set_track_timing(
         self, passage: Passage, song_start_at: float | None, duration: Any

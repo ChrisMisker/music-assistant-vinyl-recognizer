@@ -26,7 +26,7 @@ from music_assistant_models.streamdetails import StreamMetadata
 from music_assistant.models.audio_analysis_provider import AudioAnalysisProvider
 
 from .audd_client import AudDClient
-from .collection import CollectionStore, sync_collection
+from .collection import CollectionStore, RecordLookup, sync_collection
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
@@ -197,6 +197,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         # background work started at load (warm-up); unload waits for it
         self._load_tasks: list[asyncio.Task[Any]] = []
         self._collection: CollectionStore | None = None
+        self._discogs: DiscogsClient | None = None  # one client: one pace for all requests
+        self._records: RecordLookup | None = None
         self._discogs_task: asyncio.Task[None] | None = None
 
     async def handle_async_init(self) -> None:
@@ -244,7 +246,9 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 "'Audio sources to recognize', or turn on 'Recognize all live audio sources'."
             )
         self._collection = CollectionStore(self._db)
-        if self._discogs_token():
+        if token := self._discogs_token():
+            self._discogs = DiscogsClient(self.mass.http_session, token)
+            self._records = RecordLookup(self._collection, self._discogs, asyncio.to_thread)
             self._discogs_task = asyncio.get_running_loop().create_task(self._keep_collection())
         elif (await asyncio.to_thread(self._collection.counts))[0]:
             # Discogs API terms: keep its data no longer than needed (the token was removed)
@@ -892,6 +896,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             save_calibration=lambda cal: self._store_calibration(calibration_key, cal),
             noise_floor=noise_floor,
             save_noise_floor=lambda floor: self._store_noise_floor(calibration_key, floor),
+            records=self._records,
         )
         watch_only = await asyncio.to_thread((self._storage_dir() / WATCH_ONLY_FLAG).exists)
         if watch_only or await asyncio.to_thread((self._storage_dir() / RECORD_ONLY_FLAG).exists):
@@ -1139,7 +1144,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     async def _keep_collection(self) -> None:
         """Read the Discogs collection once per local day (not again on a restart that day)."""
         assert self._collection is not None
-        client = DiscogsClient(self.mass.http_session, self._discogs_token())
+        assert self._discogs is not None
+        client = self._discogs
         username = str(self.config.get_value(CONF_DISCOGS_USERNAME) or "").strip() or None
         while True:
             today = time.strftime("%Y-%m-%d")
