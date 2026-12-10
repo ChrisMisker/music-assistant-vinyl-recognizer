@@ -281,6 +281,9 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     # bookkeeping of the last closed passage (e.g. a record-context check) finishes, as live
     while engine.background:
         await asyncio.gather(*list(engine.background), return_exceptions=True)
+        # a task that just finished leaves the set in a done callback: give the loop a turn, or
+        # this spins forever when gather is already done (2026-12-10: a regression hung 45 min)
+        await asyncio.sleep(0)
     engine.close()
 
 
