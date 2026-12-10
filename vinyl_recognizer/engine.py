@@ -206,8 +206,9 @@ MAX_EARLY_WINDOWS = 20
 # Record context (Discogs collection, 2026-12-10, user's decisions): once a passage is identified
 # and its track is on a record in the user's collection, the next track on that side is shown as
 # soon as the following passage starts after a real gap, but only when this track really ended:
-# the passage played its length (speed-corrected) within a tolerance. A lifted needle, a quiet
-# part that split a song or a needle drop gives no prediction. A length measured here is compared
+# the passage played its length within a tolerance. A lifted needle, a quiet
+# part that split a song or a needle drop gives no prediction. Discogs' lengths are not scaled by
+# the AudD speed calibration (see _played_length). A length measured here is compared
 # +-10 s; a nominal one (Discogs, AudD) may end up to 15 s early: over 624 live passages (251
 # tracks, 2026-12-10) the measured end was median 3 s and p10 13 s before the speed-corrected
 # nominal end, and p95 0 s after it (the end is where the fade-out drops below the silence
@@ -441,6 +442,10 @@ class GapDetector:
         self.noise_floor = noise_floor
         self.in_gap = False
         self.silence_seconds = 0.0
+        # in a gap: how long the level has been above silence (but below resume) without
+        # dropping back: a quiet intro of the next song (2026-12-10, Percy Sledge Sudden Stop: the
+        # passage opened 25 s into the song). Kept after a resume until the next gap.
+        self.intro_seconds = 0.0
 
     @property
     def silence_dbfs(self) -> float:
@@ -460,10 +465,13 @@ class GapDetector:
         """Feed one chunk level; return a transition if one happened."""
         if level_dbfs <= self.silence_dbfs:
             self.silence_seconds += chunk_seconds
+            self.intro_seconds = 0.0
             if not self.in_gap and self.silence_seconds >= self.settings.min_gap_seconds:
                 self.in_gap = True
                 return GapEvent.GAP
             return None
+        if self.in_gap and level_dbfs < self.resume_dbfs:
+            self.intro_seconds += chunk_seconds
         if level_dbfs >= self.resume_dbfs:
             self.silence_seconds = 0.0
             if self.in_gap:
@@ -1066,6 +1074,7 @@ class Passage:
     record_tracks: tuple[CollectionTrack, ...] = ()
     prediction: CollectionTrack | None = None
     record_epoch: int = 0  # the engine's record epoch when the passage opened
+    intro_seconds: float = 0.0  # quiet audio just before it opened after a gap (a quiet intro)
 
     @property
     def short_id(self) -> str:
@@ -1252,11 +1261,7 @@ class RecognitionEngine:
         if event is GapEvent.GAP:
             self._close_passage(level, chunk_seconds)
         elif event is GapEvent.RESUME:
-            resumed = self._open_passage(f"audio resumed at {level:.1f} dBFS")
-            resumed.after_gap = True
-            if (prediction := self._next_prediction) is not None:
-                self._next_prediction = None
-                self._apply_prediction(resumed, prediction)
+            self._resume(level)
         elif (passage := self.passage) is not None and self._past_track_end(passage):
             self._end_at_track_end(passage)
         if self.passage is None:
@@ -1275,6 +1280,21 @@ class RecognitionEngine:
             return  # inside a gap: no buffering, fingerprinting, matching or AudD
         self.passage.append(chunk, chunk_seconds)
         self._schedule(self.passage)
+
+    def _resume(self, level: float) -> None:
+        """Open a passage after a real gap; show the track the record predicts, if any."""
+        resumed = self._open_passage(f"audio resumed at {level:.1f} dBFS")
+        resumed.after_gap = True
+        resumed.intro_seconds = self.gap.intro_seconds
+        if resumed.intro_seconds:
+            self.logger.info(
+                "Passage %s: %.0fs of quiet audio before it (a quiet intro?)",
+                resumed.short_id,
+                resumed.intro_seconds,
+            )
+        if (prediction := self._next_prediction) is not None:
+            self._next_prediction = None
+            self._apply_prediction(resumed, prediction)
 
     def _drop_prediction_at_side_end(self) -> None:
         """In a long silence the side has ended: the next side waits for a recognition."""
@@ -2819,11 +2839,19 @@ class RecognitionEngine:
 
     # ---------------------------------------------------------------- record context
 
-    def _played_length(self, track: CollectionTrack) -> float | None:
-        """Return how long a collection track plays on this turntable (Discogs' length x speed)."""
+    @staticmethod
+    def _played_length(track: CollectionTrack) -> float | None:
+        """
+        Return a collection track's length on the record (Discogs' nominal length, unscaled).
+
+        Not scaled by the AudD speed calibration: that is the speed at which AudD finds an upload
+        of a song, not the turntable's (2026-12-10: +1.1 % learned on a fresh provider, -1.6 % the
+        day before, while the same tracks played exactly as long as on 21 Nov). A turntable's
+        real deviation is ~1-2 %, a few seconds of a song, within the tolerances.
+        """
         if not _positive(track.duration_seconds):
             return None
-        return track.duration_seconds * self._speed_factor
+        return float(track.duration_seconds)
 
     def _played_its_length(
         self, track: CollectionTrack, played: float, known: tuple[float, bool] | None
@@ -2864,6 +2892,7 @@ class RecognitionEngine:
             return  # digital zeros: the source stopped, not the end of a track
         song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
         if (predicted := passage.prediction) is not None and not passage.identified:
+            song_end += passage.intro_seconds  # the song began in the quiet before the passage
             expected = self._played_length(predicted)
             if expected is None and song_end >= NEIGHBOUR_MIN_SECONDS:
                 windows, passage.early_windows = passage.early_windows, []
@@ -3014,7 +3043,9 @@ class RecognitionEngine:
         passage.prediction = track
         passage.record_tracks = (track,)
         # after a gap the song starts with the passage; a soft boundary opens it a guard late
-        song_start = 0.0 if passage.after_gap else -float(TRACK_END_GUARD_SECONDS)
+        song_start = (
+            -passage.intro_seconds if passage.after_gap else -float(TRACK_END_GUARD_SECONDS)
+        )
         played = self._played_length(track)
         report = self._display({"artist": track.artist, "title": track.title, "uri": None}, track)
         report[PREDICTED] = True
@@ -3091,7 +3122,9 @@ class RecognitionEngine:
                 and passage.song_start_at is not None
                 and _positive(shown.duration_seconds)
             ):
-                self._set_track_timing(passage, passage.song_start_at, shown.duration_seconds)
+                self._set_track_timing(
+                    passage, passage.song_start_at, shown.duration_seconds, scaled=False
+                )
             if not self._publish(self._report(passage, self._display(metadata, shown))):
                 self.logger.info("Music Assistant declined our metadata; recognition stopped")
                 self.stopped = True
@@ -3177,8 +3210,10 @@ class RecognitionEngine:
                     [(max(0.0, end - SAMPLE_SECONDS), hashes) for end, hashes in windows],
                     [holes.get(end) for end, _ in windows],
                 )
-            # the passage began after a real gap, with the song (a gap-confirmed start)
-            await self._run_blocking(self._db.set_song_start, track_id, passage.id, 0.0)
+            # the song began after a real gap, with the passage or in its quiet intro just before
+            await self._run_blocking(
+                self._db.set_song_start, track_id, passage.id, -passage.intro_seconds
+            )
             await self._observe_length(track_id, song_end, threshold)
             await self._run_blocking(
                 self._db.prune_track,
@@ -3211,7 +3246,7 @@ class RecognitionEngine:
             await self._prepare_prediction((track,), None, epoch, passage.short_id)
 
     def _set_track_timing(
-        self, passage: Passage, song_start_at: float | None, duration: Any
+        self, passage: Passage, song_start_at: float | None, duration: Any, *, scaled: bool = True
     ) -> None:
         """
         Remember where the song started and should end in passage time (the gapless guard).
@@ -3232,7 +3267,9 @@ class RecognitionEngine:
             "duration_seconds"
         )
         # AudD's length is in the recording's time; a length measured here is already turntable time
-        end_at = song_start_at + duration * (1.0 if measured else self._passage_factor(passage))
+        # (a Discogs length, scaled=False, is the record's own: see _played_length)
+        factor = self._passage_factor(passage) if scaled and not measured else 1.0
+        end_at = song_start_at + duration * factor
         if passage.seconds > end_at + TRACK_END_GUARD_SECONDS:
             # The track already played longer than its duration says (another version or edit).
             self.logger.info(

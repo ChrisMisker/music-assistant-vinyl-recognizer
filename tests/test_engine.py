@@ -63,6 +63,19 @@ def test_gap_detector_hysteresis() -> None:
     assert not gap.in_gap
 
 
+def test_gap_detector_measures_a_quiet_intro() -> None:
+    gap = GapDetector(GapSettings(silence_dbfs=-45, resume_dbfs=-35, min_gap_seconds=2))
+    gap.update(-60, 1)
+    assert gap.update(-60, 1) is GapEvent.GAP
+    gap.update(-40, 1)
+    gap.update(-60, 1)  # back to silence: crackle, not an intro
+    assert gap.intro_seconds == 0
+    for _ in range(5):
+        assert gap.update(-40, 1) is None  # quiet music, still the gap
+    assert gap.update(-30, 1) is GapEvent.RESUME
+    assert gap.intro_seconds == 5
+
+
 def _candidate(track: int, votes: int, ratio: float) -> QueryMatch:
     return QueryMatch(track, 1, "p" * 32, votes, 0, votes, ratio)
 

@@ -244,3 +244,22 @@ def test_lengths_measured_here_are_held_to_ten_seconds(make_harness: Any) -> Non
     no_length = NO_LENGTHS[0]
     assert engine._played_its_length(no_length, 47.0, (60.0, False))
     assert not engine._played_its_length(no_length, 47.0, None)
+
+
+async def test_a_quiet_intro_counts_as_the_start_of_a_predicted_song(make_harness: Any) -> None:
+    """The level sat between the thresholds for 20 s before the passage opened (Sudden Stop)."""
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.quiet(20, level=300)  # -40.8 dBFS: above silence (-45), below resume (-35)
+    await h.play(2, 20)  # the loud rest of song 2 (40 s on the record)
+    second = h.engine.passage.id
+    assert h.engine.passage.intro_seconds == 20
+    assert h.published[-1]["elapsed_seconds"] >= 20  # the song is already 20 s in
+    await h.quiet(GAP)
+    assert second in [p for _, p in h.references()]  # 20 + 20 s: confirmed at its length
+
+
+def test_discogs_lengths_ignore_the_audd_speed_calibration(make_harness: Any) -> None:
+    engine = make_harness(audd_speed_percent=-3.0, records=FakeRecords(RECORD)).engine
+    assert engine._played_length(RECORD[0]) == 60.0  # not 60 x 0.97
