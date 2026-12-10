@@ -2128,3 +2128,26 @@ async def test_a_local_play_running_past_the_stored_length_drops_it(
     caplog.clear()
     await h.play(1, 115)
     assert messages(caplog, "Track boundary (no gap)") == []
+
+
+async def test_a_shazam_hit_gives_an_exact_start_and_names_the_service(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    shazam = {
+        "artist": "Artist 1",
+        "title": "Song 1",
+        "timecode_seconds": 24.0,  # Shazam's offset 12.0 (the sample's start) + 12 s
+        "duration_seconds": 60.0,
+        "service": "Shazam",
+    }
+    h = make_harness(audd_script=[shazam])
+    h.engine.service_name = "Shazam"
+    await h.play(1, 30)
+    passage = h.engine.passage
+    assert passage.identified
+    assert passage.song_start_exact
+    assert passage.song_start_at == pytest.approx(0.0)
+    assert passage.track_end_at == pytest.approx(60.0)
+    assert messages(caplog, "Shazam attempt 1/")
+    assert messages(caplog, "Shazam HIT: Artist 1 - Song 1")
