@@ -27,9 +27,9 @@ This project is not affiliated with Shazam or Apple. Shazam is a trademark of Ap
 
 ## How often
 
-- An unknown track is first sampled after about 24 seconds (the start of a track is often an
-  intro that no service recognizes), then every 30 seconds while it stays unknown, at most 40 times
-  in a row. Usually the first sample is enough. Sampling stops as soon as the track is named.
+- An unknown track is first sampled after 12 seconds (Shazam knows the start of most tracks),
+  then every 30 seconds while it stays unknown, at most 40 times in a row. When the provider is
+  already close to recognizing a track locally, it waits a little before asking. Usually the first sample is enough. Sampling stops as soon as the track is named.
 - A track you've played before is recognized locally and costs **no request**, apart from one
   sample, once, when its length or position in the song isn't known yet.
 - With Discogs, a track shown from your collection is not sent, unless it ends at another length
@@ -53,6 +53,8 @@ same limit.
 ## How good is it
 
 In a test with 72 samples of real vinyl (December 2026), Shazam named 37 of 40 samples of known
-tracks correctly, missed 1, and in the other 2 was right where our earlier label was wrong.
+tracks correctly, missed 1, and in the other 2 was right where our earlier label was wrong. In a
+second test with samples from the very start of 20 tracks (the first 12 seconds, and 6 to 18
+seconds), Shazam named all 40, so a new track can be named after about 12 seconds.
 
 [Back to the README](../README.md)

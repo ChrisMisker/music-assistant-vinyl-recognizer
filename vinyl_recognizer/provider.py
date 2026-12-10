@@ -32,7 +32,7 @@ from .collection import CollectionStore, RecordLookup, sync_collection
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
-from .engine import PLACEHOLDER, GapSettings, RecognitionEngine
+from .engine import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER, GapSettings, RecognitionEngine
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
 from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
 from .loopwatch import LoopWatch
@@ -129,6 +129,8 @@ def _whole_seconds(value: Any) -> int | None:
 
 # shown after a source in the list when the source itself does not allow analysis
 NOT_ALLOWED = " (analysis not allowed)"
+# passage seconds of the first Shazam sample: the first full 12-second window
+SHAZAM_FIRST_ATTEMPT_SECONDS = 12.0
 NOT_ALLOWED_REASON = (
     "This source does not allow analysis: turn on 'Allow analysis of the audio input' in its own "
     "settings."
@@ -792,6 +794,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             db=self._db,
             audd=self._loopwatch.wrap("recognition", recognize) if recognize else None,
             service_name=service_name,
+            # Shazam knows the start of a track (2026-12-10: 40 of 40 samples from 0 and 6 s named),
+            # AudD often not: Shazam gets the first full window, AudD waits for 24 s
+            first_attempt_seconds=SHAZAM_FIRST_ATTEMPT_SECONDS
+            if self._use_shazam()
+            else AUDD_FIRST_ATTEMPT_SECONDS,
             run_blocking=self._loopwatch.run_blocking,
             timed=self._loopwatch.timed,
             publish=lambda metadata: self._publish(session_id, metadata),

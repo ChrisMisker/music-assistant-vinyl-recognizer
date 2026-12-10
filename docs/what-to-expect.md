@@ -6,7 +6,7 @@ AudD, Shazam was measured separately):
 
 | Situation | Title appears after | Requests to a service |
 |---|---|---|
-| **A track you have never played** | usually **24–33 seconds**; on some records 1–2.5 minutes, or later while Shazam is turning requests away | usually 1; on some records 2–5 |
+| **A track you have never played** | with Shazam from about **12 seconds** (measured on samples; not yet over whole sessions); with AudD alone usually **24–33 seconds**; on some records 1–2.5 minutes, or later while Shazam is turning requests away | usually 1; on some records 2–5 |
 | **A track you have played before** (recognized locally) | often **4–8 seconds**, usually within **20 seconds** (e.g. 100 minutes of one LP, four sides: every track after 4–19 s, no request) | 0 |
 | **The next track on a side, with Discogs** | as soon as it starts, when the previous track ended where the record says | 0 |
 | **The needle dropped in the middle of a known track** | 8–25 seconds; the position in the song up to about 10 seconds later | 0 (once 1, when the position stays uncertain) |
@@ -22,8 +22,9 @@ dropouts) costs recognitions too.
 Why it takes this long:
 - The first local looks happen after **4 and 8 seconds** of a track (on what has been heard so
   far), then after 12 seconds and every 6 seconds after that.
-- Services often don't recognize the first part of a track (the intro), so the provider waits
-  until ~24 seconds before asking, and tries again later if needed.
+- Shazam is asked after the first 12 seconds of a new track. AudD often doesn't recognize the
+  first part of a track (the intro), so with AudD alone the provider waits until ~24 seconds.
+  Both are asked again later if needed.
 - On vinyl, every play sounds slightly different, so local recognition collects evidence over a
   few lookups before it is sure (only evidence that lines up in time with an earlier play
   counts). This avoids showing a wrong title.
