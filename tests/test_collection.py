@@ -12,6 +12,7 @@ from vinyl_recognizer.collection import (
     UnconfirmedPlay,
     refresh_for_display,
     same_artist,
+    similar_title,
     sync_collection,
 )
 from vinyl_recognizer.database import FingerprintDatabase
@@ -208,3 +209,22 @@ def test_an_unconfirmed_play_is_kept_apart_from_the_sync_state(db_path: Path) ->
     assert set(store.state()) == {"username", "synced_on", "list_read_at"}  # not read by the sync
     store.keep_unconfirmed_play(track, None)
     assert store.unconfirmed_play(track) is None
+
+
+def test_similar_titles_within_a_record() -> None:
+    for service, record in [
+        ("Father Figure - Live", "Father Figure"),
+        ("Dark End of the Street", "The Dark End Of The Street"),
+        ("(I Love You) For Sentimental Reasons", "For Sentimental Reasons"),
+        ("Just Out of Reach", "Just Out Of Reach (Of My Two Empty Arms)"),
+        ("The Battle of the Blue and the Grey (2012 Remaster)", "The Battle Of Blue And Grey"),
+        ("Could It Be", "Could It Be I'm In Love"),
+        ("Bye Bye Love - The Everly Brothers", "Bye Bye Love"),
+    ]:
+        assert similar_title(service, record), (service, record)
+    for a, b in [
+        ("Faith", "Father Figure"),
+        ("Love Me", "Love Me Tender"),
+        ("Moonshadow", "Mammy Blue"),
+    ]:
+        assert not similar_title(a, b), (a, b)

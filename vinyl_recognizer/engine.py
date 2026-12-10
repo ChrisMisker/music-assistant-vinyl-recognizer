@@ -3369,18 +3369,22 @@ class RecognitionEngine:
             )
             if not self._is_current(passage):
                 return
-            preferred = {predicted.release_id} if predicted is not None else set()
-            if self._record_release is not None:
-                preferred.add(self._record_release)
-                if not candidates:
-                    # a cover on a compilation: another act's name for the same title
-                    candidates = await records.on_record(
-                        self._record_release, str(metadata.get("title") or "")
-                    )
-                    if not self._is_current(passage):
-                        return
+            preferred = [predicted.release_id] if predicted is not None else []
+            if self._record_release is not None and self._record_release not in preferred:
+                preferred.append(self._record_release)
             if same := [track for track in candidates if track.release_id in preferred]:
                 candidates = same  # the record in context decides between records
+            else:
+                # the record that plays, by a similar title ("Father Figure - Live") or another
+                # act's name for the same title (a cover on a compilation)
+                for release_id in preferred:
+                    if on_record := await records.on_record(
+                        release_id, str(metadata.get("title") or "")
+                    ):
+                        candidates = on_record
+                        break
+                if not self._is_current(passage):
+                    return
             passage.record_tracks = tuple(candidates)
             self._confirm_by_neighbour(candidates)
             if not candidates:

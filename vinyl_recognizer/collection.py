@@ -128,6 +128,39 @@ def same_artist(a: str, b: str) -> bool:
     return key_a == key_b or bool(_artists(key_a) & _artists(key_b))
 
 
+_BRACKETED = re.compile(r"\([^()]*\)")
+_FILLER_WORDS = frozenset({"the", "a", "an", "and"})
+# a title that is the start of the other: "Could It Be" for "Could It Be I'm In Love"
+_MIN_PREFIX_WORDS = 3
+
+
+def _core_words(title: str) -> list[str]:
+    key = title_key(title)  # edition suffixes gone, " - Live" turned into "(live)"
+    core = _BRACKETED.sub(" ", key)
+    words = [w for w in core.replace("&", " and ").split() if w not in _FILLER_WORDS]
+    return words or key.split()
+
+
+def similar_title(a: str, b: str) -> bool:
+    """
+    Return whether two titles name the same song, leniently (only within one record).
+
+    Services name a record's track differently (measured 2026-12-10 on 321 learned tracks: 35
+    had no exact match on the user's record): "Father Figure - Live" / "Father Figure", "Dark End
+    of the Street" / "The Dark End Of The Street", "(I Love You) For Sentimental Reasons" / "For
+    Sentimental Reasons", "Just Out of Reach" / "Just Out Of Reach (Of My Two Empty Arms)".
+    Bracketed parts and "the/a/and" are ignored; a title of 3+ words may be the start of the other.
+    Too loose for the whole collection; used for the record that plays.
+    """
+    if title_key(a) == title_key(b):
+        return True
+    wa, wb = _core_words(a), _core_words(b)
+    if wa == wb:
+        return True
+    short, long_ = sorted((wa, wb), key=len)
+    return len(short) >= _MIN_PREFIX_WORDS and long_[: len(short)] == short
+
+
 class CollectionStore:
     """Blocking access to the cached collection in the fingerprint database."""
 
@@ -524,10 +557,17 @@ class RecordLookup:
         return result
 
     async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
-        """Return the tracks of one record with this title, whoever the artist is."""
+        """
+        Return the tracks of one record with this title, whoever the artist is.
+
+        The exact title first; else a similar one (similar_title: services name a record's
+        tracks differently).
+        """
         key = title_key(title)
         tracks: list[CollectionTrack] = await self._run_blocking(self._store.tracklist, release_id)
-        return [t for t in tracks if title_key(t.title) == key]
+        if exact := [t for t in tracks if title_key(t.title) == key]:
+            return exact
+        return [t for t in tracks if similar_title(t.title, title)]
 
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""

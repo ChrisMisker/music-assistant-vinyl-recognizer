@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import vinyl_recognizer.engine as eng
-from vinyl_recognizer.collection import CollectionTrack, UnconfirmedPlay
+from vinyl_recognizer.collection import CollectionTrack, UnconfirmedPlay, similar_title
 from vinyl_recognizer.engine import PREDICTED, same_audio_votes
 
 if TYPE_CHECKING:
@@ -52,8 +53,11 @@ class FakeRecords:
         return [t for t in self.tracks if t.title == title and t.artist == artist]
 
     async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
-        """Match one record's tracks on the title only."""
-        return [t for t in self.tracks if t.release_id == release_id and t.title == title]
+        """Match one record's tracks on the title only: exact first, else similar (as real)."""
+        tracks = [t for t in self.tracks if t.release_id == release_id]
+        if exact := [t for t in tracks if t.title == title]:
+            return exact
+        return [t for t in tracks if similar_title(t.title, title)]
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side."""
@@ -460,3 +464,22 @@ async def test_without_an_answer_the_length_still_confirms_a_checked_prediction(
     assert sum(1 for call in h.audd_calls if {c // 1000 for c in call if c} == {2}) == 1
     assert any("its length decides at the gap" in r.getMessage() for r in caplog.records)
     assert any("RECORD CONTEXT: confirmed A2" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_service_naming_the_prediction_differently_confirms_it(make_harness: Any) -> None:
+    # Discogs: "The Song 2 (Live)"; the service says "Song 2": the record's names stay shown and
+    # the record goes on (A3 predicted next), not the service's names with the chain broken
+    record = [SIDE_A[0], replace(SIDE_A[1], title="The Song 2 (Live)"), *SIDE_A[2:]]
+    h = make_harness(
+        audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, records=FakeRecords(record), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    titles = _titles(h)
+    assert ("The Song 2 (Live)", False) in titles  # heard by the service, shown as on the record
+    # the service's names first (as for every hit), then the record's
+    assert titles[-1] == ("The Song 2 (Live)", False)
+    await h.quiet(GAP)
+    await h.play(3, 10)
+    assert ("Song 3", True) in _titles(h)
