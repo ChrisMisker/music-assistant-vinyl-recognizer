@@ -602,7 +602,8 @@ async def test_the_last_track_of_a_side_without_a_length_is_confirmed_by_the_sid
     await h.quiet(GAP)
     await h.play(3, 70)  # predicted A3, the last track of side A; unknown to the service
     last = h.engine.passage.id
-    await h.quiet(SIDE_END + 2)
+    # 14 s of silence is enough after the side's last track (the turntable may stop soon after)
+    await h.quiet(14)
     assert last in [p for _, p in h.references()]
     assert any("the last track of the side on the record" in r.getMessage() for r in caplog.records)
 
@@ -684,3 +685,19 @@ async def test_an_empty_collection_behaves_like_no_collection(
     with_lookup = await run(lookup, "empty")
     assert with_lookup[0]  # something was shown
     assert with_lookup == await run(None, "none")
+
+
+async def test_a_long_pause_after_a_track_that_is_not_the_last_keeps_waiting_for_its_neighbour(
+    make_harness: Any,
+) -> None:
+    # 14 s between A2 and A3 (longer than the last-track silence): A2 is not the side's last
+    # track, so A3 still confirms it
+    h = make_harness(audd_known={1, 3}, durations={1: 60.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 70)
+    second = h.engine.passage.id
+    await h.quiet(14)
+    assert second not in [p for _, p in h.references()]
+    await h.play(3, 40)
+    assert second in [p for _, p in h.references()]

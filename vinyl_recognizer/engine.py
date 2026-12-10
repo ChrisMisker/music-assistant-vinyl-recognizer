@@ -236,6 +236,9 @@ SERVICE_LENGTH_SHORTER_FRACTION = 0.15
 # between two tracks of one side 160 of 896 live silences were 12 s or longer (I Write The Songs:
 # 14 s before C5, so C5 was not predicted); a recording splits at 30 s, a side change.
 RECORD_SIDE_END_SILENCE_SECONDS = 30.0
+# ... but after the last track of a side (as the record says) this much silence already confirms
+# it: the turntable may be stopped soon after it (12 s, the side end until 2026-12-10)
+RECORD_LAST_TRACK_SILENCE_SECONDS = 12.0
 # A predicted passage is not identified: local lookups go on (a local hit on another track wins),
 # AudD is not asked, and its lookup windows are kept (up to this many, ~10 minutes) to be learned
 # under the predicted track only once a real gap confirms it at the expected length.
@@ -1378,6 +1381,7 @@ class RecognitionEngine:
         self._record_release: int | None = None  # the record identified last (a tie breaker)
         # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
         self._awaiting_neighbour: _AwaitingNeighbour | None = None
+        self._last_track_checked: _AwaitingNeighbour | None = None  # checked at the shorter silence
         self._recent_plays: deque[_RecentPlay] = deque(maxlen=RECENT_PLAYS_LOOKED_BACK)
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
@@ -1443,6 +1447,14 @@ class RecognitionEngine:
         """In a long silence the side has ended: the next side waits for a recognition."""
         if self._recent_plays and self.gap.in_gap and self._side_ended():
             self._recent_plays.clear()  # the next side does not confirm this one
+        if (
+            (waiting := self._awaiting_neighbour) is not None
+            and waiting is not self._last_track_checked
+            and self.gap.in_gap
+            and self.gap.silence_seconds >= RECORD_LAST_TRACK_SILENCE_SECONDS
+        ):
+            self._last_track_checked = waiting  # once: if it is the side's last track, confirm
+            self._in_background(self._confirm_at_side_end(waiting, only_if_last=True))
         if self._awaiting_neighbour is not None and self.gap.in_gap and self._side_ended():
             waiting, self._awaiting_neighbour = self._awaiting_neighbour, None
             self._in_background(self._confirm_at_side_end(waiting))
@@ -3853,13 +3865,18 @@ class RecognitionEngine:
             changes["via"] = "Discogs"
         self._play_outcome(play.passage.id, **changes)
 
-    async def _confirm_at_side_end(self, waiting: _AwaitingNeighbour) -> None:
+    async def _confirm_at_side_end(
+        self, waiting: _AwaitingNeighbour, *, only_if_last: bool = False
+    ) -> None:
         """
         Learn a predicted track without a length when the side ends after it, as the record does.
 
         Two signs agree (user, 2026-12-10): the track before it on the record played to its end,
         and the side ends where the record's side ends (it is the last track there). A side end
         after any other track (the needle lifted) leaves it unconfirmed.
+
+        only_if_last: the shorter silence after a side's last track; any other track keeps waiting
+        for the next passage or the full side end.
         """
         track = waiting.track
         try:
@@ -3869,6 +3886,10 @@ class RecognitionEngine:
         except Exception:
             self.logger.exception("Record context failed (passage %s)", waiting.passage.short_id)
             last = False
+        if only_if_last:
+            if not last or self._awaiting_neighbour is not waiting:
+                return  # not the last track, or the next passage has decided meanwhile
+            self._awaiting_neighbour = None
         if not last:
             self._play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
             self.logger.info(
