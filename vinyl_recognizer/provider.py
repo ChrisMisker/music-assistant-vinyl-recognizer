@@ -229,8 +229,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             await asyncio.to_thread(self._snapshots.remove)
         stats = await asyncio.to_thread(self._db.stats)
         self.logger.info(
-            "AudD + Local Fingerprints v%s: db=%s tracks=%d references=%d landmarks=%d "
-            "density=%.2f%% audd_token=%s",
+            "Vinyl Recognizer v%s: db=%s tracks=%d references=%d landmarks=%d "
+            "density=%.2f%% audd_token=%s discogs_token=%s",
             VERSION,
             db_path,
             stats.tracks,
@@ -238,6 +238,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             stats.landmarks,
             100 / DENSITY_DIVISOR,
             "configured" if self._token() else "not configured",
+            "configured" if self._discogs_token() else "not configured",
         )
         if not self.config.get_value(CONF_ALL_AUDIO_SOURCES) and not self._selected_sources():
             self.logger.warning(
