@@ -10,7 +10,7 @@ AudD, Shazam was measured separately):
 | **A track you have played before** (recognized locally) | often **4–8 seconds**, usually within **20 seconds** (e.g. 100 minutes of one LP, four sides: every track after 4–19 s, no request) | 0 |
 | **The next track on a side, with Discogs** | as soon as it starts, when the previous track ended where the record says | with Shazam 1 check the first time (0 once learned); with AudD alone 0 |
 | **The needle dropped in the middle of a known track** | 8–25 seconds; the position in the song up to about 10 seconds later | 0 (once 1, when the position stays uncertain) |
-| **A track no service identifies** | not shown; the provider keeps trying while it plays | Shazam: every 30 s; AudD alone: up to 20 per track |
+| **A track no service identifies** | not shown; the provider keeps trying while it plays | every 30 s at first, then every 90 s; up to 20 per track |
 
 **Honest notes:** services know some recordings only in parts, and how fast they answer differs
 per record. Shazam sometimes refuses for a while (up to an hour in our tests); then new tracks are

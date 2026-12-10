@@ -120,7 +120,8 @@ What is **sent**, and to whom:
 
 - **Shazam** (on by default): for music that isn't recognized locally, a **Shazam fingerprint**
   of a 12-second sample, computed on your server. **No audio is sent.** An unknown track is
-  sampled every 30 seconds until Shazam names it (a few times per track at most, usually once).
+  sampled again while it stays unknown (every 30 seconds at first, then every 90 seconds; usually
+  once is enough).
   Shazam's answer includes an Apple Music id; the provider then asks **Apple's public music
   catalogue** (`itunes.apple.com`) for the track's length: only that id, once per recording.
 - **AudD** (only with a token): a 12-second **mono audio sample** with your token. With Shazam on,

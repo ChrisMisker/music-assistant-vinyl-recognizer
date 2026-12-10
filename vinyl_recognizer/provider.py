@@ -341,12 +341,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 default_value=False,
                 required=False,
                 advanced=True,
-                label="Ask AudD more often (live and gapless records)",
+                label="Ask the recognition service more often (live and gapless records)",
                 description=(
-                    "While music is still unidentified, ask AudD every 30 seconds instead of "
-                    "slowing down to every 90 seconds after three tries. Helps on live and gapless "
-                    "records, where tracks run into each other, but uses more AudD requests "
-                    "(about 8 instead of 5 for a 4-minute track AudD does not know)."
+                    "While music is still unidentified, ask Shazam or AudD every 30 seconds "
+                    "instead of slowing down to every 90 seconds after three tries. Helps on live "
+                    "and gapless records, where tracks run into each other, but uses more "
+                    "requests (about 8 instead of 5 for a 4-minute track the service does not "
+                    "know)."
                 ),
             ),
             # what calibration learned, per source (read-only; shown only while it is on)
@@ -809,7 +810,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             fast_start_seconds=FAST_START_SECONDS if self._fast_start() else 0.0,
             # Shazam is free and finds a sample at any turntable speed: ask it every 30 s, and
             # keep AudD's speed calibration for AudD alone
-            audd_thorough=self._use_shazam() or bool(self.config.get_value(CONF_AUDD_THOROUGH)),
+            audd_thorough=bool(self.config.get_value(CONF_AUDD_THOROUGH)),
             speed_calibration=None if self._use_shazam() else calibration,
             save_calibration=lambda cal: self._store_calibration(calibration_key, cal),
             noise_floor=noise_floor,

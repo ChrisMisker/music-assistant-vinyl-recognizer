@@ -28,7 +28,8 @@ This project is not affiliated with Shazam or Apple. Shazam is a trademark of Ap
 ## How often
 
 - An unknown track is first sampled after 12 seconds (Shazam knows the start of most tracks),
-  then every 30 seconds while it stays unknown, at most 40 times in a row. When the provider is
+  then every 30 seconds for the next tries and every 90 seconds after that, at most 20 times in a row
+  (the advanced setting "Ask more often" keeps it at every 30 seconds, at most 40). When the provider is
   already close to recognizing a track locally, it waits a little before asking. Usually the first sample is enough. Sampling stops as soon as the track is named.
 - A track you've played before is recognized locally and costs **no request**, apart from one
   sample, once, when its length or position in the song isn't known yet.

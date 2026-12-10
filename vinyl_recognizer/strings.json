@@ -69,8 +69,8 @@
       "description": "Stores more fingerprints of the first 30 seconds of every track, so a record you play again from the start is often recognized within 4-8 seconds without asking AudD. Uses about 25 % more disk space; turn off for a very large collection. Applies to tracks learned (or played again) from now on."
     },
     "audd_thorough": {
-      "label": "Ask AudD more often (live and gapless records)",
-      "description": "While music is still unidentified, ask AudD every 30 seconds instead of slowing down to every 90 seconds after three tries. Helps on live and gapless records, where tracks run into each other, but uses more AudD requests (about 8 instead of 5 for a 4-minute track AudD does not know)."
+      "label": "Ask the recognition service more often (live and gapless records)",
+      "description": "While music is still unidentified, ask Shazam or AudD every 30 seconds instead of slowing down to every 90 seconds after three tries. Helps on live and gapless records, where tracks run into each other, but uses more requests (about 8 instead of 5 for a 4-minute track the service does not know)."
     }
   },
   "page": {
