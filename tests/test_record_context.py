@@ -471,7 +471,10 @@ async def test_a_service_naming_the_prediction_differently_confirms_it(make_harn
     # the record goes on (A3 predicted next), not the service's names with the chain broken
     record = [SIDE_A[0], replace(SIDE_A[1], title="The Song 2 (Live)"), *SIDE_A[2:]]
     h = make_harness(
-        audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, records=FakeRecords(record), check_predictions=True
+        audd_known={1, 2},
+        durations={1: 60.0, 2: 40.0},
+        records=FakeRecords(record),
+        check_predictions=True,
     )
     await h.play(1, 60)
     await h.quiet(GAP)
