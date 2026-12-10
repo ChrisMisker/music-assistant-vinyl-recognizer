@@ -604,3 +604,24 @@ async def test_a_side_end_after_another_track_leaves_it_unconfirmed(make_harness
     second = h.engine.passage.id
     await h.quiet(SIDE_END + 2)
     assert second not in [p for _, p in h.references()]
+
+
+async def test_without_any_length_a_full_play_still_predicts_the_next(make_harness: Any) -> None:
+    # neither the record nor the service knows the length (the karaoke C1, 2026-12-10)
+    # (a length of 0 in the fake: a timecode, but no length)
+    h = make_harness(audd_known={1}, durations={1: 0.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 70)
+    await h.quiet(GAP)
+    await h.play(2, 5)
+    assert _titles(h)[-1] == ("Song 2", True)
+
+
+async def test_a_play_longer_than_the_services_edit_still_predicts_the_next(
+    make_harness: Any,
+) -> None:
+    # the service knows a shorter edit (Al Stewart "Time Passages" on the compilation)
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 100)
+    await h.quiet(GAP)
+    await h.play(2, 5)
+    assert _titles(h)[-1] == ("Song 2", True)

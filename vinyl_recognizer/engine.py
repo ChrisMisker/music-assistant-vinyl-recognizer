@@ -3152,12 +3152,21 @@ class RecognitionEngine:
     def _played_its_length(
         self, track: CollectionTrack, played: float, known: tuple[float, bool] | None
     ) -> bool:
-        """Return whether a play reached the track's end: measured > Discogs > AudD length."""
+        """
+        Return whether a play reached the track's end: measured > Discogs > service length.
+
+        The service's length is often another edit's (2026-12-10, Al Stewart "Time Passages":
+        264 s played on the compilation, Shazam's version shorter): a longer play counts. With no
+        length at all, a play of NEIGHBOUR_MIN_SECONDS counts (the karaoke C1 had none): the next
+        track is then shown, and learned only once a second sign confirms it.
+        """
         if known is not None and known[1]:
             return self._ended_at(played, known[0], measured=True)
         if (nominal := self._played_length(track)) is not None:
             return self._ended_at(played, nominal, measured=False)
-        return known is not None and self._ended_at(played, known[0], measured=False)
+        if known is None:
+            return played >= NEIGHBOUR_MIN_SECONDS
+        return played - known[0] >= -RECORD_NOMINAL_EARLY_SECONDS
 
     @staticmethod
     def _ended_at(played: float, expected: float, *, measured: bool) -> bool:
