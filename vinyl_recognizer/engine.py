@@ -206,9 +206,14 @@ MAX_EARLY_WINDOWS = 20
 # Record context (Discogs collection, 2026-12-10, user's decisions): once a passage is identified
 # and its track is on a record in the user's collection, the next track on that side is shown as
 # soon as the following passage starts after a real gap, but only when this track really ended:
-# the passage played its length on the record (Discogs' length x speed) within this tolerance. A
-# lifted needle, a quiet part that split a song or a needle drop gives no prediction.
+# the passage played its length (speed-corrected) within a tolerance. A lifted needle, a quiet
+# part that split a song or a needle drop gives no prediction. A length measured here is compared
+# +-10 s; a nominal one (Discogs, AudD) may end up to 15 s early: over 624 live passages (251
+# tracks, 2026-12-10) the measured end was median 3 s and p10 13 s before the speed-corrected
+# nominal end, and p95 0 s after it (the end is where the fade-out drops below the silence
+# threshold, a nominal length runs to the last sample). Lengths: measured > Discogs > AudD.
 RECORD_LENGTH_TOLERANCE_SECONDS = 10.0
+RECORD_NOMINAL_EARLY_SECONDS = 15.0
 # A silence this long ends the side (the record is turned over or another goes on): the context
 # is dropped and the next side waits for a recognition (user, 2026-12-10).
 RECORD_SIDE_END_SILENCE_SECONDS = 12.0
@@ -2820,6 +2825,22 @@ class RecognitionEngine:
             return None
         return track.duration_seconds * self._speed_factor
 
+    def _played_its_length(
+        self, track: CollectionTrack, played: float, known: tuple[float, bool] | None
+    ) -> bool:
+        """Return whether a play reached the track's end: measured > Discogs > AudD length."""
+        if known is not None and known[1]:
+            return self._ended_at(played, known[0], measured=True)
+        if (nominal := self._played_length(track)) is not None:
+            return self._ended_at(played, nominal, measured=False)
+        return known is not None and self._ended_at(played, known[0], measured=False)
+
+    @staticmethod
+    def _ended_at(played: float, expected: float, *, measured: bool) -> bool:
+        """Return whether a play of this length reached the end of a track of that length."""
+        early = RECORD_LENGTH_TOLERANCE_SECONDS if measured else RECORD_NOMINAL_EARLY_SECONDS
+        return -early <= played - expected <= RECORD_LENGTH_TOLERANCE_SECONDS
+
     @staticmethod
     def _display(metadata: dict[str, Any], track: CollectionTrack) -> dict[str, Any]:
         """
@@ -2858,7 +2879,7 @@ class RecognitionEngine:
                     passage.short_id,
                 )
                 return
-            if expected is not None and abs(song_end - expected) <= RECORD_LENGTH_TOLERANCE_SECONDS:
+            if expected is not None and self._ended_at(song_end, expected, measured=False):
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
                 self._in_background(
@@ -2886,11 +2907,10 @@ class RecognitionEngine:
         if not passage.identified or not passage.record_tracks or passage.song_start_at is None:
             return
         length = song_end - passage.song_start_at
-        known = (
-            passage.track_end_at - passage.song_start_at
-            if passage.track_end_at is not None
-            else None
-        )
+        known = None
+        if passage.track_end_at is not None:
+            measured = (passage.metadata or {}).get(DURATION_SOURCE) == "observed"
+            known = (passage.track_end_at - passage.song_start_at, measured)
         self._in_background(
             self._prepare_prediction(
                 passage.record_tracks, (length, known), self._record_epoch, passage.short_id
@@ -2900,7 +2920,7 @@ class RecognitionEngine:
     async def _prepare_prediction(
         self,
         tracks: tuple[CollectionTrack, ...],
-        ended: tuple[float, float | None] | None,
+        ended: tuple[float, tuple[float, bool] | None] | None,
         epoch: int,
         source_id: str,
     ) -> None:
@@ -2951,19 +2971,14 @@ class RecognitionEngine:
         self,
         records: RecordSource,
         tracks: tuple[CollectionTrack, ...],
-        ended: tuple[float, float | None] | None,
+        ended: tuple[float, tuple[float, bool] | None] | None,
         source_id: str,
     ) -> CollectionTrack | None:
         """Return the one track that follows these on the record, or None (logged why)."""
         fitting = list(tracks)
         if ended is not None:
             length, known = ended
-            fitting = [
-                track
-                for track in tracks
-                if (expected := self._played_length(track) or known) is not None
-                and abs(length - expected) <= RECORD_LENGTH_TOLERANCE_SECONDS
-            ]
+            fitting = [track for track in tracks if self._played_its_length(track, length, known)]
             if not fitting:
                 self.logger.info(
                     "RECORD CONTEXT: %s ended after %.0fs, not at its length on the record: "

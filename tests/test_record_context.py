@@ -106,7 +106,7 @@ async def test_no_prediction_when_the_track_did_not_play_its_length(
 ) -> None:
     caplog.set_level(logging.INFO)
     h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
-    await h.play(1, 45)  # the needle was lifted 15 s early
+    await h.play(1, 40)  # the needle was lifted 20 s early
     await h.quiet(GAP)
     await h.play(2, 30)
     assert not any(predicted for _, predicted in _titles(h))
@@ -137,7 +137,7 @@ async def test_an_unconfirmed_prediction_is_not_learned(make_harness: Any) -> No
     h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
     await h.play(1, 60)
     await h.quiet(GAP)
-    await h.play(2, 25)  # not song 2's 40 s: something else, or the needle was lifted
+    await h.play(2, 20)  # 20 s short of song 2's 40 s: something else, or a lifted needle
     passage = h.engine.passage.id
     await h.quiet(GAP)
     assert passage not in [p for _, p in h.references()]
@@ -215,8 +215,32 @@ async def test_a_cover_on_the_record_in_context_matches_on_its_title(make_harnes
     cover = CollectionTrack(**{**vars(SIDE_A[1]), "artist": "David Johnson"})
     records = FakeRecords([SIDE_A[0], cover, SIDE_A[2]])
     h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=records)
-    await h.play(1, 45)  # lifted early: no prediction, song 2 goes to AudD
+    await h.play(1, 40)  # lifted early: no prediction, song 2 goes to AudD
     await h.quiet(GAP)
     await h.play(2, 40)  # AudD: "Artist 2 - Song 2"; the record: "David Johnson - Song 2"
     assert h.published[-1]["artist"] == "David Johnson"
     assert h.published[-1]["album"] == "The Record"
+
+
+async def test_a_fade_out_may_end_a_nominal_length_early(make_harness: Any) -> None:
+    """The end is where the fade drops below the silence threshold: up to 15 s early is an end."""
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 47)  # 13 s before AudD's (nominal) length
+    await h.quiet(GAP)
+    await h.play(2, 5)
+    assert _titles(h)[-1] == ("Song 2", True)
+
+
+def test_lengths_measured_here_are_held_to_ten_seconds(make_harness: Any) -> None:
+    engine = make_harness(records=FakeRecords(RECORD)).engine
+    a1 = RECORD[0]  # 60 s on Discogs
+    assert engine._played_its_length(a1, 47.0, None)
+    assert not engine._played_its_length(a1, 44.0, None)
+    assert not engine._played_its_length(a1, 71.0, None)
+    # a length measured on this record wins over Discogs' and is held to +-10 s
+    assert engine._played_its_length(a1, 51.0, (60.0, True))
+    assert not engine._played_its_length(a1, 47.0, (60.0, True))
+    # without a Discogs length AudD's counts as nominal
+    no_length = NO_LENGTHS[0]
+    assert engine._played_its_length(no_length, 47.0, (60.0, False))
+    assert not engine._played_its_length(no_length, 47.0, None)
