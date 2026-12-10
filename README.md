@@ -103,7 +103,8 @@ lists:
   be forgotten from *Played*. Only users who may change provider settings can do this.
 - **My records** (with Discogs): your collection, and per record which tracks have been learned.
 
-Opened through Home Assistant, the page opens on Music Assistant's address on your home network.
+Opened through Home Assistant, the page opens in a new tab on Music Assistant's address on your
+home network; if nothing opens, allow pop-ups for your Home Assistant address in the browser.
 
 ## Shazam: unofficial
 
