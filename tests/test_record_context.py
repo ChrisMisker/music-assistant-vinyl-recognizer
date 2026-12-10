@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import vinyl_recognizer.engine as eng
-from vinyl_recognizer.collection import CollectionTrack, UnconfirmedPlay, similar_title
+from tests.conftest import Harness
+from vinyl_recognizer.collection import (
+    CollectionStore,
+    CollectionTrack,
+    RecordLookup,
+    UnconfirmedPlay,
+    similar_title,
+)
+from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.engine import PREDICTED, same_audio_votes
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import pytest
 
 GAP = 3
@@ -647,3 +658,29 @@ async def test_a_long_pause_between_two_tracks_does_not_end_the_side(make_harnes
     await h.quiet(7, level=300)
     await h.play(2, 5)
     assert ("Song 2", True) in _titles(h)
+
+
+async def test_an_empty_collection_behaves_like_no_collection(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # since the page can add records by hand, the provider always has a RecordLookup; without
+    # Discogs and without own records it must change nothing
+    async def run(records: Any, name: str) -> tuple[list[Any], list[Any]]:
+        db = FingerprintDatabase(tmp_path / f"{name}.sqlite3")
+        h = Harness(db=db, audd_known={1, 2}, durations={1: 60.0, 2: 50.0}, records=records)
+        h.build(logging.getLogger(name))
+        await h.play(1, 60)
+        await h.quiet(GAP)
+        await h.play(2, 50)
+        await h.quiet(SIDE_END)
+        await h.play(1, 30)
+        await h.quiet(GAP)
+        await h.play(3, 40)
+        return _titles(h), h.audd_calls
+
+    caplog.set_level(logging.INFO)
+    store = CollectionStore(FingerprintDatabase(tmp_path / "empty.sqlite3"))
+    lookup = RecordLookup(store, None, asyncio.to_thread)
+    with_lookup = await run(lookup, "empty")
+    assert with_lookup[0]  # something was shown
+    assert with_lookup == await run(None, "none")
