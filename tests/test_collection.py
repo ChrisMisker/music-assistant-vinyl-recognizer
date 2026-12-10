@@ -144,7 +144,13 @@ def test_find_tracks_by_title_and_any_credited_artist(db_path: Path) -> None:
     _sync(FakeClient([_item(1), _item(2), _item(3)]), store, "2026-12-10")
     found = store.find_tracks("Peabo Bryson", "Tonight I Celebrate My Love")
     assert [(t.release_id, t.position) for t in found] == [(1, "A2")]
-    assert store.find_tracks("Someone Else", "Tonight, I Celebrate My Love") == []
+    # another act with the same title: the user's record still counts (a cover, karaoke)
+    found = store.find_tracks("Someone Else", "Tonight, I Celebrate My Love (Karaoke Version)")
+    assert [(t.release_id, t.position) for t in found] == [(1, "A2")]
+    assert store.find_tracks("Peabo Bryson", "Another Song") == []
+    # not when this act has a record of its own in the collection (its own record plays)
+    assert store.find_tracks("Barry White", "Tonight I Celebrate My Love") == []
+    assert same_artist("The Love Unlimited Orchestra", "Love Unlimited Orchestra")
     # an edition suffix is ignored: the album and the single both match (two records)
     found = store.find_tracks("Barry White", "You See The Trouble With Me")
     assert {(t.release_id, t.duration_seconds) for t in found} == {(2, 300.0), (3, 200.0)}

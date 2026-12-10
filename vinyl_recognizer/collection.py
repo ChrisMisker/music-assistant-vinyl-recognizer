@@ -111,7 +111,8 @@ class SyncResult:
 
 
 def _artists(key: str) -> set[str]:
-    return {part for part in _ARTIST_SPLIT.split(key) if part}
+    # "The Love Unlimited Orchestra" and "Love Unlimited Orchestra": one act
+    return {part.removeprefix("the ") for part in _ARTIST_SPLIT.split(key) if part}
 
 
 def same_artist(a: str, b: str) -> bool:
@@ -329,6 +330,12 @@ class CollectionStore:
 
         Several results mean the track is on more than one record in the collection (an album
         and a compilation, or two pressings); the caller decides which record is playing.
+
+        When no track has this title and act, a track with the same title by another act counts
+        (title_only_tracks): the music comes from the user's own records, and services often name
+        another release of the song (2026-12-10: "Pocket Songs Karaoke - I Write the Songs (In
+        the Style Of: Barry Manilow) [Vocal Demo Karaoke Version]" for "David Johnson - I Write
+        The Songs" on a compilation).
         """
         with self._db.transaction() as db:
             rows = db.execute(
@@ -337,7 +344,31 @@ class CollectionStore:
                 " WHERE t.title_key=? ORDER BY t.release_id, t.track_index",
                 (title_key(title),),
             ).fetchall()
-        return [track for track in map(self._track, rows) if same_artist(track.artist, artist)]
+        found = [track for track in map(self._track, rows) if same_artist(track.artist, artist)]
+        return found or self.title_only_tracks(artist, title)
+
+    def title_only_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
+        """
+        Return the collection tracks with the same title by another act.
+
+        Not when the collection holds this act elsewhere: then its own record (not listed with
+        this title) more likely plays than another act's (on 321 learned tracks, 2026-12-10:
+        Roger Whittaker's "Moonshadow" would have shown Cat Stevens' record; the other 16 title-
+        only matches were right: Silk Sonic for Bruno Mars, Hall & Oates, a karaoke credit).
+        """
+        words = _core_words(title)
+        with self._db.transaction() as db:
+            rows = db.execute(
+                f"SELECT {self._TRACK_COLUMNS} FROM discogs_tracks t"  # noqa: S608 - fixed columns
+                " JOIN discogs_releases r ON r.release_id = t.release_id"
+                " ORDER BY t.release_id, t.track_index"
+            ).fetchall()
+        tracks = [self._track(row) for row in rows]
+        if any(
+            same_artist(t.artist, artist) or same_artist(t.release_artist, artist) for t in tracks
+        ):
+            return []
+        return [track for track in tracks if _core_words(track.title) == words]
 
     def tracklist(self, release_id: int) -> list[CollectionTrack]:
         """Return a cached release's tracks in order (empty when unknown)."""
