@@ -1,0 +1,195 @@
+"""The cached Discogs collection: daily sync, matching identified tracks, next track on a side."""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from contextlib import closing
+from typing import TYPE_CHECKING, Any
+
+from vinyl_recognizer.collection import (
+    CollectionStore,
+    refresh_for_display,
+    same_artist,
+    sync_collection,
+)
+from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.discogs import CollectionItem, DiscogsError, DiscogsRelease, DiscogsTrack
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+
+def _item(release_id: int, title: str = "LP", added: str = "2026-01-01") -> CollectionItem:
+    return CollectionItem(release_id, title, "Various", 1979, ("Vinyl", "LP"), None, added)
+
+
+def _release(release_id: int, *tracks: tuple[str, str, str, float | None]) -> DiscogsRelease:
+    return DiscogsRelease(
+        release_id=release_id,
+        title=f"Release {release_id}",
+        artist="Various",
+        year=1979,
+        formats=("Vinyl", "LP"),
+        cover_url=f"https://example.invalid/{release_id}.jpg",
+        tracks=tuple(
+            DiscogsTrack(position, position[:1] if position[:1].isalpha() else "", a, t, d)
+            for position, a, t, d in tracks
+        ),
+    )
+
+
+RELEASES = {
+    1: _release(
+        1,
+        ("A1", "Richard Kerr", "Somewhere In The Night", 215.0),
+        ("A2", "Peabo Bryson & Roberta Flack", "Tonight, I Celebrate My Love", 212.0),
+        ("B1", "Peter Sarstedt", "Love Among The Ruins", 200.0),
+    ),
+    2: _release(2, ("A1", "Barry White", "You See The Trouble With Me", 300.0)),
+    3: _release(3, ("A1", "Barry White", "You See The Trouble With Me (Single Version)", 200.0)),
+}
+
+
+class FakeClient:
+    """A Discogs client that counts requests and can fail on chosen releases."""
+
+    def __init__(self, items: list[CollectionItem], fail: dict[int, int] | None = None) -> None:
+        """Serve items as the collection; fail maps a release id to an HTTP status."""
+        self.items = items
+        self.fail = fail or {}
+        self.requests: list[str] = []
+
+    async def username(self) -> str:
+        """Return the token's account."""
+        self.requests.append("identity")
+        return "me"
+
+    async def collection(self, username: str) -> AsyncIterator[CollectionItem]:
+        """Yield the collection."""
+        self.requests.append(f"collection {username}")
+        for item in self.items:
+            yield item
+
+    async def release(self, release_id: int) -> DiscogsRelease:
+        """Return a release, or fail as configured."""
+        self.requests.append(f"release {release_id}")
+        if release_id in self.fail:
+            msg = "Discogs answered HTTP"
+            raise DiscogsError(msg, self.fail[release_id])
+        return RELEASES[release_id]
+
+
+async def _inline(func: Any, *args: Any, **kwargs: Any) -> Any:
+    return func(*args, **kwargs)
+
+
+def _sync(client: FakeClient, store: CollectionStore, today: str, user: str | None = None) -> Any:
+    return asyncio.run(sync_collection(client, store, user, today, _inline))  # type: ignore[arg-type]
+
+
+def test_sync_once_a_day_and_only_new_tracklists(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1), _item(2)])
+    result = _sync(client, store, "2026-12-10")
+    assert (result.releases, result.added, result.tracklists, result.error) == (2, 2, 2, None)
+    assert store.counts() == (2, 4)
+
+    client.requests.clear()
+    assert _sync(client, store, "2026-12-10").skipped
+    assert client.requests == []  # a restart on the same day asks Discogs nothing
+
+    client.items = [_item(2), _item(3)]  # 1 sold, 3 bought
+    result = _sync(client, store, "2026-12-11")
+    assert (result.added, result.removed, result.tracklists) == (1, 1, 1)
+    assert client.requests == ["identity", "collection me", "release 3"]
+    assert store.counts() == (2, 2)
+
+
+def test_a_failed_tracklist_is_retried_at_the_next_start(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1), _item(2, added="2026-02-01")], fail={1: 500})
+    result = _sync(client, store, "2026-12-10")
+    assert result.error is not None
+    assert result.tracklists == 1  # release 2 (newest first) made it
+    client.fail = {}
+    result = _sync(client, store, "2026-12-10")
+    assert not result.skipped
+    assert (result.tracklists, result.error) == (1, None)
+    assert _sync(client, store, "2026-12-10").skipped
+
+
+def test_a_release_gone_from_discogs_is_not_asked_again(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1)], fail={1: 404})
+    assert _sync(client, store, "2026-12-10").error is None
+    assert store.releases_without_tracklist() == []
+
+
+def test_another_account_starts_over(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    other = FakeClient([_item(2)])
+    result = _sync(other, store, "2026-12-10", user="friend")
+    assert not result.skipped
+    assert other.requests == ["collection friend", "release 2"]
+    assert store.counts() == (1, 1)
+
+
+def test_find_tracks_by_title_and_any_credited_artist(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(1), _item(2), _item(3)]), store, "2026-12-10")
+    found = store.find_tracks("Peabo Bryson", "Tonight I Celebrate My Love")
+    assert [(t.release_id, t.position) for t in found] == [(1, "A2")]
+    assert store.find_tracks("Someone Else", "Tonight, I Celebrate My Love") == []
+    # an edition suffix is ignored: the album and the single both match (two records)
+    found = store.find_tracks("Barry White", "You See The Trouble With Me")
+    assert {(t.release_id, t.duration_seconds) for t in found} == {(2, 300.0), (3, 200.0)}
+
+
+def test_next_on_side_stops_at_the_end_of_a_side(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    first, second, b1 = store.tracklist(1)
+    following = store.next_on_side(first)
+    assert following is not None
+    assert following.title == second.title
+    assert store.next_on_side(second) is None  # B1 is on the other side
+    assert store.next_on_side(b1) is None
+    assert b1.cover_url == "https://example.invalid/1.jpg"
+
+
+def test_same_artist_is_lenient_about_credits() -> None:
+    assert same_artist("Peabo Bryson & Roberta Flack", "Roberta Flack")
+    assert same_artist("Simon & Garfunkel", "simon and garfunkel")
+    assert same_artist('Nat "King" Cole', "Nat King Cole")
+    assert not same_artist("Barry White", "Barry Manilow")
+    assert not same_artist("", "Barry White")
+
+
+def test_refresh_for_display_after_six_hours(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    store = CollectionStore(db)
+    client = FakeClient([_item(1)])
+    _sync(client, store, "2026-12-10")
+    client.requests.clear()
+    assert asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
+    assert client.requests == []  # fresh
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("UPDATE discogs_releases SET tracks_fetched_at=datetime('now', '-7 hours')")
+    assert asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
+    assert client.requests == ["release 1"]
+    assert (store.tracklist_age_hours(1) or 99) < 1
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("UPDATE discogs_releases SET tracks_fetched_at=datetime('now', '-7 hours')")
+    client.fail = {1: 503}
+    assert not asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
+
+
+def test_clear_forgets_everything(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    store.clear()
+    assert store.counts() == (0, 0)
+    assert store.state() == {}

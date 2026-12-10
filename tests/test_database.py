@@ -541,6 +541,11 @@ def test_a_v1_database_is_upgraded_without_losing_anything(db_path: Path) -> Non
             "SELECT passage_id, stream_holes FROM reference_windows ORDER BY id"
         ).fetchall()
     assert holes == [("old", None), ("new", 3)]
+    with closing(sqlite3.connect(db_path)) as conn:
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert {"discogs_releases", "discogs_tracks", "discogs_state"} <= tables  # v3
     assert FingerprintDatabase(db_path).migrated_from is None  # once only
 
 

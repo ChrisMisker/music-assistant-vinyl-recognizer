@@ -26,8 +26,10 @@ from music_assistant_models.streamdetails import StreamMetadata
 from music_assistant.models.audio_analysis_provider import AudioAnalysisProvider
 
 from .audd_client import AudDClient
+from .collection import CollectionStore, sync_collection
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
+from .discogs import DiscogsClient
 from .engine import PLACEHOLDER, GapSettings, RecognitionEngine
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
 from .loopwatch import LoopWatch
@@ -88,6 +90,8 @@ STALL_STACKS_FLAG = "stall_stacks"
 CONF_ALL_AUDIO_SOURCES = "all_audio_sources"
 CONF_AUDIO_SOURCES = "audio_sources"
 CONF_AUDD_API_TOKEN = "audd_api_token"  # noqa: S105 - the name of a setting, not a secret
+CONF_DISCOGS_TOKEN = "discogs_token"  # noqa: S105 - the name of a setting, not a secret
+CONF_DISCOGS_USERNAME = "discogs_username"
 CONF_SILENCE_DBFS = "silence_threshold_dbfs"
 CONF_RESUME_DBFS = "resume_threshold_dbfs"
 CONF_MIN_GAP_SECONDS = "minimum_gap_seconds"
@@ -133,6 +137,8 @@ NOT_ALLOWED_REASON = (
 
 # how long unload waits for the load-time background work (warm-up)
 UNLOAD_WAIT_SECONDS = 30.0
+# how often the Discogs task checks whether a new day began (it syncs once per local day)
+DISCOGS_CHECK_SECONDS = 3600.0
 
 
 def _remove_folder(folder: Path) -> None:
@@ -190,6 +196,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._gc_done_in_gap: set[str] = set()  # sessions whose current silence had its turn
         # background work started at load (warm-up); unload waits for it
         self._load_tasks: list[asyncio.Task[Any]] = []
+        self._collection: CollectionStore | None = None
+        self._discogs_task: asyncio.Task[None] | None = None
 
     async def handle_async_init(self) -> None:
         """Open the persistent fingerprint database off the event loop."""
@@ -235,6 +243,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 "provider's settings and choose your source (e.g. your turntable) under "
                 "'Audio sources to recognize', or turn on 'Recognize all live audio sources'."
             )
+        self._collection = CollectionStore(self._db)
+        if self._discogs_token():
+            self._discogs_task = asyncio.get_running_loop().create_task(self._keep_collection())
+        elif (await asyncio.to_thread(self._collection.counts))[0]:
+            # Discogs API terms: keep its data no longer than needed (the token was removed)
+            await asyncio.to_thread(self._collection.clear)
+            self.logger.info("Discogs token removed: forgot the cached Discogs collection")
         # imports and first-call costs now, not during the first track (they stall MA's loop)
         self._load_tasks.append(
             self.mass.create_task(self._warm_up(), task_name=f"{self.domain}_warm_up")
@@ -256,6 +271,29 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                     "token only previously learned tracks are recognized (locally). Get a "
                     "token at https://dashboard.audd.io"
                 ),
+            ),
+            ConfigEntry(
+                key=CONF_DISCOGS_TOKEN,
+                type=ConfigEntryType.SECURE_STRING,
+                required=False,
+                label="Discogs personal access token",
+                description=(
+                    "Optional. Lets the provider read your record collection on Discogs, so it "
+                    "knows the tracklists of your records. Create a token on discogs.com under "
+                    "Settings > Developers > Generate new token. The collection is read once a "
+                    "day. Data provided by Discogs."
+                ),
+            ),
+            ConfigEntry(
+                key=CONF_DISCOGS_USERNAME,
+                type=ConfigEntryType.STRING,
+                required=False,
+                label="Discogs username (optional)",
+                description=(
+                    "Leave empty to use the collection of the token's own account. Fill in a "
+                    "username to use that user's public collection instead."
+                ),
+                depends_on=CONF_DISCOGS_TOKEN,
             ),
             ConfigEntry(
                 key=CONF_AUDIO_SOURCES,
@@ -1095,8 +1133,46 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     def _storage_dir(self) -> Path:
         return Path(self.mass.storage_path) / STORAGE_SUBDIR
 
+    def _discogs_token(self) -> str:
+        return str(self.config.get_value(CONF_DISCOGS_TOKEN) or "").strip()
+
+    async def _keep_collection(self) -> None:
+        """Read the Discogs collection once per local day (not again on a restart that day)."""
+        assert self._collection is not None
+        client = DiscogsClient(self.mass.http_session, self._discogs_token())
+        username = str(self.config.get_value(CONF_DISCOGS_USERNAME) or "").strip() or None
+        while True:
+            today = time.strftime("%Y-%m-%d")
+            try:
+                result = await sync_collection(
+                    client, self._collection, username, today, asyncio.to_thread
+                )
+            except Exception:  # never let a Discogs surprise end the task for good
+                self.logger.exception("Reading the Discogs collection failed")
+            else:
+                if result.error is not None:
+                    self.logger.warning(
+                        "Discogs collection only partly read (%s); trying again later",
+                        result.error,
+                    )
+                elif not result.skipped:
+                    releases, tracks = await asyncio.to_thread(self._collection.counts)
+                    self.logger.info(
+                        "Discogs collection read: %d records (%d new, %d removed), %d "
+                        "tracklists fetched; %d records with %d tracks cached",
+                        result.releases,
+                        result.added,
+                        result.removed,
+                        result.tracklists,
+                        releases,
+                        tracks,
+                    )
+            await asyncio.sleep(DISCOGS_CHECK_SECONDS)
+
     async def unload(self, is_removed: bool = False) -> None:  # noqa: FBT001, FBT002 - MA API
         """Unload; when the user removes the provider, also delete its fingerprint database."""
+        if self._discogs_task is not None:
+            self._discogs_task.cancel()
         for session_id in list(self._recorders) + list(self._session_logs):
             await self._stop_recording(session_id)
         if self._snapshot_task is not None:

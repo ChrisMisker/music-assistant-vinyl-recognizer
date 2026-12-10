@@ -14,7 +14,7 @@ import sqlite3
 import time
 import unicodedata
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DB_FILENAME = "fingerprints.sqlite3"
 _QUERY_BATCH = 500
 
@@ -57,6 +57,37 @@ CREATE TABLE IF NOT EXISTS landmarks (
 CREATE INDEX IF NOT EXISTS idx_landmarks_hash ON landmarks(fingerprint_hash);
 CREATE INDEX IF NOT EXISTS idx_reference_track ON reference_windows(track_id);
 CREATE INDEX IF NOT EXISTS idx_reference_passage ON reference_windows(passage_id);
+"""
+
+_DISCOGS_SCHEMA = """
+-- The user's Discogs collection (see collection.py): releases, their tracklists, sync state.
+CREATE TABLE IF NOT EXISTS discogs_releases (
+    release_id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    year INTEGER,
+    formats_json TEXT NOT NULL,
+    cover_url TEXT,
+    date_added TEXT,
+    tracks_fetched_at TEXT  -- NULL = tracklist not fetched yet
+);
+CREATE TABLE IF NOT EXISTS discogs_tracks (
+    release_id INTEGER NOT NULL REFERENCES discogs_releases(release_id) ON DELETE CASCADE,
+    track_index INTEGER NOT NULL,  -- tracklist order, from 0
+    position TEXT NOT NULL,
+    side TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    duration_seconds REAL,
+    artist_key TEXT NOT NULL,
+    title_key TEXT NOT NULL,
+    PRIMARY KEY(release_id, track_index)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_discogs_title ON discogs_tracks(title_key);
+CREATE TABLE IF NOT EXISTS discogs_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -94,10 +125,16 @@ def _v1_to_v2(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE reference_windows ADD COLUMN stream_holes INTEGER")
 
 
+def _v2_to_v3(db: sqlite3.Connection) -> None:
+    """v3 (Vinyl Recognizer 0.1): the user's Discogs collection."""
+    for statement in _statements(_DISCOGS_SCHEMA):
+        db.execute(statement)
+
+
 # Each entry upgrades a database from that version to the next one. All steps a database needs
 # run in one transaction when it is opened: a step that fails leaves the file as it was. Never
 # change a released step; add a new one (and raise SCHEMA_VERSION) instead.
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {1: _v1_to_v2}
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {1: _v1_to_v2, 2: _v2_to_v3}
 
 
 @dataclass(frozen=True)
@@ -188,6 +225,16 @@ def _title_key(title: str) -> str:
 def track_key(metadata: dict[str, Any]) -> str:
     """Return the normalized identity key of a track (artist + title without edition)."""
     return f"{_normalize(metadata['artist'])}\x1f{_title_key(metadata['title'])}"
+
+
+def artist_key(artist: str) -> str:
+    """Return the normalized artist part of a track key."""
+    return _normalize(artist)
+
+
+def title_key(title: str) -> str:
+    """Return the normalized title part of a track key (edition suffixes ignored)."""
+    return _title_key(title)
 
 
 def _rekey(key: str) -> str:
@@ -289,6 +336,10 @@ class FingerprintDatabase:
         self.path = path
         self._init_schema()
 
+    def transaction(self) -> AbstractContextManager[sqlite3.Connection]:
+        """Return a connection inside a transaction (closed afterwards), for other stores in this file."""
+        return self._transaction()
+
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         """Yield a connection inside a transaction and always close it."""
@@ -314,7 +365,7 @@ class FingerprintDatabase:
             db.execute("BEGIN IMMEDIATE")
             try:
                 if version == 0:
-                    for statement in _statements(_SCHEMA):
+                    for statement in _statements(_SCHEMA + _DISCOGS_SCHEMA):
                         db.execute(statement)
                 else:
                     for step in range(version, SCHEMA_VERSION):

@@ -8,6 +8,14 @@
       "label": "AudD API-token",
       "description": "Nodig om muziek te herkennen die de provider nog niet heeft geleerd. Zonder token worden alleen eerder geleerde nummers (lokaal) herkend. AudD is een betaalde dienst met een gratis proefperiode; een token krijg je op https://dashboard.audd.io"
     },
+    "discogs_token": {
+      "label": "Discogs persoonlijke toegangstoken",
+      "description": "Optioneel. Hiermee leest de provider je platencollectie op Discogs, zodat hij de tracklists van je platen kent. Maak een token op discogs.com onder Settings > Developers > Generate new token. De collectie wordt één keer per dag gelezen. Gegevens afkomstig van Discogs."
+    },
+    "discogs_username": {
+      "label": "Discogs-gebruikersnaam (optioneel)",
+      "description": "Laat leeg om de collectie van het account van de token te gebruiken. Vul een gebruikersnaam in om in plaats daarvan de openbare collectie van die gebruiker te gebruiken."
+    },
     "all_audio_sources": {
       "label": "Alle live audiobronnen herkennen",
       "description": "Geavanceerd, standaard uit: normaal kies je je bronnen (bijvoorbeeld je platenspeler) bij 'Te herkennen audiobronnen'. Zet aan om in plaats daarvan elke live audiobron te herkennen, ook bronnen die later bijkomen. Alleen bronnen die het toestaan worden herkend: 'Allow analysis of the audio input' in de instellingen van de bron zelf (standaard aan; zet het uit voor een ingang waar niet naar geluisterd mag worden, zoals een microfoon)."

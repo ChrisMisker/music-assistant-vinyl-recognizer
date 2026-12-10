@@ -8,6 +8,14 @@
       "label": "AudD API token",
       "description": "Needed to identify music the provider has not learned yet. Without a token only previously learned tracks are recognized (locally). AudD is a paid service with a free trial; get a token at https://dashboard.audd.io"
     },
+    "discogs_token": {
+      "label": "Discogs personal access token",
+      "description": "Optional. Lets the provider read your record collection on Discogs, so it knows the tracklists of your records. Create a token on discogs.com under Settings > Developers > Generate new token. The collection is read once a day. Data provided by Discogs."
+    },
+    "discogs_username": {
+      "label": "Discogs username (optional)",
+      "description": "Leave empty to use the collection of the token's own account. Fill in a username to use that user's public collection instead."
+    },
     "all_audio_sources": {
       "label": "Recognize all live audio sources",
       "description": "Advanced, off by default: normally you choose your sources (e.g. your turntable) under 'Audio sources to recognize'. Turn on to recognize every live audio source instead, including ones added later. Only sources that allow it are recognized: 'Allow analysis of the audio input' in the source's own settings (on by default; turn it off for an input that should not be listened to, such as a microphone)."

@@ -35,6 +35,11 @@ _DURATION = re.compile(r"^(?:(?P<h>\d+):)?(?P<m>\d+):(?P<s>\d{2})$")
 class DiscogsError(Exception):
     """A Discogs request failed (status or network); never contains the token."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        """Keep the HTTP status (None for a network failure)."""
+        super().__init__(message)
+        self.status = status
+
 
 @dataclass(frozen=True)
 class DiscogsTrack:
@@ -219,7 +224,7 @@ class DiscogsClient:
                         self._next_request = time.monotonic() + RATE_LIMIT_PAUSE_SECONDS
                     if response.status != 200:
                         msg = f"Discogs answered HTTP {response.status} for {path.split('?', maxsplit=1)[0]}"
-                        raise DiscogsError(msg)
+                        raise DiscogsError(msg, response.status)
                     data: dict[str, Any] = await response.json()
                     return data
             except (aiohttp.ClientError, TimeoutError) as err:
