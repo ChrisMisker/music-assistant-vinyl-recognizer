@@ -5,14 +5,15 @@ The local fingerprint database lives on your Music Assistant server, in
 add-on). **It grows as you play new music, and it can grow quickly**:
 
 - each play of a ~3-minute track adds roughly **0.5 MB**;
-- from version 0.7 each track keeps at most **two plays of each part of the song** (~1 MB for a
-  3-minute track, more for longer ones); older plays are removed automatically. From 0.11 a play
-  that is recognized locally does not learn the parts two earlier plays already cover, so a record
-  you replay often hardly adds anything. With **faster recognition at
-  the start** (on by default from 0.8) it is ~25 % more (~1.25 MB for a 3-minute track; measured over all test recordings in November 2026). (In 0.6.0 there is no limit yet:
-  every play adds to the database.)
+- each track keeps at most **two plays of each part of the song** (~1 MB for a 3-minute track,
+  more for longer ones); older plays are removed automatically. A play that is recognized locally
+  does not learn the parts two earlier plays already cover, so a record you replay often hardly
+  adds anything. With **faster recognition at the start** (on by default) it is ~25 % more
+  (~1.25 MB for a 3-minute track; measured over all test recordings in November 2026).
+- with [Discogs](discogs.md), the copy of your collection's names and tracklists adds little
+  (text only).
 
-Rough upper limits from 0.7 (add ~25 % with fast start, on by default from 0.8):
+Rough upper limits (add ~25 % with fast start, on by default):
 
 | Your music | Database size (max) |
 |---|---|

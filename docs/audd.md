@@ -1,15 +1,23 @@
-# AudD: costs and how many requests to expect
+# AudD (optional): costs and how many requests to expect
 
+AudD is a commercial recognition service with an official API. It is **optional**: by default
+[Shazam](shazam.md) identifies new music for free. An AudD token is useful
 
-AudD is a commercial API. **To identify new music you need an AudD account and API token.**
+- **as a backup next to Shazam:** AudD then only gets a sample when Shazam does not know a track or
+  refuses, at most one request per 90 seconds. Every request is answered, so new tracks are named
+  sooner when Shazam is turning requests away, and AudD knows some recordings Shazam doesn't;
+- **instead of Shazam** (turn off *Use Shazam*), if you prefer an official, paid API.
 
+Prices:
 - **Free trial:** 300 requests within 14 days, no credit card required.
 - After that a **paid plan** is needed. At the time of writing the smallest plan
   (*Indie*) is **$5/month for 1,000 requests**, plus $5 per extra 1,000. Check
   [audd.io/pricing](https://audd.io/pricing/) for current prices.
 
-How many requests to expect:
-- **Speed calibration, once per source** (from 0.12, automatic): the first time AudD misses a
+**Next to Shazam**, expect few requests: only for tracks Shazam misses, or while Shazam refuses.
+
+**With Shazam off**, AudD does all the identifying. How many requests to expect:
+- **Speed calibration, once per source** (automatic, only with Shazam off): the first time AudD misses a
   track, the same sample is sent at up to 20 other speeds, plus a few to measure the range that
   works: usually about 10, at most about 25 requests, once (on a real turntable ~1.5 % fast: 10). A record AudD doesn't know at any speed stops the
   calibration after two tries for a day.
@@ -29,17 +37,17 @@ How many requests to expect:
 - **Occasionally one extra request after AudD identified a track:** when AudD's position in the
   song looks implausible (the title is checked once more), or says the track you dropped the
   needle into has already ended (AudD is asked at that moment, up to 3 tries, so the next track
-  is named; from 0.13 not needed when the provider recognizes the next track locally first). These count within the 20 per track. A known track without a stored length, or
+  is named; not needed when the provider recognizes the next track locally first). These count within the 20 per track. A known track without a stored length, or
   whose position in the song is not known yet, gets one request, once, to learn it; for the
-  position, up to 5 tries when AudD misses (from 0.13; AudD often misses live recordings).
+  position, up to 5 tries when AudD misses (AudD often misses live recordings).
 - Requests stop as soon as the track is identified (apart from the checks above). There are never two requests within 30
   seconds of each other. After an AudD or network error the provider pauses (1 minute, doubling
   up to 15 minutes).
 - Example: learning 10 LPs (~100 tracks) takes roughly 100–400 requests, depending on how well
   AudD knows them. After that, replaying them is (nearly) free.
 
-Without a token the provider still recognizes everything it has already learned. It just can't
-identify or learn new music.
+Without a token (and with Shazam off) the provider still recognizes everything it has already
+learned. It just can't identify or learn new music.
 
 Get a token at [dashboard.audd.io](https://dashboard.audd.io) and enter it in the provider
 settings in Music Assistant.

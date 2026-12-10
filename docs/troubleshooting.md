@@ -1,17 +1,19 @@
 # Troubleshooting
 
-The provider logs what it does and why at INFO level, in the Music Assistant log:
+The provider logs what it does and why at INFO level, in the Music Assistant log. Lines about the
+recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (Shazam first, AudD as
+the backup); below they are written as `AudD`.
 
 | Log line | Meaning |
 |---|---|
 | `Passage … started` | Music started after silence; a new track is being listened to. |
 | `Track boundary: … dBFS for 2.0s` | A silence gap was detected: track change, or the record ended. |
-| `Analysis started: … silence<=-44.6dBFS resume>=-34.6dBFS (automatic, noise floor -48.6 dBFS)` | The silence thresholds this session uses; `still learning: defaults` until the noise level of this source is learned (from 0.12). |
+| `Analysis started: … silence<=-44.6dBFS resume>=-34.6dBFS (automatic, noise floor -48.6 dBFS)` | The silence thresholds this session uses; `still learning: defaults` until the noise level of this source is learned. |
 | `Noise floor learned: -48.6 dBFS from 5 quiet runs between music` / `Noise floor moved from …` | The noise level between tracks of this source was measured (about one record side), or changed by 1 dB or more (another turntable, preamp or volume): the thresholds follow it. |
 | `Expected end of … at 245s` | The track's length is known: learning stops a few seconds before that moment. |
 | `Track boundary (no gap): …` | The track should have ended but there was no silence (a gapless record): listening for the next track. |
-| `… is at …s of the song, past its stored length (…s): stored AudD's …s instead` / `… played on past its stored length: that AudD length is no longer used` | The track kept playing after the length AudD reported earlier (another edit of the song): the length is replaced, or dropped until it is measured on your record (from 0.12). |
-| `The gap before passage … was not the end of …` / `… went on from another position at …s of it: no length observed` | The same song came back after a quiet moment, or after you moved the needle within it: that was not the end of the track, so no length is measured (from 0.12). |
+| `… is at …s of the song, past its stored length (…s): stored AudD's …s instead` / `… played on past its stored length: that AudD length is no longer used` | The track kept playing after the length AudD reported earlier (another edit of the song): the length is replaced, or dropped until it is measured on your record. |
+| `The gap before passage … was not the end of …` / `… went on from another position at …s of it: no length observed` | The same song came back after a quiet moment, or after you moved the needle within it: that was not the end of the track, so no length is measured. |
 | `No longer showing the previous track: …` | A new track started that is not recognized yet: Music Assistant shows the source again instead of the previous title. |
 | `Stream dropout: … ignored` | The audio stream delivered digital silence (a network/stream hiccup, not your record): the current track continues (up to 60 s in an identified track, 10 s otherwise). |
 | `LOCAL HIT: … votes=8 moments=4 ratio=0.889` | Recognized locally. More votes means more certain (6+ from at least 2 distinct moments of sound needed in one check). |
@@ -21,9 +23,9 @@ The provider logs what it does and why at INFO level, in the Music Assistant log
 | `LOCAL CANDIDATE: … votes=2 acc=4 -> pending` | A weak match; `acc` adds up the votes of this track that line up in time with an earlier play (6 needed). |
 | `LOCAL HIT: … lookups=3 shift=+0.42s … -> accepted (time-consistent)` | Recognized from evidence added up over several lookups. |
 | `Learned … references` | Fingerprints stored for future local recognition. |
-| `not learning the parts of … that 2 earlier plays already cover` | A known track: nothing new to store for the parts two plays already cover (from 0.11). |
+| `not learning the parts of … that 2 earlier plays already cover` | A known track: nothing new to store for the parts two plays already cover. |
 | `Position of … uncertain …` / `Position of … decided later` | Recognized locally, but where you are in the song was not certain yet (e.g. after a needle drop); a few seconds later more evidence settled it. |
-| `Asking AudD for the position of … (recognized locally)` | The position stayed uncertain: AudD is asked once for this track, and the answer is stored (from 0.11). |
+| `Asking AudD for the position of … (recognized locally)` | The position stayed uncertain: AudD is asked once for this track, and the answer is stored. |
 | `AudD: no match: …` | AudD found nothing; the reason follows (e.g. `no result`, `error 300`). |
 | `AudD sample has … stream hole(s)` | The stream had many short dropouts: the provider waits once for a cleaner sample (or sends it anyway). |
 | `Asking AudD whether … has ended` | After a needle drop, AudD's position said the track has ended: AudD is asked once more (up to 3 tries). |

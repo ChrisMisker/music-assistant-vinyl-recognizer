@@ -3,15 +3,27 @@
 **I bought a new turntable (or cartridge, phono preamp, audio interface). Do I need to start over?**
 No. The local fingerprints describe the music, not your equipment, and are designed to tolerate
 differences in sound, volume and small speed variations. Local recognition may be a bit slower
-at first. If a track isn't recognized locally, it is identified via AudD again and re-learned
-with your new equipment, and older plays are replaced over time automatically. At worst the
-switch costs some extra AudD requests, once per track.
+at first. If a track isn't recognized locally, it is identified by Shazam (or AudD) again and
+re-learned with your new equipment, and older plays are replaced over time automatically. At worst
+the switch costs some extra requests, once per track.
 
 **I play a different pressing of the same album.** Same as above: the same recording is usually
-recognized; otherwise it is identified via AudD once and learned. A compilation with another
+recognized; otherwise it is identified by Shazam (or AudD) once and learned. A compilation with another
 mastering of the same song can be recognized more slowly (see [Limitations](limitations.md)).
 
-**AudD doesn't recognize many of my tracks, even well-known ones.** Usually your turntable's
+**Shazam is slow, or names nothing for a while.** Shazam limits how often one internet address
+may ask and sometimes turns requests away for up to an hour. Learned tracks are still recognized
+locally. Other software on your network that uses Shazam shares that limit. An AudD token as a
+backup names new tracks meanwhile; see [Shazam](shazam.md).
+
+**Should I use Shazam, AudD or both?** Shazam alone is free and fine for most. Add AudD (paid) if
+Shazam's pauses bother you or it misses many of your records. Use AudD alone if you prefer an
+official API: Shazam's is unofficial.
+
+**Do I need Discogs?** No. It adds your own records' names and covers and shows the next track at
+once; see [Discogs](discogs.md).
+
+**AudD (with Shazam off) doesn't recognize many of my tracks, even well-known ones.** Usually your turntable's
 speed: AudD accepts a sample only within about 1 % of the speed of the recording it knows, while
 local recognition does not mind. In our tests (40 samples, each sent at 12 speeds) a turntable
 that ran a little fast got 9 of 40 recognized at the original speed and 29 of 40 at 1.5 % slower.
@@ -27,7 +39,7 @@ advanced settings, or just play: after 3 tracks in a row AudD did not identify, 
 checks the learned speed on the next track it recognizes locally (a track AudD knows). If AudD
 still names it, the speed is fine and those tracks were simply unknown to AudD; if not, the
 speed is searched again on that track, and the learned speed moves part of the way towards what
-that search finds, as with an identification (from 0.12). An obscure record or one odd sample
+that search finds, as with an identification. An obscure record or one odd sample
 (a quiet intro, for example) therefore never throws the learned speed away; a real speed change
 gets there within a few tracks, because every AudD hit moves it further.
 
@@ -39,7 +51,7 @@ You don't need a perfect speed: AudD knows several uploads of many recordings, 1
 speed, and when AudD misses a track the next tries also go 1 % slower and faster, at no extra
 requests.
 
-**Track changes are missed, or a quiet part of a track is taken as a track change.** From 0.12
+**Track changes are missed, or a quiet part of a track is taken as a track change.**
 *Automatic silence detection* (advanced setting, on by default) learns the noise level between
 tracks of each source in about one record side; until then the default thresholds (-45/-35 dBFS)
 apply. The `Analysis started` line in the log shows the thresholds in use, and *Learned noise level

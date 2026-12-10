@@ -1,0 +1,56 @@
+# Discogs (optional)
+
+[Discogs](https://www.discogs.com/) is a free database of records, where many collectors keep a
+list of the records they own (their *collection*). With a Discogs token the provider uses your
+collection to show **your own records**: free, and optional.
+
+## What it adds
+
+- **The names and cover of your pressing.** A recognition service identifies the recording, not
+  your record, and often names a digital compilation as the album. When a track is matched to a
+  record in your collection, the provider shows the artist and title as printed on that record,
+  and its album title, year and cover.
+- **The next track, at once.** Once a track on a side is known, the provider knows which track
+  comes next. When the track ends where the record says it should, the next one is shown as soon as
+  it starts, without asking any service. A track that is recognized locally as something else
+  always wins.
+- **Lengths of your pressing.** Discogs often lists each track's length on that record, which
+  helps to see where a track ends on records without silence between tracks.
+
+Records that are not in your collection are shown with the service's names, as without Discogs.
+
+## Setting it up
+
+1. Log in at [discogs.com](https://www.discogs.com/), open **Settings → Developers** and choose
+   **Generate new token**.
+2. Paste the token in the provider's settings under *Discogs personal access token (optional)*.
+3. The collection is read when the provider starts. Make sure the records you play are in your
+   Discogs collection (the exact pressing works best: its tracklist and lengths are used).
+
+## How it is used
+
+- Your **collection** is read once a day (a few requests per 100 records), and the tracklist of
+  each record once. Records you no longer own are removed from the copy.
+- Before a record's names and cover are shown, Discogs is asked again when the copy is older than
+  6 hours, as Discogs' terms require.
+- **Nothing about what you play is sent to Discogs.** The token is used only to read your own
+  collection.
+- The copy lives in the provider's database on your server. Removing the token deletes it.
+- A track shown from your collection is confirmed by its length or by a recognition. If it ends
+  at a clearly different length, one sample is sent to Shazam (or AudD) to check it; when no
+  service can answer, the fingerprints of that play are kept (a few tens of KB) until the same
+  record plays again, to compare.
+
+## Limits
+
+- A record whose Discogs entry has no track lengths still gets its names and cover, but the next
+  track is predicted less often.
+- After a side ends (a long silence, the record turned over) nothing is predicted: the first track
+  of the new side is recognized first.
+- If you own the same album twice (different pressings), the provider picks the one whose track
+  lengths fit what it heard.
+
+This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs.
+'Discogs' is a trademark of Zink Media, LLC. Data provided by [Discogs](https://www.discogs.com/).
+
+[Back to the README](../README.md)
