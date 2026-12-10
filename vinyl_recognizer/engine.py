@@ -1229,6 +1229,7 @@ class RecognitionEngine:
         lookup_phases: int = 1,
         audd_thorough: bool = False,
         service_name: str = "AudD",
+        first_attempt_seconds: float = AUDD_FIRST_ATTEMPT_SECONDS,
         timed: Callable[[str], AbstractContextManager[None]] | None = None,
         speed_calibration: SpeedCalibration | None = None,
         save_calibration: Callable[[SpeedCalibration], Awaitable[None]] | None = None,
@@ -1263,6 +1264,8 @@ class RecognitionEngine:
         self.lookup_phases = max(1, lookup_phases)
         self.audd_thorough = audd_thorough
         self.service_name = service_name  # who answers samples, for the logs: Shazam, AudD, ...
+        # passage seconds of the first sample (its window ends there; at least one full window)
+        self.first_attempt_seconds = max(float(SAMPLE_SECONDS), first_attempt_seconds)
         self.soft_boundaries = 0
         # the last identified play that closed: (track id, song start in stream seconds)
         self.last_play: tuple[int, float] | None = None
@@ -1418,6 +1421,7 @@ class RecognitionEngine:
             evidence=TimelineEvidence(self.frame_seconds, self._timed),
             opened_at=self.stream_seconds,
             next_local_at=min(EARLY_LOOKUP_FIRST_SECONDS, float(SAMPLE_SECONDS)),
+            next_audd_at=self.first_attempt_seconds,
             record_epoch=self._record_epoch,
         )
         self.passage = passage
