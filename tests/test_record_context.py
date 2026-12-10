@@ -625,3 +625,14 @@ async def test_a_play_longer_than_the_services_edit_still_predicts_the_next(
     await h.quiet(GAP)
     await h.play(2, 5)
     assert _titles(h)[-1] == ("Song 2", True)
+
+
+async def test_a_play_a_little_shorter_than_the_services_length_predicts_the_next(
+    make_harness: Any,
+) -> None:
+    # a compilation's edit fades sooner: 184 s of the service's 203 s (Gallagher & Lyle, side C)
+    h = make_harness(audd_known={1}, durations={1: 100.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 88)
+    await h.quiet(GAP)
+    await h.play(2, 5)
+    assert _titles(h)[-1] == ("Song 2", True)

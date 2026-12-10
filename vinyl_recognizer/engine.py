@@ -228,6 +228,9 @@ MAX_EARLY_WINDOWS = 100
 # threshold, a nominal length runs to the last sample). Lengths: measured > Discogs > AudD.
 RECORD_LENGTH_TOLERANCE_SECONDS = 10.0
 RECORD_NOMINAL_EARLY_SECONDS = 15.0
+# with only the recognition service's length (another release's edit): this much shorter still
+# counts as played to its end (see _played_its_length)
+SERVICE_LENGTH_SHORTER_FRACTION = 0.15
 # A silence this long ends the side (the record is turned over or another goes on): the context
 # is dropped and the next side waits for a recognition (user, 2026-12-10).
 RECORD_SIDE_END_SILENCE_SECONDS = 12.0
@@ -3168,7 +3171,10 @@ class RecognitionEngine:
             return self._ended_at(played, nominal, measured=False)
         if known is None:
             return played >= NEIGHBOUR_MIN_SECONDS
-        return played - known[0] >= -RECORD_NOMINAL_EARLY_SECONDS
+        # a compilation's edits often fade sooner (2026-12-10 side C: 184 s played of Shazam's
+        # 203 s, 215 of 224, 291 of 313): up to SERVICE_LENGTH_SHORTER_FRACTION shorter counts
+        early = max(RECORD_NOMINAL_EARLY_SECONDS, known[0] * SERVICE_LENGTH_SHORTER_FRACTION)
+        return played - known[0] >= -early
 
     @staticmethod
     def _ended_at(played: float, expected: float, *, measured: bool) -> bool:
