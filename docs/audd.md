@@ -12,7 +12,7 @@ How many requests to expect:
 - **Speed calibration, once per source** (from 0.12, automatic): the first time AudD misses a
   track, the same sample is sent at up to 20 other speeds, plus a few to measure the range that
   works: usually about 10, at most about 25 requests, once (on a real turntable ~1.5 % fast: 10). A record AudD doesn't know at any speed stops the
-  calibration after two tries for a day. Skipped when you set a speed correction yourself.
+  calibration after two tries for a day.
 - **Checking the learned speed:** after 3 tracks in a row AudD did not identify (an obscure
   record, or a changed speed), the next track recognized locally gets 1 request at the learned
   speed; only if AudD no longer names it, a search for that song follows (usually about 10). The

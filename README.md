@@ -118,15 +118,15 @@ Music Assistant installation:
 2. Open the **⋮** menu (top right) and **enable the community catalog** (you need the admin role).
 3. Go to the **Audio analysis** tab, find **Vinyl Recognizer** (marked
    *Community* and *Beta*) and choose **Add**.
-4. In the provider's settings, choose your turntable input under **Audio sources to recognize**
-   (a source that does not allow audio analysis is greyed out: turn that on in the source's own
-   settings first) and enter your **AudD API token**.
+4. In the provider's settings, enter your **AudD API token** (and, optionally, your **Discogs
+   token**). Every live input that allows audio analysis is recognized (*Allow analysis of the
+   audio input* in the input's own settings, on by default); to recognize only your turntable,
+   choose it under *Only recognize these audio sources* (advanced).
 5. Play a record. The first time each track goes to AudD (about half a minute); after that it is
    recognized locally. Most turntables run a little fast or slow, and AudD is very sensitive to
    that: from 0.12 the provider **calibrates the speed by itself** the first time AudD misses a
-   track (a one-off of usually about 10, at most about 25 extra requests), so the first title may take a few minutes.
-   If you already know a correction that works, enter it under *Speed correction for AudD* and no
-   calibration requests are spent (see [Questions](docs/faq.md)).
+   track (a one-off of usually about 10, at most about 25 extra requests), so the first title may take a few minutes
+   (see [Questions](docs/faq.md)).
 
 Updates of the provider come through the Marketplace as well.
 
@@ -150,7 +150,7 @@ Updates of the provider come through the Marketplace as well.
   speed AudD needs for your turntable. This happens once per source. When AudD then misses 3
   tracks in a row, the next track that is recognized locally is sent once more to check the
   speed, and only if AudD no longer names it is the speed searched again on that track (at most
-  twice a day). Also on request: *Check the learned speed again* in the settings, or *Forget the learned speed* (from 0.13) to start from scratch. The learned speed is
+  twice a day). Also on request: *Check the learned speed again* in the settings. The learned speed is
   stored on your server, in `speed_calibration.json` in the provider's data folder.
 - **Silence detection** (from 0.12): the noise level measured in the gaps between tracks (a few
   numbers per source, no audio) is stored in `noise_floor.json` in the provider's data folder.

@@ -12,17 +12,9 @@
       "label": "Discogs personal access token",
       "description": "Optional. Lets the provider read your record collection on Discogs, so it knows the tracklists of your records. Create a token on discogs.com under Settings > Developers > Generate new token. The collection is read once a day. Data provided by Discogs."
     },
-    "discogs_username": {
-      "label": "Discogs username (optional)",
-      "description": "Leave empty to use the collection of the token's own account. Fill in a username to use that user's public collection instead."
-    },
-    "all_audio_sources": {
-      "label": "Recognize all live audio sources",
-      "description": "Advanced, off by default: normally you choose your sources (e.g. your turntable) under 'Audio sources to recognize'. Turn on to recognize every live audio source instead, including ones added later. Only sources that allow it are recognized: 'Allow analysis of the audio input' in the source's own settings (on by default; turn it off for an input that should not be listened to, such as a microphone)."
-    },
     "audio_sources": {
-      "label": "Audio sources to recognize",
-      "description": "Choose the live sources to recognize, e.g. your turntable. Nothing is recognized until you choose one. The source must allow it too: 'Allow analysis of the audio input' in the source's own settings (e.g. the Sendspin device or VBAN Receiver; on by default). A source marked '(analysis not allowed)' has it off: it cannot be chosen (and, if chosen earlier, is not recognized) until you turn it on."
+      "label": "Only recognize these audio sources",
+      "description": "Leave empty to recognize every live audio source that allows it (the default). Which sources allow it is set in each source's own settings: 'Allow analysis of the audio input' (e.g. the Sendspin device or VBAN Receiver; on by default; turn it off for an input that should not be listened to, such as a microphone). Choose sources here to recognize only those, e.g. only your turntable. A source marked '(analysis not allowed)' has it off and is not recognized until you turn it on."
     },
     "auto_silence_detection": {
       "label": "Automatic silence detection",
@@ -44,13 +36,9 @@
       "label": "Resume threshold (dBFS)",
       "description": "Used when automatic silence detection is off: audio at or above this level ends a track gap."
     },
-    "minimum_gap_seconds": {
-      "label": "Minimum track gap (seconds)",
-      "description": "How long the silence must last to count as a track change."
-    },
     "save_audd_samples": {
-      "label": "Save AudD samples for debugging",
-      "description": "Keep the last 250 audio samples sent to AudD, with their outcome and measurements, in the provider's data folder (debug/). Only for troubleshooting; they stay on this server."
+      "label": "Save recognition samples for debugging",
+      "description": "Keep the last 250 audio samples sent to the recognition service (AudD), with their outcome and measurements, in the provider's data folder (debug/). Only for troubleshooting; they stay on this server."
     },
     "record_input_stream": {
       "label": "Record the input stream for debugging",
@@ -60,29 +48,17 @@
       "label": "Maximum recording (minutes)",
       "description": "Total length of all input recordings kept on this server (about 10 MB per minute). When it is reached, recording stops until recordings are removed."
     },
-    "audd_speed_correction_percent": {
-      "label": "Speed correction for AudD (%)",
-      "description": "Used when automatic speed calibration is off: samples sent to AudD are played this much faster (positive) or slower (negative); e.g. -2 for a turntable that runs about 2 % fast. A value set before the calibration learned anything is its starting point (no calibration requests are spent). Local recognition is not affected."
-    },
-    "auto_speed_calibration": {
-      "label": "Automatic speed calibration for AudD",
-      "description": "AudD recognizes a sample only when its speed is very close to the recording it knows, and most turntables run a little fast or slow. On by default: the first time AudD misses a track, the same sample is tried at other speeds (a one-off of usually about 10, at most about 25 extra AudD requests per source), and every later identification refines the speed. Local recognition is not affected. Turn off to use the fixed speed correction below."
-    },
     "learned_speed": {
       "label": "Learned speed for AudD: {0}",
-      "description": "Found by the automatic speed calibration from AudD's answers, per source, and refined after every identification by AudD. '(?)' means found once and not confirmed yet."
+      "description": "AudD recognizes a sample only when its speed is very close to the recording it knows, and most turntables run a little fast or slow. The first time AudD misses a track, the same sample is tried at other speeds (a one-off of usually about 10, at most about 25 extra AudD requests per source); every later identification refines the speed. Local recognition is not affected. '(?)' means found once and not confirmed yet."
     },
     "learned_speed_none": {
       "label": "Speed for AudD not calibrated yet: it is found the first time AudD misses a track",
-      "description": "Found by the automatic speed calibration from AudD's answers, per source, and refined after every identification by AudD. '(?)' means found once and not confirmed yet."
+      "description": "AudD recognizes a sample only when its speed is very close to the recording it knows, and most turntables run a little fast or slow. The first time AudD misses a track, the same sample is tried at other speeds (a one-off of usually about 10, at most about 25 extra AudD requests per source); every later identification refines the speed. Local recognition is not affected. '(?)' means found once and not confirmed yet."
     },
     "recheck_speed": {
       "label": "Check the learned speed again",
       "description": "For a new turntable, cartridge or speed adjustment: the next track that is recognized locally is sent to AudD once at the learned speed; if AudD no longer names it, the speed is searched again on that track (usually about 10 requests) and the learned speed moves part of the way towards it, as with an identification, so one odd sample cannot throw it away. This also happens by itself after 3 tracks in a row AudD did not identify."
-    },
-    "forget_speed": {
-      "label": "Forget the learned speed",
-      "description": "Starts the speed calibration from scratch for every source, at 0 %: the next track that is recognized locally (AudD knows it, so its answer can be verified) is tried at other speeds at once (usually about 10, at most about 25 AudD requests per source). Prefer 'Check the learned speed again', which keeps a speed that still works."
     },
     "fast_start": {
       "label": "Faster recognition at the start of known tracks",

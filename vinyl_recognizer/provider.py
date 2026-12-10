@@ -87,28 +87,21 @@ WATCH_ONLY_FLAG = "watch_only"
 # (a few stack samples), to name the code behind the stalls that are "nothing of ours".
 STALL_STACKS_FLAG = "stall_stacks"
 
-CONF_ALL_AUDIO_SOURCES = "all_audio_sources"
 CONF_AUDIO_SOURCES = "audio_sources"
 CONF_AUDD_API_TOKEN = "audd_api_token"  # noqa: S105 - the name of a setting, not a secret
 CONF_DISCOGS_TOKEN = "discogs_token"  # noqa: S105 - the name of a setting, not a secret
-CONF_DISCOGS_USERNAME = "discogs_username"
 CONF_SILENCE_DBFS = "silence_threshold_dbfs"
 CONF_RESUME_DBFS = "resume_threshold_dbfs"
-CONF_MIN_GAP_SECONDS = "minimum_gap_seconds"
 CONF_SAVE_SAMPLES = "save_audd_samples"
-CONF_AUDD_SPEED = "audd_speed_correction_percent"
 CONF_FAST_START = "fast_start"
-CONF_AUTO_SPEED = "auto_speed_calibration"
 CONF_LEARNED_SPEED = "learned_speed"
 CONF_LEARNED_SPEED_NONE = "learned_speed_none"
 CONF_ACTION_RECHECK_SPEED = "recheck_speed"
-CONF_ACTION_FORGET_SPEED = "forget_speed"
 CONF_AUDD_THOROUGH = "audd_thorough"
 CONF_AUTO_SILENCE = "auto_silence_detection"
 CONF_LEARNED_FLOOR = "learned_noise_floor"
 CONF_LEARNED_FLOOR_NONE = "learned_noise_floor_none"
 FAST_START_SECONDS = 30.0
-MAX_SPEED_CORRECTION = 10
 CONF_RECORD_INPUT = "record_input_stream"
 CONF_RECORD_MINUTES = "record_input_max_minutes"
 MAX_RECORDING_MINUTES = 240  # 4 h: a few records (24 h until 2026-11-25; community-catalog#54)
@@ -240,12 +233,6 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             "configured" if self._token() else "not configured",
             "configured" if self._discogs_token() else "not configured",
         )
-        if not self.config.get_value(CONF_ALL_AUDIO_SOURCES) and not self._selected_sources():
-            self.logger.warning(
-                "No live audio source is selected, so nothing will be recognized. Open this "
-                "provider's settings and choose your source (e.g. your turntable) under "
-                "'Audio sources to recognize', or turn on 'Recognize all live audio sources'."
-            )
         self._collection = CollectionStore(self._db)
         if token := self._discogs_token():
             self._discogs = DiscogsClient(self.mass.http_session, token)
@@ -290,51 +277,22 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 ),
             ),
             ConfigEntry(
-                key=CONF_DISCOGS_USERNAME,
-                type=ConfigEntryType.STRING,
-                required=False,
-                label="Discogs username (optional)",
-                description=(
-                    "Leave empty to use the collection of the token's own account. Fill in a "
-                    "username to use that user's public collection instead."
-                ),
-                depends_on=CONF_DISCOGS_TOKEN,
-            ),
-            ConfigEntry(
                 key=CONF_AUDIO_SOURCES,
                 type=ConfigEntryType.STRING,
                 default_value=[],
                 options=source_options,
                 multi_value=True,
                 required=False,
-                depends_on=CONF_ALL_AUDIO_SOURCES,
-                depends_on_value=False,
-                label="Audio sources to recognize",
-                description=(
-                    "Choose the live sources to recognize, e.g. your turntable. Nothing is "
-                    "recognized until you choose one. The source must allow it too: 'Allow "
-                    "analysis of the audio input' in the source's own settings (e.g. the Sendspin "
-                    "device or VBAN Receiver; on by default). A source marked "
-                    "'(analysis not allowed)' has it off: it cannot be chosen (and, if chosen "
-                    "earlier, is not recognized) until you turn it on."
-                ),
-            ),
-            ConfigEntry(
-                key=CONF_ALL_AUDIO_SOURCES,
-                type=ConfigEntryType.BOOLEAN,
-                # Off by default and advanced (MA maintainers' advice): the user picks the
-                # sources to analyse; recognizing everything is a deliberate expert choice.
-                default_value=False,
-                required=False,
                 advanced=True,
-                label="Recognize all live audio sources",
+                label="Only recognize these audio sources",
                 description=(
-                    "Advanced, off by default: normally you choose your sources (e.g. your "
-                    "turntable) under 'Audio sources to recognize'. Turn on to recognize every "
-                    "live audio source instead, including ones added later. Only sources that "
-                    "allow it are recognized: 'Allow analysis of the audio input' in the source's "
-                    "own settings (on by default; turn it off for an input that should not be "
-                    "listened to, such as a microphone)."
+                    "Leave empty to recognize every live audio source that allows it (the "
+                    "default). Which sources allow it is set in each source's own settings: "
+                    "'Allow analysis of the audio input' (e.g. the Sendspin device or VBAN "
+                    "Receiver; on by default; turn it off for an input that should not be "
+                    "listened to, such as a microphone). Choose sources here to recognize only "
+                    "those, e.g. only your turntable. A source marked '(analysis not allowed)' has "
+                    "it off and is not recognized until you turn it on."
                 ),
             ),
             ConfigEntry(
@@ -351,22 +309,6 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                     "(about 8 instead of 5 for a 4-minute track AudD does not know)."
                 ),
             ),
-            ConfigEntry(
-                key=CONF_AUTO_SPEED,
-                type=ConfigEntryType.BOOLEAN,
-                default_value=True,
-                required=False,
-                label="Automatic speed calibration for AudD",
-                description=(
-                    "AudD recognizes a sample only when its speed is very close to the recording "
-                    "it knows, and most turntables run a little fast or slow. On by default: the "
-                    "first time AudD misses a track, the same sample is tried at other speeds "
-                    "(a one-off of usually about 10, at most about 25 extra AudD requests per source), "
-                    "and every "
-                    "later identification refines the speed. Local recognition is not affected. "
-                    "Turn off to use the fixed speed correction below."
-                ),
-            ),
             # what calibration learned, per source (read-only; shown only while it is on)
             ConfigEntry(
                 key=CONF_LEARNED_SPEED if learned else CONF_LEARNED_SPEED_NONE,
@@ -380,12 +322,14 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 ),
                 translation_params=[learned] if learned else None,
                 description=(
-                    "Found by the automatic speed calibration from AudD's answers, per source, "
-                    "and refined after every identification by AudD. '(?)' means found once and "
-                    "not confirmed yet."
+                    "AudD recognizes a sample only when its speed is very close to the recording "
+                    "it knows, and most turntables run a little fast or slow. The first time AudD "
+                    "misses a track, the same sample is tried at other speeds (a one-off of "
+                    "usually about 10, at most about 25 extra AudD requests per source); every "
+                    "later identification refines the speed. Local recognition is not affected. "
+                    "'(?)' means found once and not confirmed yet."
                 ),
-                depends_on=CONF_AUTO_SPEED,
-                depends_on_value=True,
+                advanced=True,
             ),
             ConfigEntry(
                 key=CONF_ACTION_RECHECK_SPEED,
@@ -402,31 +346,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                     "an identification, so one odd sample cannot throw it away. This also happens "
                     "by itself after 3 tracks in a row AudD did not identify."
                 ),
-                depends_on=CONF_AUTO_SPEED,
-                depends_on_value=True,
-            ),
-            ConfigEntry(
-                key=CONF_ACTION_FORGET_SPEED,
-                type=ConfigEntryType.ACTION,
-                action=CONF_ACTION_FORGET_SPEED,
-                required=False,
-                advanced=True,
-                label="Forget the learned speed",
-                description=(
-                    "Starts the speed calibration from scratch for every source, at 0 %: the next "
-                    "track that is recognized locally (AudD knows it, so its answer can be "
-                    "verified) is tried at other speeds at once (usually about 10, at most about "
-                    "25 AudD requests per source). Prefer 'Check the learned speed again', which "
-                    "keeps a speed that still works."
-                ),
-                depends_on=CONF_AUTO_SPEED,
-                depends_on_value=True,
             ),
             ConfigEntry(
                 key=CONF_FAST_START,
                 type=ConfigEntryType.BOOLEAN,
                 default_value=True,
                 required=False,
+                advanced=True,
                 label="Faster recognition at the start of known tracks",
                 description=(
                     "Stores more fingerprints of the first 30 seconds of every track, so a record "
@@ -499,41 +425,15 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 depends_on_value=False,
             ),
             ConfigEntry(
-                key=CONF_MIN_GAP_SECONDS,
-                type=ConfigEntryType.INTEGER,
-                default_value=DEFAULT_MIN_GAP_SECONDS,
-                required=False,
-                advanced=True,
-                label="Minimum track gap (seconds)",
-                description="How long the silence must last to count as a track change.",
-            ),
-            ConfigEntry(
-                key=CONF_AUDD_SPEED,
-                type=ConfigEntryType.FLOAT,
-                default_value=0.0,
-                range=(-MAX_SPEED_CORRECTION, MAX_SPEED_CORRECTION),
-                required=False,
-                advanced=True,
-                label="Speed correction for AudD (%)",
-                description=(
-                    "Used when automatic speed calibration is off: samples sent to AudD are "
-                    "played this much faster (positive) or slower (negative); e.g. -2 for a "
-                    "turntable that runs about 2 % fast. A value set before the calibration "
-                    "learned anything is its starting point (no calibration requests are spent). "
-                    "Local recognition is not affected."
-                ),
-                depends_on=CONF_AUTO_SPEED,
-                depends_on_value=False,
-            ),
-            ConfigEntry(
                 key=CONF_SAVE_SAMPLES,
                 type=ConfigEntryType.BOOLEAN,
                 default_value=False,
                 required=False,
                 advanced=True,
-                label="Save AudD samples for debugging",
+                label="Save recognition samples for debugging",
                 description=(
-                    "Keep the last 250 audio samples sent to AudD, with their outcome and "
+                    "Keep the last 250 audio samples sent to the recognition service (AudD), with "
+                    "their outcome and "
                     "measurements, in the provider's data folder (debug/). Only for "
                     "troubleshooting; they stay on this server."
                 ),
@@ -563,6 +463,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 range=(10, MAX_RECORDING_MINUTES),
                 required=False,
                 advanced=True,
+                depends_on=CONF_RECORD_INPUT,
                 label="Maximum recording (minutes)",
                 description=(
                     "Total length of all input recordings kept on this server (about 10 MB per "
@@ -605,16 +506,6 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         except ValueError:
             return default
 
-    def _speed_correction(self) -> float:
-        value = self.config.get_value(CONF_AUDD_SPEED)
-        if isinstance(value, bool) or not isinstance(value, int | float | str):
-            return 0.0
-        try:
-            percent = float(value)
-        except ValueError:
-            return 0.0
-        return max(-MAX_SPEED_CORRECTION, min(MAX_SPEED_CORRECTION, percent))
-
     def _recording_seconds(self) -> float:
         value = self.config.get_value(CONF_RECORD_MINUTES)
         if isinstance(value, bool) or not isinstance(value, int | float | str):
@@ -625,23 +516,15 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             return float(MAX_RECORDING_SECONDS)
         return max(1.0, min(MAX_RECORDING_MINUTES, minutes)) * 60
 
-    def _auto_speed(self) -> bool:
-        value = self.config.get_value(CONF_AUTO_SPEED)
-        return True if value is None else bool(value)
-
-    async def _speed_calibration(self, key: str) -> SpeedCalibration | None:
-        """Return the stored calibration of a source (a new one from the setting), or None."""
-        if not self._auto_speed():
-            return None
+    async def _speed_calibration(self, key: str) -> SpeedCalibration:
+        """Return the stored speed calibration of a source, or a new one at 0 %."""
         stored = await asyncio.to_thread(
             load_calibrations, self._storage_dir() / CALIBRATION_FILENAME
         )
-        return stored.get(key) or start_from_setting(self._speed_correction())
+        return stored.get(key) or start_from_setting(0.0)
 
     async def _learned_speeds(self, source_options: list[ConfigValueOption]) -> str:
         """Return e.g. 'Sendspin: Lenco -1.45 %' for every calibrated source, '' if none."""
-        if not self._auto_speed():
-            return ""
         try:
             stored = await asyncio.to_thread(
                 load_calibrations, self._storage_dir() / CALIBRATION_FILENAME
@@ -703,8 +586,6 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self, action: str
     ) -> tuple[ConfigEntry, ...] | ConfigActionResult | None:
         """Handle the settings buttons."""
-        if action == CONF_ACTION_FORGET_SPEED:
-            return await self._forget_speeds()
         if action != CONF_ACTION_RECHECK_SPEED:
             return await super().handle_config_action(action)
         path = self._storage_dir() / CALIBRATION_FILENAME
@@ -729,31 +610,6 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             )
         return ConfigActionResult(
             message="The learned speed is checked on the next track that is recognized locally."
-        )
-
-    async def _forget_speeds(self) -> ConfigActionResult:
-        """Reset every source's calibration to uncalibrated (the settings button)."""
-        path = self._storage_dir() / CALIBRATION_FILENAME
-        live = {
-            key: engine.calibration
-            for key, engine in self._calibration_engines()
-            if engine.calibration is not None
-        }
-        stored = await asyncio.to_thread(load_calibrations, path)
-        forgotten = 0
-        for key, calibration in {**stored, **live}.items():
-            if calibration.forget():
-                forgotten += 1
-            await self._store_calibration(key, calibration)
-        self.logger.info(
-            "Speed calibration: learned speed forgotten from the settings for %d source(s)",
-            forgotten,
-        )
-        if not forgotten:
-            return ConfigActionResult(message="No source had a learned speed.")
-        return ConfigActionResult(
-            message="The learned speed is forgotten: it is found again on the next track that "
-            "is recognized locally."
         )
 
     def _calibration_engines(self) -> list[tuple[str, RecognitionEngine]]:
@@ -786,12 +642,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         return set()
 
     def _source_enabled(self, streamdetails: StreamDetails) -> bool:
-        if bool(self.config.get_value(CONF_ALL_AUDIO_SOURCES)):
+        """Every live source that allows analysis, unless the user chose only some (advanced)."""
+        if not (selected := self._selected_sources()):
             return True
         loaded = {provider.instance_id for provider in list(self.mass.providers)}
-        match = selected_match(
-            self._selected_sources(), streamdetails.provider, streamdetails.item_id, loaded
-        )
+        match = selected_match(selected, streamdetails.provider, streamdetails.item_id, loaded)
         if match is not None and match != source_key(streamdetails.provider, streamdetails.item_id):
             self.logger.info(
                 "Recognizing live source %s|%s: selected earlier as %s (that provider is gone, "
@@ -811,9 +666,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             return False
         if not self._source_enabled(streamdetails):
             self.logger.info(
-                "Not recognizing live source %s|%s: it is not selected in this provider's "
-                "settings (choose it under 'Audio sources to recognize', or turn on "
-                "'Recognize all live audio sources')",
+                "Not recognizing live source %s|%s: only other sources are chosen under "
+                "'Only recognize these audio sources' in this provider's settings",
                 streamdetails.provider,
                 streamdetails.item_id,
             )
@@ -838,7 +692,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             return False
         silence = self._setting_int(CONF_SILENCE_DBFS, DEFAULT_SILENCE_DBFS)
         resume = max(silence, self._setting_int(CONF_RESUME_DBFS, DEFAULT_RESUME_DBFS))
-        min_gap = min(10, max(1, self._setting_int(CONF_MIN_GAP_SECONDS, DEFAULT_MIN_GAP_SECONDS)))
+        min_gap = DEFAULT_MIN_GAP_SECONDS
         token = self._token()
         audd = AudDClient(self.mass.http_session, token).recognize if token else None
         # per device: the item id survives a source moving to another provider instance
@@ -871,8 +725,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 else "automatic, still learning: defaults"
             ),
             min_gap,
-            calibration.estimate if calibration else self._speed_correction(),
-            f"automatic, {calibration.state}" if calibration else "fixed",
+            calibration.estimate,
+            f"automatic, {calibration.state}",
             "on" if self._fast_start() else "off",
         )
         self._placeholders[session_id] = streamdetails.stream_metadata
@@ -890,7 +744,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             spawn=lambda coro: self.mass.create_task(coro, task_name=f"{self.domain}_recognition"),
             logger=self.logger,
             save_sample=self._save_sample if self.config.get_value(CONF_SAVE_SAMPLES) else None,
-            audd_speed_percent=self._speed_correction(),
+            audd_speed_percent=0.0,
             fast_start_seconds=FAST_START_SECONDS if self._fast_start() else 0.0,
             audd_thorough=bool(self.config.get_value(CONF_AUDD_THOROUGH)),
             speed_calibration=calibration,
@@ -1147,7 +1001,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         assert self._collection is not None
         assert self._discogs is not None
         client = self._discogs
-        username = str(self.config.get_value(CONF_DISCOGS_USERNAME) or "").strip() or None
+        username = None  # the token's own account
         while True:
             today = time.strftime("%Y-%m-%d")
             try:

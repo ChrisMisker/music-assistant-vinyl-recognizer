@@ -60,12 +60,14 @@ def test_ci_checks_this_provider() -> None:
     assert "server-line: nightly\n" in ci
 
 
-def test_all_sources_is_off_by_default() -> None:
-    """MA maintainers' advice: users choose the sources to analyse; 'all' is opt-in."""
+def test_every_allowed_source_is_recognized_by_default() -> None:
+    """User, 2026-12-10: MA's per-source 'Allow analysis' decides; choosing sources is advanced."""
     source = (PROVIDER / "provider.py").read_text(encoding="utf-8")
-    entry = re.search(r"key=CONF_ALL_AUDIO_SOURCES,(.*?)label=", source, re.DOTALL)
+    entry = re.search(r"key=CONF_AUDIO_SOURCES,(.*?)label=", source, re.DOTALL)
     assert entry is not None
-    assert "default_value=False" in entry.group(1)
+    assert "default_value=[]" in entry.group(1)
+    assert "advanced=True" in entry.group(1)
+    assert "if not (selected := self._selected_sources()):\n            return True" in source
 
 
 def test_every_setting_has_a_description() -> None:

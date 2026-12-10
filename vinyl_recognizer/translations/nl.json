@@ -12,17 +12,9 @@
       "label": "Discogs persoonlijke toegangstoken",
       "description": "Optioneel. Hiermee leest de provider je platencollectie op Discogs, zodat hij de tracklists van je platen kent. Maak een token op discogs.com onder Settings > Developers > Generate new token. De collectie wordt één keer per dag gelezen. Gegevens afkomstig van Discogs."
     },
-    "discogs_username": {
-      "label": "Discogs-gebruikersnaam (optioneel)",
-      "description": "Laat leeg om de collectie van het account van de token te gebruiken. Vul een gebruikersnaam in om in plaats daarvan de openbare collectie van die gebruiker te gebruiken."
-    },
-    "all_audio_sources": {
-      "label": "Alle live audiobronnen herkennen",
-      "description": "Geavanceerd, standaard uit: normaal kies je je bronnen (bijvoorbeeld je platenspeler) bij 'Te herkennen audiobronnen'. Zet aan om in plaats daarvan elke live audiobron te herkennen, ook bronnen die later bijkomen. Alleen bronnen die het toestaan worden herkend: 'Allow analysis of the audio input' in de instellingen van de bron zelf (standaard aan; zet het uit voor een ingang waar niet naar geluisterd mag worden, zoals een microfoon)."
-    },
     "audio_sources": {
-      "label": "Te herkennen audiobronnen",
-      "description": "Kies de live bronnen om te herkennen, bijvoorbeeld je platenspeler. Er wordt niets herkend totdat je er een kiest. De bron moet het ook toestaan: 'Allow analysis of the audio input' in de instellingen van de bron zelf (bijvoorbeeld het Sendspin-apparaat of VBAN Receiver; standaard aan). Een bron gemarkeerd met '(analysis not allowed)' heeft het uit: je kunt hem pas kiezen (en een eerder gekozen bron wordt pas herkend) als je het aanzet."
+      "label": "Alleen deze audiobronnen herkennen",
+      "description": "Laat leeg om elke live audiobron te herkennen die het toestaat (de standaard). Of een bron het toestaat, stel je in bij de bron zelf: 'Allow analysis of the audio input' (bijvoorbeeld het Sendspin-apparaat of VBAN Receiver; standaard aan; zet het uit voor een ingang waarnaar niet geluisterd mag worden, zoals een microfoon). Kies hier bronnen om alleen die te herkennen, bijvoorbeeld alleen je platenspeler. Een bron gemarkeerd met '(analysis not allowed)' heeft het uit en wordt pas herkend als je het aanzet."
     },
     "auto_silence_detection": {
       "label": "Automatische stiltedetectie",
@@ -44,13 +36,9 @@
       "label": "Hervatdrempel (dBFS)",
       "description": "Gebruikt als automatische stiltedetectie uit staat: audio op of boven dit niveau beëindigt de stilte tussen nummers."
     },
-    "minimum_gap_seconds": {
-      "label": "Minimale stilte tussen nummers (seconden)",
-      "description": "Hoe lang de stilte moet duren om als nieuw nummer te tellen."
-    },
     "save_audd_samples": {
-      "label": "AudD-fragmenten bewaren voor foutopsporing",
-      "description": "Bewaar de laatste 250 audiofragmenten die naar AudD zijn gestuurd, met de uitkomst en metingen, in de datamap van de provider (debug/). Alleen voor het oplossen van problemen; ze blijven op deze server."
+      "label": "Herkenningsfragmenten bewaren voor foutopsporing",
+      "description": "Bewaar de laatste 250 audiofragmenten die naar de herkenningsdienst (AudD) zijn gestuurd, met de uitkomst en metingen, in de datamap van de provider (debug/). Alleen voor het oplossen van problemen; ze blijven op deze server."
     },
     "record_input_stream": {
       "label": "Invoerstream opnemen voor foutopsporing",
@@ -60,29 +48,17 @@
       "label": "Maximale opnameduur (minuten)",
       "description": "Totale lengte van alle invoeropnames op deze server (ongeveer 10 MB per minuut). Is die bereikt, dan stopt het opnemen tot er opnames verwijderd zijn."
     },
-    "audd_speed_correction_percent": {
-      "label": "Snelheidscorrectie voor AudD (%)",
-      "description": "Wordt gebruikt als automatische snelheidskalibratie uit staat: fragmenten voor AudD worden zoveel sneller (positief) of langzamer (negatief) afgespeeld; bijvoorbeeld -2 voor een platenspeler die ongeveer 2 % te snel draait. Een waarde die is ingesteld voordat de kalibratie iets heeft geleerd, is het startpunt (er worden geen kalibratieverzoeken gedaan). Lokale herkenning verandert niet."
-    },
-    "auto_speed_calibration": {
-      "label": "Automatische snelheidskalibratie voor AudD",
-      "description": "AudD herkent een fragment alleen als de snelheid heel dicht bij die van de opname ligt die AudD kent, en de meeste platenspelers draaien iets te snel of te langzaam. Standaard aan: de eerste keer dat AudD een nummer mist, wordt hetzelfde fragment op andere snelheden geprobeerd (eenmalig meestal ongeveer 10, hooguit ongeveer 25 extra AudD-verzoeken per bron), en elke latere herkenning verfijnt de snelheid. Lokale herkenning verandert niet. Zet uit om de vaste snelheidscorrectie hieronder te gebruiken."
-    },
     "learned_speed": {
       "label": "Geleerde snelheid voor AudD: {0}",
-      "description": "Gevonden door de automatische snelheidskalibratie uit de antwoorden van AudD, per bron, en verfijnd na elke herkenning door AudD. '(?)' betekent: één keer gevonden en nog niet bevestigd."
+      "description": "AudD herkent een fragment alleen als de snelheid heel dicht bij de opname ligt die AudD kent, en de meeste platenspelers draaien net iets te snel of te langzaam. De eerste keer dat AudD een nummer mist, wordt hetzelfde fragment op andere snelheden geprobeerd (eenmalig meestal ongeveer 10, hooguit ongeveer 25 extra AudD-verzoeken per bron); elke latere herkenning verfijnt de snelheid. Lokale herkenning merkt hier niets van. '(?)' betekent: één keer gevonden en nog niet bevestigd."
     },
     "learned_speed_none": {
       "label": "Snelheid voor AudD nog niet gekalibreerd: die wordt gezocht zodra AudD een nummer mist",
-      "description": "Gevonden door de automatische snelheidskalibratie uit de antwoorden van AudD, per bron, en verfijnd na elke herkenning door AudD. '(?)' betekent: één keer gevonden en nog niet bevestigd."
+      "description": "AudD herkent een fragment alleen als de snelheid heel dicht bij de opname ligt die AudD kent, en de meeste platenspelers draaien net iets te snel of te langzaam. De eerste keer dat AudD een nummer mist, wordt hetzelfde fragment op andere snelheden geprobeerd (eenmalig meestal ongeveer 10, hooguit ongeveer 25 extra AudD-verzoeken per bron); elke latere herkenning verfijnt de snelheid. Lokale herkenning merkt hier niets van. '(?)' betekent: één keer gevonden en nog niet bevestigd."
     },
     "recheck_speed": {
       "label": "Geleerde snelheid opnieuw controleren",
       "description": "Voor een nieuwe platenspeler, element of bijgestelde snelheid: het volgende nummer dat lokaal wordt herkend, gaat één keer naar AudD op de geleerde snelheid; herkent AudD het niet meer, dan wordt de snelheid op dat nummer opnieuw gezocht (meestal ongeveer 10 verzoeken) en schuift de geleerde snelheid een deel van de weg die kant op, net als bij een herkenning, zodat één afwijkend fragment hem niet weggooit. Dit gebeurt ook vanzelf na 3 nummers op rij die AudD niet herkende."
-    },
-    "forget_speed": {
-      "label": "Geleerde snelheid vergeten",
-      "description": "Begint de snelheidskalibratie voor elke bron opnieuw, bij 0 %: het volgende nummer dat lokaal wordt herkend (AudD kent het, dus het antwoord is te controleren), wordt meteen op andere snelheden geprobeerd (meestal ongeveer 10, hooguit ongeveer 25 AudD-verzoeken per bron). Liever 'Geleerde snelheid opnieuw controleren': die houdt een snelheid die nog werkt."
     },
     "fast_start": {
       "label": "Snellere herkenning aan het begin van bekende nummers",

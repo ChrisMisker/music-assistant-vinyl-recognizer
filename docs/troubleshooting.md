@@ -43,8 +43,9 @@ The provider logs what it does and why at INFO level, in the Music Assistant log
 
 If nothing is recognized, check that the source allows audio analysis (in recent Music Assistant
 Nightlies: **"Allow analysis of the audio input"** in the settings of the Sendspin player with
-the audio input, or in the VBAN Receiver settings; on by default), that your source is selected
-in this provider's settings, and that music is above the silence threshold (the `audio resumed at … dBFS`
+the audio input, or in the VBAN Receiver settings; on by default), that it is not left out under
+*Only recognize these audio sources* (advanced; the log says `Not recognizing live source …`), and
+that music is above the silence threshold (the `audio resumed at … dBFS`
 log line shows the level; the `Analysis started` line shows the thresholds).
 
 If recognition is suddenly slow (AudD only after 40 s or more, few `LOCAL` lines), check whether
