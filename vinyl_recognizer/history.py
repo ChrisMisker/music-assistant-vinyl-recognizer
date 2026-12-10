@@ -138,6 +138,7 @@ class HistoryStore:
                 " FROM tracks t LEFT JOIN reference_windows r ON r.track_id = t.id"
                 " GROUP BY t.id ORDER BY t.id DESC"
             ).fetchall()
+            on_records = self._on_records(db)
         tracks = []
         for row in rows:
             metadata = json.loads(row.pop("metadata_json"))
@@ -147,11 +148,40 @@ class HistoryStore:
                     "artist": metadata.get("artist"),
                     "title": metadata.get("title"),
                     "album": metadata.get("album"),
+                    "artwork": metadata.get("artwork"),
                     "duration_seconds": metadata.get("duration_seconds"),
                     "aliases": len(metadata.get(ALIASES) or []),
+                    "records": on_records.get(int(row["id"]), []),
                 }
             )
         return tracks
+
+    @staticmethod
+    def _on_records(db: Any) -> dict[int, list[dict[str, Any]]]:
+        """Map learned track ids to the collection records they are on (Discogs' copy)."""
+        db.row_factory = None
+        rows = db.execute(
+            "SELECT r.release_id, r.title, r.cover_url, t.position, t.artist, t.title,"
+            " r.tracks_fetched_at FROM discogs_tracks t"
+            " JOIN discogs_releases r ON r.release_id = t.release_id"
+            " ORDER BY r.release_id, t.track_index"
+        ).fetchall()
+        if not rows:
+            return {}
+        learned = _learned_by_title(db.execute("SELECT id, track_key, metadata_json FROM tracks"))
+        found: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for release_id, release, cover, position, artist, title, fetched in rows:
+            if (track_id := _find_learned(learned, artist, title)) is not None:
+                found[track_id].append(
+                    {
+                        "release_id": int(release_id),
+                        "title": release,
+                        "cover_url": cover,
+                        "position": position,
+                        "tracklist_fetched_at": fetched,
+                    }
+                )
+        return found
 
     def track_plays(self, track_id: int) -> list[dict[str, Any]]:
         """Return the learned plays of one track: passage, references, when learned."""
@@ -226,7 +256,7 @@ def _dict_row(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
     return {column[0]: value for column, value in zip(cursor.description, row, strict=True)}
 
 
-def _learned_by_title(rows: list[Any]) -> dict[str, list[tuple[str, int]]]:
+def _learned_by_title(rows: Any) -> dict[str, list[tuple[str, int]]]:
     """Map title keys to (artist key, track id) of learned tracks, aliases included."""
     by_title: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for track_id, key, metadata_json in rows:

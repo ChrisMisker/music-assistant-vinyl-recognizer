@@ -159,3 +159,28 @@ async def test_without_discogs_a_stale_record_shows_the_service_names(db_path: P
     assert (play["title"], play["album"], play["position"]) == ("When a Man…", None, None)
     unavailable = await _get(api, "api/records")
     assert unavailable["unavailable"] is True
+
+
+async def test_learned_tracks_show_the_record_they_are_on(db_path: Path) -> None:
+    discogs = FakeDiscogs()
+    api, db = _api(db_path, discogs)
+    track = db.upsert_track(
+        {
+            "artist": "Percy Sledge",
+            "title": "When a Man Loves a Woman",
+            "album": "When a Man Loves a Woman",  # the service's album (a single)
+            "artwork": "https://example.invalid/single.jpg",
+        }
+    )
+    other = db.upsert_track({"artist": "Barry White", "title": "Lady, Sweet Lady"})
+    store = CollectionStore(db)
+    store.set_state(**{STATE_USERNAME: "me", STATE_LIST_READ_AT: str(NOW)})
+    store.replace_collection([await anext(discogs.collection("me"))])
+    store.save_tracklist(await discogs.release(7))
+    tracks = {t["id"]: t for t in (await _get(api, "api/tracks"))["tracks"]}
+    (record,) = tracks[track]["records"]
+    assert (record["title"], record["release_id"]) == ("Best Of", 7)
+    assert tracks[track]["artwork"] == "https://example.invalid/single.jpg"
+    assert tracks[other]["records"] == []
+    # the test clock is years ahead of the tracklist's CURRENT_TIMESTAMP: too old for a position
+    assert record["position"] is None

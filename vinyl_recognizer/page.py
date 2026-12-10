@@ -22,10 +22,11 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .collection import refresh_collection_list, refresh_for_display
+from .collection import DISPLAY_MAX_AGE_HOURS, refresh_collection_list, refresh_for_display
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -177,6 +178,23 @@ class PageApi:
 
     async def _tracks(self) -> dict[str, Any]:
         tracks = await self._run_blocking(self._history.tracks)
+        # the records a track is on: Discogs content, shown only from a copy at most 6 h old
+        showable = (
+            self._discogs is not None
+            and self._collection is not None
+            and any(t["records"] for t in tracks)
+            and await refresh_collection_list(
+                self._discogs, self._collection, self._run_blocking, self._clock()
+            )
+        )
+        now = self._clock()
+        for track in tracks:
+            records = track.pop("records") if showable else []
+            for record in records:
+                fetched = _unix(record.pop("tracklist_fetched_at"))
+                if fetched is None or now - fetched > DISPLAY_MAX_AGE_HOURS * 3600:
+                    record["position"] = None  # the tracklist's copy is older: no position
+            track["records"] = records
         size = await self._run_blocking(_file_size, self._db.path)
         landmarks = sum(t["landmarks"] for t in tracks) or 1
         for track in tracks:
@@ -223,6 +241,16 @@ def _show_service_names(play: dict[str, Any]) -> None:
     else:  # shown from the record alone: keep the track's name, not the record's album or cover
         play["album"] = play["artwork"] = None
     play["position"] = None
+
+
+def _unix(text: str | None) -> float | None:
+    """Return an SQLite CURRENT_TIMESTAMP text (UTC) as unix time, None if absent."""
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(f"{text}+00:00").timestamp()
+    except ValueError:
+        return None
 
 
 def _file_size(path: Path) -> int:

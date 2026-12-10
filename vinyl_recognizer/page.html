@@ -348,9 +348,19 @@ async function showTracks() {
 
 function trackRow(track) {
   const parts = [];
-  if (track.album) parts.push(track.album);
+  // on your records (Discogs) as the player shows it; otherwise the service's album
+  const records = track.records || [];
+  if (records.length) {
+    parts.push(records.map((r) => r.position ? `${r.title} (${r.position})` : r.title).join(", "));
+  } else if (track.album) {
+    parts.push(track.album);
+  }
   if (track.duration_seconds) parts.push(minutes(track.duration_seconds));
-  parts.push(track.times_played === 1 ? "played once" : `played ${track.times_played}×`);
+  if (track.times_played) {
+    parts.push(track.times_played === 1 ? "played once" : `played ${track.times_played}×`);
+  } else {
+    parts.push(`learned ${dateOf(track.created_at)}`);  // before the history began
+  }
   if (track.last_played) parts.push(`last ${new Date(track.last_played * 1000).toLocaleDateString()}`);
   const details = [
     `id ${track.id}`,
@@ -359,6 +369,7 @@ function trackRow(track) {
     bytes(track.bytes),
     `learned ${dateOf(track.created_at)}`,
     track.aliases ? `${track.aliases} other name(s)` : "",
+    track.album && records.length ? `service's album: ${track.album}` : "",
   ].filter(Boolean).join(" · ");
   const actions = el("div", { class: "actions" });
   if (canEdit) {
@@ -369,7 +380,9 @@ function trackRow(track) {
         "the next play asks a recognition service again.",
         `api/tracks/${track.id}/forget`, () => show("tracks")) }, "Forget"));
   }
+  const coverUrl = (records.find((r) => r.cover_url) || {}).cover_url || track.artwork;
   return el("div", { class: "row" },
+    cover(coverUrl),
     el("div", { class: "grow" },
       el("div", { class: "name" }, `${track.artist} – ${track.title}`),
       el("div", { class: "meta" }, parts.join(" · ")),
