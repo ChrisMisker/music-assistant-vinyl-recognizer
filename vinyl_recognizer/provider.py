@@ -51,6 +51,8 @@ from .recording import (
     remove_expired_recordings,
     split_action,
 )
+from .services import FallbackRecognizer
+from .shazam_client import ShazamClient
 from .snapshots import DatabaseSnapshots
 from .sources import selected_match, source_key
 from .speed_calibration import (
@@ -88,6 +90,7 @@ WATCH_ONLY_FLAG = "watch_only"
 STALL_STACKS_FLAG = "stall_stacks"
 
 CONF_AUDIO_SOURCES = "audio_sources"
+CONF_USE_SHAZAM = "use_shazam"
 CONF_AUDD_API_TOKEN = "audd_api_token"  # noqa: S105 - the name of a setting, not a secret
 CONF_DISCOGS_TOKEN = "discogs_token"  # noqa: S105 - the name of a setting, not a secret
 CONF_SILENCE_DBFS = "silence_threshold_dbfs"
@@ -192,6 +195,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._collection: CollectionStore | None = None
         self._discogs: DiscogsClient | None = None  # one client: one pace for all requests
         self._records: RecordLookup | None = None
+        self._shazam: ShazamClient | None = None  # one client: its Apple lengths are cached
         self._discogs_task: asyncio.Task[None] | None = None
 
     async def handle_async_init(self) -> None:
@@ -223,13 +227,14 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         stats = await asyncio.to_thread(self._db.stats)
         self.logger.info(
             "Vinyl Recognizer v%s: db=%s tracks=%d references=%d landmarks=%d "
-            "density=%.2f%% audd_token=%s discogs_token=%s",
+            "density=%.2f%% shazam=%s audd_token=%s discogs_token=%s",
             VERSION,
             db_path,
             stats.tracks,
             stats.references,
             stats.landmarks,
             100 / DENSITY_DIVISOR,
+            "on" if self._use_shazam() else "off",
             "configured" if self._token() else "not configured",
             "configured" if self._discogs_token() else "not configured",
         )
@@ -254,13 +259,29 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         floors = await self._learned_floors(source_options)
         return (
             ConfigEntry(
+                key=CONF_USE_SHAZAM,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=True,
+                required=False,
+                label="Use Shazam (unofficial, free)",
+                description=(
+                    "Identifies music the provider has not learned yet with Shazam, for free and "
+                    "without an account. Only a Shazam fingerprint of a 12-second sample is sent, "
+                    "no audio; the track's length is looked up in Apple's public music catalogue. "
+                    "This uses Shazam's unofficial API, which is against Shazam's terms of use: "
+                    "Shazam may slow it down or stop it at any time. Turn it off to use only AudD "
+                    "(below) or only the tracks learned so far."
+                ),
+            ),
+            ConfigEntry(
                 key=CONF_AUDD_API_TOKEN,
                 type=ConfigEntryType.SECURE_STRING,
                 required=False,
-                label="AudD API token",
+                label="AudD API token (optional)",
                 description=(
-                    "Needed to identify music the provider has not learned yet. Without a "
-                    "token only previously learned tracks are recognized (locally). Get a "
+                    "AudD is a paid recognition service (free trial). With Shazam on, AudD only "
+                    "gets a sample when Shazam does not know a track or refuses (at most one "
+                    "request per 90 seconds); with Shazam off, AudD identifies new music. Get a "
                     "token at https://dashboard.audd.io"
                 ),
             ),
@@ -630,6 +651,22 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         value = self.config.get_value(CONF_FAST_START)
         return True if value is None else bool(value)
 
+    def _use_shazam(self) -> bool:
+        value = self.config.get_value(CONF_USE_SHAZAM)
+        return True if value is None else bool(value)
+
+    def _recognition_service(self) -> tuple[Any, str]:
+        """Return (WAV -> metadata, its name): Shazam, AudD, Shazam with AudD as backup, or none."""
+        token = self._token()
+        audd = AudDClient(self.mass.http_session, token).recognize if token else None
+        if not self._use_shazam():
+            return audd, "AudD"
+        if self._shazam is None:
+            self._shazam = ShazamClient(self.mass.http_session)
+        if audd is None:
+            return self._shazam.recognize, "Shazam"
+        return FallbackRecognizer(self._shazam.recognize, audd, self.logger), "Shazam + AudD"
+
     def _token(self) -> str:
         return str(self.config.get_value(CONF_AUDD_API_TOKEN) or "").strip()
 
@@ -693,8 +730,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         silence = self._setting_int(CONF_SILENCE_DBFS, DEFAULT_SILENCE_DBFS)
         resume = max(silence, self._setting_int(CONF_RESUME_DBFS, DEFAULT_RESUME_DBFS))
         min_gap = DEFAULT_MIN_GAP_SECONDS
-        token = self._token()
-        audd = AudDClient(self.mass.http_session, token).recognize if token else None
+        recognize, service_name = self._recognition_service()
         # per device: the item id survives a source moving to another provider instance
         calibration_key = str(streamdetails.item_id)
         calibration = await self._speed_calibration(calibration_key)
@@ -737,7 +773,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             gap_settings=GapSettings(float(silence), float(resume), float(min_gap)),
             fingerprint=lambda pcm, divisor: self._fingerprint(pcm, fmt, divisor),
             db=self._db,
-            audd=self._loopwatch.wrap("audd", audd) if audd else None,
+            audd=self._loopwatch.wrap("recognition", recognize) if recognize else None,
+            service_name=service_name,
             run_blocking=self._loopwatch.run_blocking,
             timed=self._loopwatch.timed,
             publish=lambda metadata: self._publish(session_id, metadata),
@@ -746,8 +783,10 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             save_sample=self._save_sample if self.config.get_value(CONF_SAVE_SAMPLES) else None,
             audd_speed_percent=0.0,
             fast_start_seconds=FAST_START_SECONDS if self._fast_start() else 0.0,
-            audd_thorough=bool(self.config.get_value(CONF_AUDD_THOROUGH)),
-            speed_calibration=calibration,
+            # Shazam is free and finds a sample at any turntable speed: ask it every 30 s, and
+            # keep AudD's speed calibration for AudD alone
+            audd_thorough=self._use_shazam() or bool(self.config.get_value(CONF_AUDD_THOROUGH)),
+            speed_calibration=None if self._use_shazam() else calibration,
             save_calibration=lambda cal: self._store_calibration(calibration_key, cal),
             noise_floor=noise_floor,
             save_noise_floor=lambda floor: self._store_noise_floor(calibration_key, floor),

@@ -9,6 +9,7 @@ this after installing). Measures, on 12 s of synthetic music in the real Sendspi
 
 - fingerprint 1/16 (lookups after 30 s, learning) and 1/4 (fast start), resampling included;
 - the AudD sample (WAV encoding with a speed correction);
+- the Shazam signature of that sample (shazamio_core, computed locally; skipped if not installed);
 - the longest time a 1 ms ticker thread waited for the GIL during that work (automatic garbage
   collection off): MA's event loop shares the GIL, and a wait > ~75 ms lets Sendspin put 100 ms
   of silence into the source;
@@ -23,6 +24,7 @@ Runs at low priority (nice 15) and takes ~20-40 s on the HA Blue; deploy only wh
 from __future__ import annotations
 
 import argparse
+import asyncio
 import gc
 import importlib
 import json
@@ -53,6 +55,7 @@ BUDGETS_MS = {
     "fingerprint 1/16": 900.0,
     "fingerprint 1/4": 900.0,
     "audd sample": 150.0,
+    "shazam signature": 500.0,  # async (Rust): it must not hold the GIL, see "gil wait"
     "lookup": 300.0,  # median
     "gil wait": 50.0,
 }
@@ -221,6 +224,23 @@ def main() -> int:
             results[name] = timed(partial(fingerprints.fingerprint_window, pcm, fmt, divisor), RUNS)
             hashes[name] = len(fingerprints.fingerprint_window(pcm, fmt, divisor))
         results["audd sample"] = timed(lambda: fingerprints.pcm_to_wav(pcm, fmt, -1.5), RUNS)
+        wav = fingerprints.pcm_to_wav(pcm, fmt, 0.0)
+        try:
+            from shazamio_core import Recognizer, SearchParams  # noqa: PLC0415
+        except ModuleNotFoundError:
+            print("shazam signature skipped: shazamio_core is not installed yet")
+        else:
+            recognizer = Recognizer(segment_duration_seconds=12)
+
+            async def signature() -> Any:
+                return await recognizer.recognize_bytes(
+                    wav, SearchParams(segment_duration_seconds=12)
+                )
+
+            def sign() -> Any:
+                return asyncio.run(signature())
+
+            results["shazam signature"] = timed(sign, RUNS)
         if args.db is not None:
             db = read_only_database(database, args.db)
             queries = stored_windows(args.db, LOOKUPS)

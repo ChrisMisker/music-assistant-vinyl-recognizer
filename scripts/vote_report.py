@@ -25,8 +25,8 @@ LOCAL = re.compile(
     r"LOCAL (HIT|CANDIDATE): (.*?) votes=(\d+)(?: moments=[\d-]+)?(?: acc=\d+)? ratio=[\d.]+ .*?"
     r"(?: at=(\d+)s)? -> (.*?) \(passage (\w{8})\)$"
 )
-AUDD_ATTEMPT = re.compile(r"AudD attempt \d+/\d+ .*\(passage (\w{8})\)")
-AUDD_HIT = re.compile(r"AudD HIT: (.*) \(passage (\w{8}), attempt \d+\)")
+AUDD_ATTEMPT = re.compile(r"(?:AudD|Shazam|Shazam \+ AudD) attempt \d+/\d+ .*\(passage (\w{8})\)")
+AUDD_HIT = re.compile(r"(?:AudD|Shazam) HIT: (.*) \(passage (\w{8}), attempt \d+\)")
 IDENTIFIED = re.compile(r"Identified (.*) via (\w+) after (\d+)s \(passage (\w{8})")
 LOADED = re.compile(r"AudD \+ Local Fingerprints v([\d.]+):")
 MIN_PASSAGE_SECONDS = 12

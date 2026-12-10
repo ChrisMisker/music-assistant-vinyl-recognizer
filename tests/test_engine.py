@@ -488,7 +488,7 @@ async def test_no_token_recognizes_known_tracks_only(
     await h.play(1, 20)  # known: recognized locally
     assert h.audd_calls == []
     assert [m["title"] for m in h.published] == ["Song 1"]
-    assert sum("No AudD API token" in r.getMessage() for r in caplog.records) == 1
+    assert sum("No recognition service" in r.getMessage() for r in caplog.records) == 1
 
 
 async def test_declined_metadata_stops_recognition(make_harness: Any) -> None:

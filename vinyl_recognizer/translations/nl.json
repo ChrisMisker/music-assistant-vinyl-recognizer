@@ -1,12 +1,16 @@
 {
   "manifest": {
     "name": "Vinyl Recognizer",
-    "description": "Jouw platen, herkend en onthouden. Herkent de platen die je op je platenspeler draait en toont titel, artiest, album, hoes en de lengte en positie in het nummer. Elk nummer dat herkend wordt, leert de provider lokaal, zodat het de volgende keer op je eigen server wordt herkend, zonder iets te versturen. Nieuwe nummers worden herkend door AudD (een betaalde dienst met een gratis proefperiode; API-token nodig): er gaat een kort fragment van een onbekend nummer naartoe, en één keer per nummer een fragment om een ontbrekende lengte of positie te leren."
+    "description": "Jouw platen, herkend en onthouden. Herkent de platen die je op je platenspeler draait en toont titel, artiest, album, hoes en de lengte en positie in het nummer. Elk nummer dat herkend wordt, leert de provider lokaal, zodat het de volgende keer op je eigen server herkend wordt, zonder iets te versturen. Nieuwe nummers worden herkend door Shazam (gratis, onofficiële API; alleen een vingerafdruk van een kort fragment wordt verstuurd, en de lengte van het nummer wordt opgezocht in de openbare catalogus van Apple) en/of AudD (een betaalde dienst; een kort audiofragment wordt verstuurd). Optioneel levert je Discogs-collectie de namen en hoezen van je eigen platen."
   },
   "config_entries": {
+    "use_shazam": {
+      "label": "Shazam gebruiken (onofficieel, gratis)",
+      "description": "Herkent muziek die de provider nog niet geleerd heeft met Shazam, gratis en zonder account. Er wordt alleen een Shazam-vingerafdruk van een fragment van 12 seconden verstuurd, geen audio; de lengte van het nummer wordt opgezocht in de openbare muziekcatalogus van Apple. Dit gebruikt de onofficiële API van Shazam, wat tegen de gebruiksvoorwaarden van Shazam ingaat: Shazam kan het op elk moment vertragen of stoppen. Zet het uit om alleen AudD (hieronder) te gebruiken, of alleen de nummers die al geleerd zijn."
+    },
     "audd_api_token": {
-      "label": "AudD API-token",
-      "description": "Nodig om muziek te herkennen die de provider nog niet heeft geleerd. Zonder token worden alleen eerder geleerde nummers (lokaal) herkend. AudD is een betaalde dienst met een gratis proefperiode; een token krijg je op https://dashboard.audd.io"
+      "label": "AudD API-token (optioneel)",
+      "description": "AudD is een betaalde herkenningsdienst (gratis proefperiode). Met Shazam aan krijgt AudD alleen een fragment als Shazam een nummer niet kent of weigert (hooguit één verzoek per 90 seconden); met Shazam uit herkent AudD nieuwe muziek. Een token haal je op https://dashboard.audd.io"
     },
     "discogs_token": {
       "label": "Discogs persoonlijke toegangstoken (optioneel)",

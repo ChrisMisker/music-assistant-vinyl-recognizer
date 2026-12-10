@@ -1,12 +1,16 @@
 {
   "manifest": {
     "name": "Vinyl Recognizer",
-    "description": "Your records, recognized and remembered. Recognizes the records you play on your turntable and shows title, artist, album, artwork and the track's length and position. Every track it identifies is learned locally, so the next time it is recognized on your own server, without sending anything. New tracks are identified by AudD (a paid service with a free trial; API token required): a short sample of an unknown track is sent to it, and once per track a sample to learn a missing length or position."
+    "description": "Your records, recognized and remembered. Recognizes the records you play on your turntable and shows title, artist, album, artwork and the track's length and position. Every track it identifies is learned locally, so the next time it is recognized on your own server, without sending anything. New tracks are identified by Shazam (free, unofficial API; only a fingerprint of a short sample is sent, and the track's length is looked up in Apple's public catalogue) and/or AudD (a paid service; a short audio sample is sent). Optionally your Discogs collection supplies the names and covers of your own records."
   },
   "config_entries": {
+    "use_shazam": {
+      "label": "Use Shazam (unofficial, free)",
+      "description": "Identifies music the provider has not learned yet with Shazam, for free and without an account. Only a Shazam fingerprint of a 12-second sample is sent, no audio; the track's length is looked up in Apple's public music catalogue. This uses Shazam's unofficial API, which is against Shazam's terms of use: Shazam may slow it down or stop it at any time. Turn it off to use only AudD (below) or only the tracks learned so far."
+    },
     "audd_api_token": {
-      "label": "AudD API token",
-      "description": "Needed to identify music the provider has not learned yet. Without a token only previously learned tracks are recognized (locally). AudD is a paid service with a free trial; get a token at https://dashboard.audd.io"
+      "label": "AudD API token (optional)",
+      "description": "AudD is a paid recognition service (free trial). With Shazam on, AudD only gets a sample when Shazam does not know a track or refuses (at most one request per 90 seconds); with Shazam off, AudD identifies new music. Get a token at https://dashboard.audd.io"
     },
     "discogs_token": {
       "label": "Discogs personal access token (optional)",

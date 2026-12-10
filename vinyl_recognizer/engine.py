@@ -35,7 +35,6 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from . import speed_calibration as calibration_rules
-from .audd_client import AudDError, AudDNoMatch, parse_timecode
 from .collection import UnconfirmedPlay
 from .database import (
     ALIASES,
@@ -61,6 +60,7 @@ from .fingerprints import (
     stream_holes,
 )
 from .noise_floor import NoiseFloor
+from .recognition import NoMatch, RecognitionError, hit_timecode
 from .speed_calibration import SpeedCalibration, edge_speeds, wall_clock
 
 if TYPE_CHECKING:
@@ -1204,7 +1204,7 @@ class RecognitionEngine:
     Dependencies are injected so the engine can be tested without Music Assistant:
     - fingerprint: async PCM window -> density-reduced hashes (CPU work offloaded)
     - db: FingerprintDatabase (called through run_blocking)
-    - audd: async WAV -> metadata | None, raising AudDError on failure; None if no token
+    - audd: async WAV -> metadata | None, raising RecognitionError on failure; None if no service
     - publish: report metadata to MA; False means stop recognizing this stream
     - spawn: start a background task
     """
@@ -1216,7 +1216,7 @@ class RecognitionEngine:
         gap_settings: GapSettings,
         fingerprint: Callable[[bytes, int], Awaitable[Fingerprints]],
         db: FingerprintDatabase,
-        audd: Callable[[bytes], Awaitable[dict[str, Any] | AudDNoMatch | None]] | None,
+        audd: Callable[[bytes], Awaitable[dict[str, Any] | NoMatch | None]] | None,
         publish: Callable[[dict[str, Any]], bool],
         spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]],
         logger: logging.Logger,
@@ -1228,6 +1228,7 @@ class RecognitionEngine:
         frame_seconds: float = PANAKO_FRAME_SECONDS,
         lookup_phases: int = 1,
         audd_thorough: bool = False,
+        service_name: str = "AudD",
         timed: Callable[[str], AbstractContextManager[None]] | None = None,
         speed_calibration: SpeedCalibration | None = None,
         save_calibration: Callable[[SpeedCalibration], Awaitable[None]] | None = None,
@@ -1261,6 +1262,7 @@ class RecognitionEngine:
         self.fast_start_seconds = fast_start_seconds
         self.lookup_phases = max(1, lookup_phases)
         self.audd_thorough = audd_thorough
+        self.service_name = service_name  # who answers samples, for the logs: Shazam, AudD, ...
         self.soft_boundaries = 0
         # the last identified play that closed: (track id, song start in stream seconds)
         self.last_play: tuple[int, float] | None = None
@@ -1831,15 +1833,17 @@ class RecognitionEngine:
         metadata = await self._run_blocking(self._db.track_metadata, track_id) or hit
         if not self._is_current(passage):
             return
+        answered_by = str(hit.get("service") or self.service_name)
         self.logger.info(
-            "AudD HIT: %s (passage %s, attempt %d)",
+            "%s HIT: %s (passage %s, attempt %d)",
+            answered_by,
             describe(metadata),
             passage.short_id,
             passage.audd_attempts,
         )
         # Timing comes from this hit: the timecode is where this sample ended in the song.
         duration = _track_length(metadata, hit)
-        timecode = parse_timecode(hit.get("audd_timecode"))
+        timecode = hit_timecode(hit)
         song_start_at, exact = self._audd_song_start(
             passage, track_id, metadata, window_end, timecode, duration=duration
         )
@@ -1851,7 +1855,7 @@ class RecognitionEngine:
             passage,
             track_id,
             metadata,
-            via="AudD",
+            via=answered_by,
             song_start_at=song_start_at,
             song_start_exact=exact,
             duration=duration,
@@ -2208,8 +2212,9 @@ class RecognitionEngine:
             if not self._warned_no_token:
                 self._warned_no_token = True
                 self.logger.warning(
-                    "No AudD API token configured: unknown tracks cannot be identified "
-                    "or learned; only previously learned tracks are recognized"
+                    "No recognition service (Shazam off, no AudD API token): unknown tracks "
+                    "cannot be identified or learned; only previously learned tracks are "
+                    "recognized"
                 )
             return None
         if (reason := self._audd_wait_reason(passage)) is not None:
@@ -2228,7 +2233,8 @@ class RecognitionEngine:
         passage.audd_last_speed = speed
         passage.audd_last_miss = None
         self.logger.info(
-            "AudD attempt %d/%d on %ds sample at %+.1f%% (passage %s)",
+            "%s attempt %d/%d on %ds sample at %+.1f%% (passage %s)",
+            self.service_name,
             passage.audd_attempts,
             self._audd_max_attempts,
             SAMPLE_SECONDS,
@@ -2241,7 +2247,7 @@ class RecognitionEngine:
             result = await self._audd(wav)
         except asyncio.CancelledError:
             raise
-        except AudDError as err:
+        except RecognitionError as err:
             self._register_audd_failure(str(err))
             await self._keep_sample(wav, pcm, passage, window_end, f"error: {err}", speed=speed)
             return None
@@ -2253,10 +2259,13 @@ class RecognitionEngine:
             return None
         self.audd_backoff_seconds = 0
         self.audd_blocked_until = 0.0
-        if result is None or isinstance(result, AudDNoMatch):
-            reason = result.reason if isinstance(result, AudDNoMatch) else "no result"
+        if result is None or isinstance(result, NoMatch):
+            reason = result.reason if isinstance(result, NoMatch) else "no result"
             self.logger.info(
-                "AudD: no match: %s (passage %s); retrying later", reason, passage.short_id
+                "%s: no match: %s (passage %s); retrying later",
+                self.service_name,
+                reason,
+                passage.short_id,
             )
             passage.audd_last_miss = reason
             await self._keep_sample(
@@ -2438,7 +2447,7 @@ class RecognitionEngine:
         except Exception as err:  # noqa: BLE001 - an AudD failure ends the sweep, never fatal
             self._register_audd_failure(f"{type(err).__name__}: {err}")
             return False
-        if result is None or isinstance(result, AudDNoMatch):
+        if result is None or isinstance(result, NoMatch):
             self.logger.debug("Speed calibration: no match at %+.2f%%", speed)
             await self._keep_sample(wav, pcm, passage, window_end, "sweep: no match", speed=speed)
             return True
@@ -2671,7 +2680,9 @@ class RecognitionEngine:
             else min(self.audd_backoff_seconds * 2, AUDD_MAX_BACKOFF_SECONDS)
         )
         self.audd_blocked_until = self.stream_seconds + self.audd_backoff_seconds
-        self.logger.warning("AudD failed: %s; backing off %ds", reason, self.audd_backoff_seconds)
+        self.logger.warning(
+            "%s failed: %s; backing off %ds", self.service_name, reason, self.audd_backoff_seconds
+        )
 
     @property
     def _audd_max_attempts(self) -> int:
@@ -3329,14 +3340,14 @@ class RecognitionEngine:
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - any failure is an AudD failure, never fatal
-            reason = str(err) if isinstance(err, AudDError) else type(err).__name__
+            reason = str(err) if isinstance(err, RecognitionError) else type(err).__name__
             self._register_audd_failure(reason)
             await self._keep_sample(wav, pcm, passage, window_end, f"error: {reason}", speed=speed)
             return None
         self.audd_backoff_seconds = 0
         self.audd_blocked_until = 0.0
-        if result is None or isinstance(result, AudDNoMatch):
-            reason = result.reason if isinstance(result, AudDNoMatch) else "no result"
+        if result is None or isinstance(result, NoMatch):
+            reason = result.reason if isinstance(result, NoMatch) else "no result"
             self.logger.info(
                 "RECORD CONTEXT: AudD: no match (%s) for %s %s (passage %s)",
                 reason,
@@ -3907,7 +3918,7 @@ class RecognitionEngine:
         old_id, old_metadata, doubted = passage.track_id, passage.metadata, passage.doubted_start
         if old_id is None or old_metadata is None or doubted is None:
             return
-        timecode = parse_timecode(hit.get("audd_timecode"))
+        timecode = hit_timecode(hit)
         new_start = (
             None if timecode is None else window_end - timecode * self._passage_factor(passage)
         )
@@ -4113,7 +4124,7 @@ class RecognitionEngine:
             )
             return
         factor = self._passage_factor(passage)
-        timecode = parse_timecode(hit.get("audd_timecode"))
+        timecode = hit_timecode(hit)
         start = None if timecode is None else window_end - timecode * factor
         if start is None or start < -LOCAL_START_PRIOR_SECONDS:
             self.logger.info(
@@ -4219,7 +4230,7 @@ class RecognitionEngine:
                 duration,
                 passage.short_id,
             )
-        timecode = parse_timecode(hit.get("audd_timecode"))
+        timecode = hit_timecode(hit)
         local = passage.uncertain_local_start
         raw = None if timecode is None else window_end - timecode * self._passage_factor(passage)
         hit_start: float | None

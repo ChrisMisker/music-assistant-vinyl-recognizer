@@ -12,11 +12,11 @@ from vinyl_recognizer.audd_client import (
     AudDNoMatch,
     parse_response,
     parse_response_detail,
-    parse_timecode,
     pick_artwork,
     pick_duration,
     pick_isrc,
 )
+from vinyl_recognizer.recognition import parse_timecode
 
 TOKEN = "secret-token-123"  # noqa: S105 - a fake token for the tests
 
@@ -64,6 +64,7 @@ def test_success_is_parsed() -> None:
         "isrc": None,
         "audd_timecode": "00:12",
         "duration_seconds": None,
+        "service": "AudD",
     }
 
 

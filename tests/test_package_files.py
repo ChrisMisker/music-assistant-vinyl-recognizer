@@ -26,9 +26,11 @@ def test_manifest_basics() -> None:
     assert manifest["domain"] == DOMAIN
     assert manifest["type"] == "audio_analysis"
     assert manifest["codeowners"]
-    assert manifest["requirements"] == ["scipy==1.18.1"]
-    # the manifest must disclose that audio is sent to AudD (catalog rule: no undisclosed behaviour)
-    assert "AudD" in manifest["description"]
+    # shazamio-core: the same pin as shazamio 0.9.0 (Shazam Now Playing), so both install together
+    assert manifest["requirements"] == ["scipy==1.18.1", "shazamio-core==2.0.0"]
+    # the manifest must disclose what is sent where (catalog rule: no undisclosed behaviour)
+    for disclosed in ("AudD", "Shazam", "unofficial", "Apple", "Discogs"):
+        assert disclosed in manifest["description"]
     assert _json(PROVIDER / "strings.json")["manifest"]["description"] == manifest["description"]
 
 

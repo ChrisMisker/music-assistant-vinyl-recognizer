@@ -39,7 +39,8 @@ The provider logs what it does and why at INFO level, in the Music Assistant log
 | `Speed calibration: AudD identified none of the last 3 tracks …` | An obscure record or a changed speed: the next track recognized locally will tell. |
 | `Speed calibration: checking … on …, a track AudD knows` / `… the speed is fine` | The check: AudD still names a known track at the learned speed. |
 | `Speed calibration: no song at any speed` | Probably a record AudD doesn't know; after two such tries calibration waits a day. |
-| `No AudD API token configured` | Only local recognition is possible. |
+| `No recognition service (Shazam off, no AudD API token)` | Only local recognition is possible. |
+| `Shazam failed: Shazam refused the request …; backing off …` | Shazam turned samples away for a while (it does that per internet connection); the provider tries again later and recognizes known tracks locally meanwhile. |
 
 If nothing is recognized, check that the source allows audio analysis (in recent Music Assistant
 Nightlies: **"Allow analysis of the audio input"** in the settings of the Sendspin player with

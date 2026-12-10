@@ -11,6 +11,8 @@ from typing import Any
 
 import aiohttp
 
+from .recognition import NoMatch, RecognitionError
+
 AUDD_URL = "https://api.audd.io/"
 AUDD_RETURN = "apple_music,spotify,deezer"
 AUDD_TIMEOUT_SECONDS = 20
@@ -21,20 +23,11 @@ ARTWORK_SIZE = 600
 AUDD_NO_FINGERPRINT_ERROR = 300
 
 
-class AudDError(Exception):
+class AudDError(RecognitionError):
     """A real AudD/HTTP/network failure. Messages never contain the API token."""
 
 
-class AudDNoMatch:
-    """A normal no-match, with the reason (for logs and debugging)."""
-
-    def __init__(self, reason: str) -> None:
-        """Keep the reason, e.g. "no result" or "error 300 (no fingerprint)"."""
-        self.reason = reason
-
-    def __repr__(self) -> str:
-        """Return a readable representation."""
-        return f"AudDNoMatch({self.reason!r})"
+AudDNoMatch = NoMatch  # a normal AudD no-match, with the reason
 
 
 def _str(value: Any) -> str | None:
@@ -138,22 +131,6 @@ def pick_duration(result: dict[str, Any]) -> float | None:
     return round(seconds, 1) if seconds is not None else None
 
 
-def parse_timecode(value: Any) -> float | None:
-    """Turn AudD's "mm:ss" (or "hh:mm:ss") timecode into seconds; None if unusable."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parts = [int(part) for part in value.strip().split(":")]
-    except ValueError:
-        return None
-    if len(parts) not in {2, 3} or any(part < 0 for part in parts):
-        return None
-    seconds = 0
-    for part in parts:
-        seconds = seconds * 60 + part
-    return float(seconds)
-
-
 def parse_result(result: Any) -> dict[str, Any] | None:
     """Turn an AudD `result` object into our metadata dict, or None if unusable."""
     if not isinstance(result, dict):
@@ -171,6 +148,7 @@ def parse_result(result: Any) -> dict[str, Any] | None:
         "isrc": pick_isrc(result),
         "audd_timecode": _str(result.get("timecode")),
         "duration_seconds": pick_duration(result),
+        "service": "AudD",
     }
 
 
