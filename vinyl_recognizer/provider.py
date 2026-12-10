@@ -250,12 +250,14 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._collection = CollectionStore(self._db)
         if token := self._discogs_token():
             self._discogs = DiscogsClient(self.mass.http_session, token)
-            self._records = RecordLookup(self._collection, self._discogs, asyncio.to_thread)
             self._discogs_task = asyncio.get_running_loop().create_task(self._keep_collection())
-        elif (await asyncio.to_thread(self._collection.counts))[0]:
-            # Discogs API terms: keep its data no longer than needed (the token was removed)
+        elif await asyncio.to_thread(self._collection.discogs_count):
+            # Discogs API terms: keep its data no longer than needed (the token was removed);
+            # records the user entered on the page stay
             await asyncio.to_thread(self._collection.clear)
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
+        # the record context: the Discogs collection and the user's own records (both optional)
+        self._records = RecordLookup(self._collection, self._discogs, asyncio.to_thread)
         history = HistoryStore(self._db)
         self._play_log = PlayLog(history, asyncio.to_thread, self.logger)
         self._page = PageApi(

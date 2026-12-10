@@ -68,6 +68,13 @@
   footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
   footer a { color: inherit; }
   .error { color: var(--bad); }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .toolbar .meta { margin-right: auto; }
+  select, textarea { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--card); color: var(--fg); width: 100%; }
+  textarea { min-height: 180px; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  dialog.wide { max-width: 560px; }
+  .record-actions { display: flex; gap: 6px; margin: 6px 0 2px; }
 </style>
 </head>
 <body>
@@ -91,6 +98,40 @@
     <div class="buttons">
       <button class="small" value="cancel" formnovalidate>Cancel</button>
       <button class="small" value="ok">Rename</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="link">
+  <form method="dialog">
+    <strong>Link to a record</strong>
+    <div class="meta" id="link-what"></div>
+    <select name="record" required><option value="">Choose a record…</option></select>
+    <select name="position" required disabled><option value="">Choose the track…</option></select>
+    <div class="meta">The track is then shown with the record's names and cover, also next time.</div>
+    <div class="buttons">
+      <button class="small danger" value="unlink" formnovalidate id="link-unlink">Unlink</button>
+      <button class="small" value="cancel" formnovalidate>Cancel</button>
+      <button class="small" value="ok">Link</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="record" class="wide">
+  <form method="dialog">
+    <strong id="record-heading">Add a record</strong>
+    <div class="meta">For records that are not on Discogs (or without Discogs). The provider uses the
+      tracklist like a Discogs one: the next track at once, and tracks no service knows.</div>
+    <input type="text" name="artist" placeholder="Artist" required maxlength="300">
+    <input type="text" name="title" placeholder="Title" required maxlength="300">
+    <input type="text" name="year" placeholder="Year (optional)" maxlength="4" inputmode="numeric">
+    <input type="text" name="cover_url" placeholder="Cover image address, https://… (optional)" maxlength="2000">
+    <textarea name="tracklist" required placeholder="One track per line, side and number first:
+A1 First Song 3:20
+A2 Guest Singer - Second Song
+B1 Third Song"></textarea>
+    <div class="meta">A length (3:20) helps to confirm a track; another artist goes before " - ".</div>
+    <div class="buttons">
+      <button class="small" value="cancel" formnovalidate>Cancel</button>
+      <button class="small" value="ok">Save</button>
     </div>
   </form>
 </dialog>
@@ -179,6 +220,10 @@ function how(play) {
 function showError(err) {
   main.replaceChildren(el("p", { class: "error" }, err.message));
 }
+function postJson(path, data) {
+  return api(path, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data || {}) });
+}
 function confirmAndPost(question, path, done) {
   if (!window.confirm(question)) return;
   api(path, { method: "POST" }).then(done).catch((err) => window.alert(err.message));
@@ -225,7 +270,7 @@ function nowPlaying(data) {
 
 setInterval(async () => {
   if (tab !== "history" || document.visibilityState !== "visible") return;
-  if (document.getElementById("rename").open) return;
+  if (document.querySelector("dialog[open]")) return;
   let data;
   try { data = await api("api/history"); } catch (err) { return; }
   if (tab !== "history" || keyOf(data) === historyKey) return;
@@ -305,6 +350,13 @@ function playRow(play) {
     `passage ${play.details.passage || play.passage_id.slice(0, 8)}`,
   ].filter(Boolean).join(" · ");
   const actions = el("div", { class: "actions" });
+  if (canEdit && (play.track_id || !play.title)) {
+    actions.append(el("button", { class: "small", title: "Say which record track this was",
+      onclick: () => linkDialog(
+        play.track_id ? `All plays of “${name}”` : "This play only (nothing was learned from it)",
+        play.track_id ? `api/tracks/${play.track_id}/link` : `api/plays/${play.passage_id}/link`,
+        false, () => show("history")) }, "Link"));
+  }
   if (canEdit && play.learned) {
     actions.append(el("button", { class: "small danger", title: "Forget what this play taught",
       onclick: () => confirmAndPost(
@@ -375,6 +427,9 @@ function trackRow(track) {
   if (canEdit) {
     actions.append(
       el("button", { class: "small", onclick: () => rename(track) }, "Rename"),
+      el("button", { class: "small", title: "Say which record track this is", onclick: () => linkDialog(
+        `“${track.artist} – ${track.title}”`, `api/tracks/${track.id}/link`, records.length > 0,
+        () => show("tracks")) }, "Link"),
       el("button", { class: "small danger", onclick: () => confirmAndPost(
         `Forget “${track.artist} – ${track.title}”? Everything learned of it is deleted; ` +
         "the next play asks a recognition service again.",
@@ -415,26 +470,113 @@ function rename(track) {
   dialog.showModal();
 }
 
+async function linkDialog(what, path, linked, done) {
+  const dialog = document.getElementById("link");
+  const fields = dialog.querySelector("form").elements;
+  const recordSelect = fields.namedItem("record");
+  const positionSelect = fields.namedItem("position");
+  document.getElementById("link-what").textContent = what;
+  document.getElementById("link-unlink").hidden = !linked;
+  let records;
+  try { records = (await api("api/records")).records; } catch (err) { window.alert(err.message); return; }
+  if (!records.length) {
+    window.alert("No records yet: add one under My records (or set up Discogs).");
+    return;
+  }
+  recordSelect.replaceChildren(el("option", { value: "" }, "Choose a record…"),
+    ...records.map((r) => el("option", { value: r.release_id }, `${r.artist} – ${r.title}${r.year ? ` (${r.year})` : ""}`)));
+  positionSelect.replaceChildren(el("option", { value: "" }, "Choose the track…"));
+  positionSelect.disabled = true;
+  recordSelect.onchange = async () => {
+    positionSelect.disabled = true;
+    positionSelect.replaceChildren(el("option", { value: "" }, "Choose the track…"));
+    if (!recordSelect.value) return;
+    try {
+      const full = await api(`api/records/${recordSelect.value}`);
+      positionSelect.append(...full.tracks.map((t) => el("option", { value: t.position },
+        `${t.position}  ${t.artist && t.artist !== full.artist ? `${t.artist} – ` : ""}${t.title}`)));
+      positionSelect.disabled = false;
+    } catch (err) { window.alert(err.message); }
+  };
+  dialog.onclose = async () => {
+    if (dialog.returnValue === "cancel" || !dialog.returnValue) return;
+    try {
+      if (dialog.returnValue === "unlink") await postJson(path, { release_id: null });
+      else await postJson(path, { release_id: Number(recordSelect.value), position: positionSelect.value });
+      done();
+    } catch (err) { window.alert(err.message); }
+  };
+  dialog.showModal();
+}
+
+function recordDialog(existing) {
+  const dialog = document.getElementById("record");
+  const fields = dialog.querySelector("form").elements;
+  document.getElementById("record-heading").textContent = existing ? "Edit your record" : "Add a record";
+  for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) {
+    fields.namedItem(name).value = existing ? (existing[name] ?? "") : "";
+  }
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "ok") return;
+    const data = {};
+    for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) data[name] = fields.namedItem(name).value;
+    try {
+      await postJson(existing ? `api/records/${existing.release_id}/edit` : "api/records/own", data);
+      show("records");
+    } catch (err) {
+      window.alert(err.message);
+      dialog.showModal();  // keep what was typed
+    }
+  };
+  dialog.showModal();
+}
+
+function tracklistText(full) {
+  return full.tracks.map((t) => [t.position,
+    t.artist && t.artist !== full.artist ? `${t.artist} - ${t.title}` : t.title,
+    t.duration_seconds ? minutes(t.duration_seconds) : ""].filter(Boolean).join(" ")).join("\n");
+}
+
 // ---------------------------------------------------------------- records
 
 async function showRecords() {
   const data = await api("api/records");
+  canEdit = data.can_edit;
+  discogsOn = data.discogs;
   main.replaceChildren();
-  if (!data.discogs) {
-    main.append(el("p", { class: "empty" },
-      "Add a Discogs personal access token in the provider's settings to see your records here, " +
-      "with which tracks have been learned."));
-    return;
-  }
-  if (data.unavailable) {
-    main.append(el("p", { class: "empty" }, "Discogs could not be reached. Try again later."));
-    footer();
-    return;
-  }
   const learnedTotal = data.records.reduce((n, r) => n + r.learned_count, 0);
   const trackTotal = data.records.reduce((n, r) => n + r.track_count, 0);
-  main.append(el("p", { class: "meta" },
-    `${data.records.length} records · ${learnedTotal} of ${trackTotal} tracks learned`));
+  const toolbar = el("div", { class: "toolbar" },
+    el("span", { class: "meta" }, data.records.length
+      ? `${data.records.length} records · ${learnedTotal} of ${trackTotal} tracks learned` : ""));
+  if (canEdit && data.discogs) {
+    const refresh = el("button", { class: "small", title: "Read your Discogs collection now, with new records' tracklists",
+      onclick: async () => {
+        refresh.disabled = true;
+        refresh.textContent = "Reading Discogs…";
+        try {
+          const done = await postJson("api/records/refresh");
+          window.alert(`Discogs: ${done.records} records (${done.added} new, ${done.removed} removed), ` +
+            `${done.tracklists} tracklists read.`);
+          show("records");
+        } catch (err) { window.alert(err.message); refresh.disabled = false; refresh.textContent = "Refresh from Discogs"; }
+      } }, "Refresh from Discogs");
+    toolbar.append(refresh);
+  }
+  if (canEdit) toolbar.append(el("button", { class: "small", onclick: () => recordDialog(null) }, "Add a record"));
+  main.append(toolbar);
+  if (data.unavailable) {
+    main.append(el("p", { class: "note" }, "Discogs could not be reached: only your own records are shown. Try again later."));
+  }
+  if (!data.records.length) {
+    main.append(el("p", { class: "empty" }, data.discogs
+      ? "No records yet. Add records to your Discogs collection (then Refresh), or add one here."
+      : "Add a Discogs personal access token in the provider's settings to see your Discogs collection here, " +
+        "or add your own records with “Add a record”. A record's tracklist lets the provider show the next " +
+        "track at once and name tracks no service knows."));
+    if (data.discogs) footer();
+    return;
+  }
   const search = el("input", { type: "search", placeholder: "Search records" });
   const list = el("div");
   main.append(search, list);
@@ -446,7 +588,7 @@ async function showRecords() {
   };
   search.addEventListener("input", render);
   render();
-  footer();
+  if (data.discogs) footer();
 }
 
 function recordRow(record) {
@@ -458,6 +600,22 @@ function recordRow(record) {
     tracks.replaceChildren(el("div", { class: "meta" }, "Loading…"));
     try {
       const full = await api(`api/records/${record.release_id}`);
+      const actions = el("div", { class: "record-actions" });
+      if (canEdit && record.own) {
+        actions.append(
+          el("button", { class: "small", onclick: () => recordDialog({ ...full, tracklist: tracklistText(full) }) }, "Edit"),
+          el("button", { class: "small danger", onclick: () => confirmAndPost(
+            `Delete your record “${record.artist} – ${record.title}”? Learned tracks stay.`,
+            `api/records/${record.release_id}/delete`, () => show("records")) }, "Delete"));
+      } else if (canEdit && discogsOn) {
+        const again = el("button", { class: "small", title: "Read this record's tracklist from Discogs again",
+          onclick: async () => {
+            again.disabled = true;
+            try { await postJson(`api/records/${record.release_id}/refresh`); open = false; toggle(); }
+            catch (err) { window.alert(err.message); again.disabled = false; }
+          } }, "Refresh tracklist");
+        actions.append(again);
+      }
       tracks.replaceChildren(...full.tracks.map((t) => el("div", { class: "row" },
         el("div", { class: "pos" }, t.position),
         el("div", { class: "grow" },
@@ -466,7 +624,7 @@ function recordRow(record) {
         el("div", { class: "meta" }, minutes(t.duration_seconds)),
         el("div", { class: t.learned_track_id ? "learned" : "notlearned",
           title: t.learned_track_id ? "Learned: recognized locally" : "Not learned yet" },
-          t.learned_track_id ? "✓" : "–"))));
+          t.learned_track_id ? "✓" : "–"))), actions);
     } catch (err) {
       tracks.replaceChildren(el("div", { class: "error" }, err.message));
     }
@@ -479,8 +637,8 @@ function recordRow(record) {
       cover(record.cover_url),
       el("div", { class: "grow" },
         el("div", { class: "name" }, `${record.artist} – ${record.title}`),
-        el("div", { class: "meta" }, parts.join(" · ")),
-        el("div", { class: "details" }, `Discogs release ${record.release_id}`))),
+        el("div", { class: "meta" }, parts.join(" · "), record.own ? el("span", { class: "badge" }, "your own") : ""),
+        el("div", { class: "details" }, record.own ? "entered here" : `Discogs release ${record.release_id}`))),
     tracks);
 }
 

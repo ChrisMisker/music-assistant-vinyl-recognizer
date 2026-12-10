@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     import pytest
 
 GAP = 3
-SIDE_END = 15
+SIDE_END = 33
 
 
 def _track(index: int, position: str, song: int, seconds: float | None) -> CollectionTrack:
@@ -636,3 +636,14 @@ async def test_a_play_a_little_shorter_than_the_services_length_predicts_the_nex
     await h.quiet(GAP)
     await h.play(2, 5)
     assert _titles(h)[-1] == ("Song 2", True)
+
+
+async def test_a_long_pause_between_two_tracks_does_not_end_the_side(make_harness: Any) -> None:
+    # 14 s of silence, then 7 s of a quiet intro (Paul Williams after Gallagher & Lyle, side C of
+    # I Write The Songs, 2026-12-10): a long pause between two tracks, not the end of the side
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(14)
+    await h.quiet(7, level=300)
+    await h.play(2, 5)
+    assert ("Song 2", True) in _titles(h)

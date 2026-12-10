@@ -11,6 +11,12 @@ response. The page runs sandboxed in its own origin and calls these sub-paths of
 - ``api/records``, ``api/records/<id>``: the Discogs collection; one record's tracks
 - POST ``api/tracks/<id>/rename`` (JSON ``{artist, title}``), ``api/tracks/<id>/forget``,
   ``api/plays/<passage id>/forget``: only for a user who may change provider settings
+- POST ``api/tracks/<id>/link``, ``api/plays/<passage id>/link`` (JSON ``{release_id,
+  position}``, ``release_id`` null = unlink): which record track a learned track (or one play) is
+- POST ``api/records/refresh`` (the Discogs collection now, and new records' tracklists),
+  ``api/records/<id>/refresh`` (one tracklist again)
+- POST ``api/records/own`` (a new own record: JSON ``{title, artist, year, cover_url,
+  tracklist}``), ``api/records/<id>/edit``, ``api/records/<id>/delete`` (own records only)
 
 Discogs content is shown only when its copy is at most 6 hours old (API terms, 5.): a stale
 release is fetched again first, and without Discogs the service's names are shown instead.
@@ -26,7 +32,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .collection import DISPLAY_MAX_AGE_HOURS, refresh_collection_list, refresh_for_display
+from .collection import (
+    DISPLAY_MAX_AGE_HOURS,
+    is_own,
+    parse_tracklist,
+    refresh_collection_list,
+    refresh_for_display,
+    sync_collection,
+)
+from .discogs import DiscogsError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -45,8 +59,11 @@ MAX_NAME_LENGTH = 300
 
 _TRACK = re.compile(r"api/tracks/(\d+)")
 _TRACK_ACTION = re.compile(r"api/tracks/(\d+)/(rename|forget)")
-_RECORD = re.compile(r"api/records/(\d+)")
+_RECORD = re.compile(r"api/records/(-?\d+)")
+_RECORD_ACTION = re.compile(r"api/records/(-?\d+)/(refresh|edit|delete)")
 _PLAY_FORGET = re.compile(r"api/plays/([0-9a-f]{32})/forget")
+_LINK = re.compile(r"api/(tracks|plays)/(\d+|[0-9a-f]{32})/link")
+MAX_URL_LENGTH = 2000
 
 
 @dataclass(frozen=True)
@@ -110,38 +127,179 @@ class PageApi:
             plays = await self._run_blocking(self._history.track_plays, track_id)
             return PageResponse(200, {"track_id": track_id, "plays": plays})
         if path == "api/records":
-            return PageResponse(200, await self._records())
+            return PageResponse(200, {**await self._records(), "can_edit": can_edit})
         if found := _RECORD.fullmatch(path):
             return await self._record(int(found[1]))
         return PageResponse(404, {"error": "Not found"})
 
     async def _post(self, path: str, body: bytes) -> PageResponse:  # noqa: PLR0911 - per route
         if found := _TRACK_ACTION.fullmatch(path):
-            track_id, action = int(found[1]), found[2]
-            if action == "forget":
-                deleted = await self._run_blocking(self._db.forget_track, track_id)
-                return PageResponse(200, {"forgotten": track_id, "references": deleted})
-            try:
-                data = json.loads(body or b"{}")
-            except ValueError:
-                return PageResponse(400, {"error": "Send JSON with artist and title."})
-            artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
-            title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
-            if not artist or not title:
-                return PageResponse(400, {"error": "Artist and title are both needed."})
-            try:
-                taken = await self._run_blocking(self._db.rename_track, track_id, artist, title)
-            except KeyError:
-                return PageResponse(404, {"error": "That track no longer exists."})
-            if taken is not None:
-                return PageResponse(
-                    409, {"error": "Another learned track already has that name.", "id": taken}
-                )
-            return PageResponse(200, {"renamed": track_id, "artist": artist, "title": title})
+            return await self._track_action(int(found[1]), found[2], body)
         if found := _PLAY_FORGET.fullmatch(path):
             deleted = await self._run_blocking(self._db.forget_passage, found[1])
             return PageResponse(200, {"forgotten": found[1], "references": deleted})
+        data = _json(body)
+        if data is None:
+            return PageResponse(400, {"error": "Send JSON."})
+        if found := _LINK.fullmatch(path):
+            return await self._link(found[1], found[2], data)
+        if path == "api/records/refresh":
+            return await self._refresh_collection()
+        if path == "api/records/own":
+            return await self._save_own(None, data)
+        if found := _RECORD_ACTION.fullmatch(path):
+            return await self._record_action(int(found[1]), found[2], data)
         return PageResponse(404, {"error": "Not found"})
+
+    async def _track_action(self, track_id: int, action: str, body: bytes) -> PageResponse:
+        if action == "forget":
+            deleted = await self._run_blocking(self._db.forget_track, track_id)
+            return PageResponse(200, {"forgotten": track_id, "references": deleted})
+        data = _json(body)
+        if data is None:
+            return PageResponse(400, {"error": "Send JSON with artist and title."})
+        artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
+        title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
+        if not artist or not title:
+            return PageResponse(400, {"error": "Artist and title are both needed."})
+        try:
+            taken = await self._run_blocking(self._db.rename_track, track_id, artist, title)
+        except KeyError:
+            return PageResponse(404, {"error": "That track no longer exists."})
+        if taken is not None:
+            return PageResponse(
+                409, {"error": "Another learned track already has that name.", "id": taken}
+            )
+        return PageResponse(200, {"renamed": track_id, "artist": artist, "title": title})
+
+    async def _record_action(
+        self, release_id: int, action: str, data: dict[str, Any]
+    ) -> PageResponse:
+        if action == "refresh":
+            return await self._refresh_record(release_id)
+        if action == "edit":
+            return await self._save_own(release_id, data)
+        if await self._run_blocking(self._collection_store().delete_own_record, release_id):
+            return PageResponse(200, {"deleted": release_id})
+        return PageResponse(404, {"error": "Only your own records can be deleted."})
+
+    def _collection_store(self) -> CollectionStore:
+        assert self._collection is not None  # the provider always passes one
+        return self._collection
+
+    async def _link(  # noqa: C901, PLR0911 - one guard per wrong request
+        self, kind: str, key: str, data: dict[str, Any]
+    ) -> PageResponse:
+        """Link a learned track (all its plays), or one play, to a record track; or unlink."""
+        store = self._collection_store()
+        track_id: int | None = int(key) if kind == "tracks" else None
+        passage_id = key if kind == "plays" else None
+        if passage_id is not None:
+            track_id = await self._run_blocking(self._history.play_track, passage_id)
+            if track_id is False:
+                return PageResponse(404, {"error": "That play is no longer in the history."})
+        release_id, position = data.get("release_id"), str(data.get("position") or "")
+        if release_id is None:
+            if track_id is None:
+                return PageResponse(400, {"error": "This play has no learned track to unlink."})
+            await self._run_blocking(self._db.unlink_record_track, track_id)
+            return PageResponse(200, {"unlinked": track_id})
+        if not isinstance(release_id, int) or not position:
+            return PageResponse(400, {"error": "Choose a record and a track."})
+        if not await refresh_for_display(self._discogs, store, release_id, self._run_blocking):
+            return PageResponse(503, {"error": "Discogs could not be reached; try again later."})
+        track = await self._run_blocking(store.track_at, release_id, position)
+        if track is None:
+            return PageResponse(404, {"error": "That track is not on the record."})
+        names = {
+            "release_id": release_id,
+            "position": position,
+            "title": track.title,
+            "album": track.release_title,
+        }
+        if track.artist and track.artist.casefold() != "various":
+            names["artist"] = track.artist
+        if track.cover_url:
+            names["artwork"] = track.cover_url
+        if track_id is not None:
+            if await self._run_blocking(self._db.track_metadata, track_id) is None:
+                return PageResponse(404, {"error": "That track no longer exists."})
+            await self._run_blocking(self._db.link_record_track, track_id, release_id, position)
+            changed = await self._run_blocking(
+                lambda: self._history.relabel(track_id=track_id, passage_id=None, changes=names)
+            )
+        else:
+            changed = await self._run_blocking(
+                lambda: self._history.relabel(track_id=None, passage_id=passage_id, changes=names)
+            )
+        return PageResponse(200, {"linked": track_id, "plays": changed, **names})
+
+    async def _refresh_collection(self) -> PageResponse:
+        if self._discogs is None:
+            return PageResponse(404, {"error": "Discogs is not set up."})
+        result = await sync_collection(
+            self._discogs,
+            self._collection_store(),
+            None,
+            time.strftime("%Y-%m-%d"),
+            self._run_blocking,
+            force=True,
+        )
+        if result.error is not None:
+            return PageResponse(503, {"error": f"Discogs: {result.error}"})
+        return PageResponse(
+            200,
+            {
+                "records": result.releases,
+                "added": result.added,
+                "removed": result.removed,
+                "tracklists": result.tracklists,
+            },
+        )
+
+    async def _refresh_record(self, release_id: int) -> PageResponse:
+        if is_own(release_id):
+            return PageResponse(400, {"error": "Your own records are not on Discogs."})
+        if self._discogs is None:
+            return PageResponse(404, {"error": "Discogs is not set up."})
+        if not await self._run_blocking(self._collection_store().has_release, release_id):
+            return PageResponse(404, {"error": "That record is not in your collection."})
+        try:
+            release = await self._discogs.release(release_id)
+        except DiscogsError as err:
+            return PageResponse(503, {"error": f"Discogs: {err}"})
+        await self._run_blocking(self._collection_store().save_tracklist, release)
+        return PageResponse(200, {"refreshed": release_id, "tracks": len(release.tracks)})
+
+    async def _save_own(self, release_id: int | None, data: dict[str, Any]) -> PageResponse:
+        title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
+        artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
+        if not title or not artist:
+            return PageResponse(400, {"error": "The record needs an artist and a title."})
+        year_text = str(data.get("year") or "").strip()
+        if year_text and not (year_text.isdigit() and 1800 < int(year_text) < 2200):
+            return PageResponse(400, {"error": "The year should be like 1979."})
+        cover = str(data.get("cover_url") or "").strip()
+        if cover and (len(cover) > MAX_URL_LENGTH or not cover.startswith(("https://", "http://"))):
+            return PageResponse(400, {"error": "The cover should be a web address (https://...)."})
+        try:
+            tracks = parse_tracklist(str(data.get("tracklist") or ""), artist)
+        except ValueError as err:
+            return PageResponse(400, {"error": f"Tracklist: {err}"})
+        tracks = [(p, a[:MAX_NAME_LENGTH], t[:MAX_NAME_LENGTH], d) for p, a, t, d in tracks]
+        try:
+            saved = await self._run_blocking(
+                self._collection_store().save_own_record,
+                release_id,
+                title,
+                artist,
+                int(year_text) if year_text else None,
+                cover or None,
+                tracks,
+            )
+        except ValueError as err:
+            return PageResponse(400, {"error": str(err)})
+        return PageResponse(200, {"release_id": saved, "tracks": len(tracks)})
 
     async def _history_page(self, query: dict[str, str], *, can_edit: bool) -> dict[str, Any]:
         try:
@@ -163,11 +321,11 @@ class PageApi:
         }
 
     async def _fresh_releases(self, release_ids: set[int]) -> set[int]:
-        """Return the releases whose Discogs content may be shown (refreshed if needed)."""
+        """Return the releases whose content may be shown (Discogs ones refreshed if needed)."""
+        fresh = {release_id for release_id in release_ids if is_own(release_id)}
         if self._discogs is None or self._collection is None:
-            return set()
-        fresh = set()
-        for count, release_id in enumerate(sorted(release_ids)):
+            return fresh
+        for count, release_id in enumerate(sorted(release_ids - fresh)):
             if count >= MAX_REFRESHES_PER_PAGE:
                 break
             if await refresh_for_display(
@@ -202,13 +360,18 @@ class PageApi:
         return {"tracks": tracks, "database_bytes": size}
 
     async def _records(self) -> dict[str, Any]:
-        if self._discogs is None or self._collection is None:
-            return {"discogs": False, "records": []}
-        if not await refresh_collection_list(
-            self._discogs, self._collection, self._run_blocking, self._clock()
-        ):
-            return {"discogs": True, "unavailable": True, "records": []}
-        records = await self._run_blocking(self._history.records)
+        discogs = self._discogs is not None and self._collection is not None
+        showable = discogs and await refresh_collection_list(
+            self._discogs,  # type: ignore[arg-type]
+            self._collection,  # type: ignore[arg-type]
+            self._run_blocking,
+            self._clock(),
+        )
+        records = [
+            r
+            for r in await self._run_blocking(self._history.records)
+            if r["own"] or showable  # Discogs content only from a fresh list
+        ]
         for record in records:
             tracks = record.pop("tracks")
             record["track_count"] = len(tracks)
@@ -217,11 +380,11 @@ class PageApi:
             record["last_played"] = max(
                 (t["last_played"] for t in tracks if t["last_played"]), default=None
             )
-        return {"discogs": True, "records": records}
+        return {"discogs": discogs, "unavailable": discogs and not showable, "records": records}
 
     async def _record(self, release_id: int) -> PageResponse:
-        if self._discogs is None or self._collection is None:
-            return PageResponse(404, {"error": "Discogs is not set up."})
+        if self._collection is None:
+            return PageResponse(404, {"error": "Not found"})
         if not await refresh_for_display(
             self._discogs, self._collection, release_id, self._run_blocking
         ):
@@ -231,6 +394,15 @@ class PageApi:
         if record is None:
             return PageResponse(404, {"error": "That record is not in your collection."})
         return PageResponse(200, record)
+
+
+def _json(body: bytes) -> dict[str, Any] | None:
+    """Return a JSON object body ({} when empty), None when it is not one."""
+    try:
+        data = json.loads(body or b"{}")
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _show_service_names(play: dict[str, Any]) -> None:

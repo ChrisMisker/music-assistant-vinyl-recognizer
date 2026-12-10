@@ -17,8 +17,8 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .collection import same_artist
-from .database import ALIASES, artist_key, title_key
+from .collection import is_own, same_artist
+from .database import ALIASES, DISCOGS_POSITION, DISCOGS_RELEASE_ID, artist_key, title_key
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -101,6 +101,35 @@ class HistoryStore:
                 (*changes.values(), update.passage_id),
             )
 
+    def relabel(
+        self, *, track_id: int | None, passage_id: str | None, changes: dict[str, Any]
+    ) -> int:
+        """Change the names (and record) of all plays of a track, or of one play; return how many."""
+        changes = {k: v for k, v in changes.items() if k in _UPDATABLE}
+        if not changes or (track_id is None) == (passage_id is None):
+            return 0
+        assignments = ", ".join(f"{column}=?" for column in changes)
+        where, value = (
+            ("track_id", track_id) if track_id is not None else ("passage_id", passage_id)
+        )
+        with self._db.transaction() as db:
+            return int(
+                db.execute(
+                    f"UPDATE plays SET {assignments} WHERE {where}=?",  # noqa: S608 - fixed columns
+                    [*changes.values(), value],
+                ).rowcount
+            )
+
+    def play_track(self, passage_id: str) -> int | bool | None:
+        """Return a play's learned track id (None: none), False when the play is not there."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT track_id FROM plays WHERE passage_id=?", (passage_id,)
+            ).fetchone()
+        if row is None:
+            return False
+        return None if row[0] is None else int(row[0])
+
     def prune(self, now: float, keep_days: float = KEEP_DAYS) -> int:
         """Delete plays older than keep_days; return how many."""
         with self._db.transaction() as db:
@@ -168,10 +197,15 @@ class HistoryStore:
         ).fetchall()
         if not rows:
             return {}
-        learned = _learned_by_title(db.execute("SELECT id, track_key, metadata_json FROM tracks"))
+        learned_rows = db.execute("SELECT id, track_key, metadata_json FROM tracks").fetchall()
+        learned = _learned_by_title(learned_rows)
+        links = _links(learned_rows)
         found: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for release_id, release, cover, position, artist, title, fetched in rows:
-            if (track_id := _find_learned(learned, artist, title)) is not None:
+            track_id = links.get((int(release_id), str(position)))
+            if track_id is None:
+                track_id = _find_learned(learned, artist, title)
+            if track_id is not None:
                 found[track_id].append(
                     {
                         "release_id": int(release_id),
@@ -222,6 +256,7 @@ class HistoryStore:
                 " WHERE release_id IS NOT NULL GROUP BY release_id, position"
             ).fetchall()
         learned = _learned_by_title(learned_rows)
+        links = _links(learned_rows)
         plays = {(int(r[0]), str(r[1])): (int(r[2]), float(r[3])) for r in played}
         per_release: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for release_id, position, side, artist, title, duration in record_tracks:
@@ -233,7 +268,8 @@ class HistoryStore:
                     "artist": artist,
                     "title": title,
                     "duration_seconds": duration,
-                    "learned_track_id": _find_learned(learned, artist, title),
+                    "learned_track_id": links.get((int(release_id), str(position)))
+                    or _find_learned(learned, artist, title),
                     "times_played": times,
                     "last_played": last,
                 }
@@ -246,6 +282,7 @@ class HistoryStore:
                 "year": year,
                 "cover_url": cover,
                 "tracklist_fetched_at": fetched,
+                "own": is_own(int(release_id)),
                 "tracks": per_release.get(int(release_id), []),
             }
             for release_id, title, artist, year, cover, fetched in releases
@@ -265,6 +302,17 @@ def _learned_by_title(rows: Any) -> dict[str, list[tuple[str, int]]]:
             artist, _, title = one.partition("\x1f")
             by_title[title].append((artist, int(track_id)))
     return by_title
+
+
+def _links(rows: Any) -> dict[tuple[int, str], int]:
+    """Map (release id, position) to the learned track linked to it (page or record context)."""
+    links: dict[tuple[int, str], int] = {}
+    for track_id, _key, metadata_json in rows:
+        metadata = json.loads(str(metadata_json))
+        release_id, position = metadata.get(DISCOGS_RELEASE_ID), metadata.get(DISCOGS_POSITION)
+        if isinstance(release_id, int) and isinstance(position, str):
+            links[release_id, position] = int(track_id)
+    return links
 
 
 def _find_learned(learned: dict[str, list[tuple[str, int]]], artist: str, title: str) -> int | None:

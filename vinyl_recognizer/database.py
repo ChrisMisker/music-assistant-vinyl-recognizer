@@ -755,6 +755,15 @@ class FingerprintDatabase:
 
         self._update_metadata(track_id, change)
 
+    def unlink_record_track(self, track_id: int) -> None:
+        """Forget which record track this learned track is (the user unlinked it)."""
+
+        def change(metadata: dict[str, Any]) -> None:
+            metadata.pop(DISCOGS_RELEASE_ID, None)
+            metadata.pop(DISCOGS_POSITION, None)
+
+        self._update_metadata(track_id, change)
+
     def mark_position_checked(self, track_id: int) -> None:
         """Remember that AudD was asked once for this track's position (whatever it answered)."""
         self._mark(track_id, POSITION_CHECKED)

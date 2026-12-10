@@ -232,8 +232,10 @@ RECORD_NOMINAL_EARLY_SECONDS = 15.0
 # counts as played to its end (see _played_its_length)
 SERVICE_LENGTH_SHORTER_FRACTION = 0.15
 # A silence this long ends the side (the record is turned over or another goes on): the context
-# is dropped and the next side waits for a recognition (user, 2026-12-10).
-RECORD_SIDE_END_SILENCE_SECONDS = 12.0
+# is dropped and the next side waits for a recognition (user, 2026-12-10). 12 s until 2026-12-10:
+# between two tracks of one side 160 of 896 live silences were 12 s or longer (I Write The Songs:
+# 14 s before C5, so C5 was not predicted); a recording splits at 30 s, a side change.
+RECORD_SIDE_END_SILENCE_SECONDS = 30.0
 # A predicted passage is not identified: local lookups go on (a local hit on another track wins),
 # AudD is not asked, and its lookup windows are kept (up to this many, ~10 minutes) to be learned
 # under the predicted track only once a real gap confirms it at the expected length.
@@ -1433,26 +1435,18 @@ class RecognitionEngine:
             self._next_prediction = None
             self._apply_prediction(resumed, prediction)
 
+    def _side_ended(self) -> bool:
+        """Return whether the silence so far is long enough to end the side."""
+        return self.gap.in_gap and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
+
     def _drop_prediction_at_side_end(self) -> None:
         """In a long silence the side has ended: the next side waits for a recognition."""
-        if (
-            self._recent_plays
-            and self.gap.in_gap
-            and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
-        ):
+        if self._recent_plays and self.gap.in_gap and self._side_ended():
             self._recent_plays.clear()  # the next side does not confirm this one
-        if (
-            self._awaiting_neighbour is not None
-            and self.gap.in_gap
-            and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
-        ):
+        if self._awaiting_neighbour is not None and self.gap.in_gap and self._side_ended():
             waiting, self._awaiting_neighbour = self._awaiting_neighbour, None
             self._in_background(self._confirm_at_side_end(waiting))
-        if (
-            self._next_prediction is not None
-            and self.gap.in_gap
-            and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
-        ):
+        if self._next_prediction is not None and self.gap.in_gap and self._side_ended():
             self._record_epoch += 1
             self.logger.info(
                 "RECORD CONTEXT: %.0fs of silence, the side ended: no prediction of %s %s",
@@ -3304,7 +3298,7 @@ class RecognitionEngine:
                 return  # nothing to show, or a later boundary (or the side's end) came first
             passage = self.passage
             if passage is None:
-                if self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS:
+                if self._side_ended():
                     return
                 self._next_prediction = shown
                 self.logger.info(
@@ -3410,17 +3404,17 @@ class RecognitionEngine:
         if records is None or metadata is None:
             return
         try:
-            candidates = await records.candidates(
-                str(metadata.get("artist") or ""), str(metadata.get("title") or "")
-            )
             linked = metadata.get(DISCOGS_RELEASE_ID), metadata.get(DISCOGS_POSITION)
-            if (
-                not candidates
-                and isinstance(linked[0], int)
-                and isinstance(linked[1], str)
-                and (track := await records.track_at(linked[0], linked[1])) is not None
-            ):
-                candidates = [track]  # found on the record after an earlier play (see below)
+            track = None
+            if isinstance(linked[0], int) and isinstance(linked[1], str):
+                # linked on the page, or found on the record after an earlier play (see below)
+                track = await records.track_at(linked[0], linked[1])
+            if track is not None:
+                candidates = [track]
+            else:
+                candidates = await records.candidates(
+                    str(metadata.get("artist") or ""), str(metadata.get("title") or "")
+                )
             if not self._is_current(passage):
                 return
             preferred = [predicted.release_id] if predicted is not None else []

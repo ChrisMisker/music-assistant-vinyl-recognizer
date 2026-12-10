@@ -6,7 +6,12 @@ import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 
-from vinyl_recognizer.collection import STATE_LIST_READ_AT, STATE_USERNAME, CollectionStore
+from vinyl_recognizer.collection import (
+    STATE_LIST_READ_AT,
+    STATE_USERNAME,
+    CollectionStore,
+    parse_tracklist,
+)
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.discogs import CollectionItem, DiscogsError, DiscogsRelease, DiscogsTrack
 from vinyl_recognizer.history import HistoryStore, PlayRecord
@@ -64,7 +69,7 @@ def _api(db_path: Path, discogs: FakeDiscogs | None = None) -> tuple[PageApi, Fi
     api = PageApi(
         db,
         HistoryStore(db),
-        collection if discogs else None,
+        collection,  # the provider always passes one (own records need no Discogs)
         discogs,  # type: ignore[arg-type]
         asyncio.to_thread,
         lambda: [{"source": "Sendspin: Lenco", "artist": None, "title": None}],
@@ -184,3 +189,115 @@ async def test_learned_tracks_show_the_record_they_are_on(db_path: Path) -> None
     assert tracks[other]["records"] == []
     # the test clock is years ahead of the tracklist's CURRENT_TIMESTAMP: too old for a position
     assert record["position"] is None
+
+
+async def _post(api: PageApi, path: str, data: dict[str, Any] | None = None) -> Any:
+    return await api.handle("POST", path, {}, json.dumps(data or {}).encode(), can_edit=True)
+
+
+OWN = {
+    "title": "Live At Home",
+    "artist": "The Band Next Door",
+    "year": "1983",
+    "cover_url": "https://example.invalid/own.jpg",
+    "tracklist": "A1 Opening 3:10\nA2 Guest Singer - Second Song\nB1 Last One 4:02",
+}
+
+
+def test_a_typed_tracklist() -> None:
+    tracks = parse_tracklist("a1. Intro 1:05\n\nA2 Guest - Song\n3 Plain", "The Band")
+    assert tracks == [
+        ("A1", "The Band", "Intro", 65.0),
+        ("A2", "Guest", "Song", None),
+        ("3", "The Band", "Plain", None),
+    ]
+    for bad in ("", "Intro without a position"):
+        try:
+            parse_tracklist(bad, "x")
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+async def test_own_records_without_discogs(db_path: Path) -> None:
+    api, _db = _api(db_path)
+    made = await _post(api, "api/records/own", OWN)
+    assert made.status == 200, made.payload
+    release_id = made.payload["release_id"]
+    assert release_id < 0
+    (record,) = (await _get(api, "api/records"))["records"]
+    assert (record["title"], record["own"], record["track_count"]) == ("Live At Home", True, 3)
+    full = await _get(api, f"api/records/{release_id}")
+    assert [(t["position"], t["artist"]) for t in full["tracks"]] == [
+        ("A1", "The Band Next Door"),
+        ("A2", "Guest Singer"),
+        ("B1", "The Band Next Door"),
+    ]
+    edited = await _post(api, f"api/records/{release_id}/edit", {**OWN, "title": "Live At Home!"})
+    assert edited.payload["release_id"] == release_id
+    assert (await _get(api, "api/records"))["records"][0]["title"] == "Live At Home!"
+    bad = await _post(api, "api/records/own", {**OWN, "tracklist": "no position here"})
+    assert bad.status == 400
+    assert (await _post(api, "api/records/7/delete")).status == 404  # a Discogs record: never
+    assert (await _post(api, f"api/records/{release_id}/delete")).status == 200
+    assert (await _get(api, "api/records"))["records"] == []
+
+
+async def test_discogs_never_removes_own_records(db_path: Path) -> None:
+    discogs = FakeDiscogs()
+    api, db = _api(db_path, discogs)
+    own = (await _post(api, "api/records/own", OWN)).payload["release_id"]
+    refreshed = await _post(api, "api/records/refresh")
+    assert refreshed.status == 200, refreshed.payload
+    assert (refreshed.payload["records"], refreshed.payload["tracklists"]) == (1, 1)
+    ids = {r["release_id"] for r in (await _get(api, "api/records"))["records"]}
+    assert ids == {7, own}
+    again = await _post(api, "api/records/7/refresh")
+    assert again.status == 200
+    assert discogs.requests.count("release 7") == 2
+    store = CollectionStore(db)
+    store.clear()  # the Discogs token removed
+    assert store.discogs_count() == 0
+    assert [t.title for t in store.tracklist(own)] == ["Opening", "Second Song", "Last One"]
+    assert (await _post(api, "api/records/7/refresh")).status == 404
+
+
+async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path) -> None:
+    api, db = _api(db_path)
+    release_id = (await _post(api, "api/records/own", OWN)).payload["release_id"]
+    track = db.upsert_track({"artist": "Karaoke Inc", "title": "Openin'"})
+    history = HistoryStore(db)
+    for passage, track_id in (("a" * 32, track), ("b" * 32, None)):
+        history.add(
+            PlayRecord(
+                passage_id=passage,
+                started_at=NOW - 60,
+                seconds=170.0,
+                track_id=track_id,
+                artist="Karaoke Inc",
+                title="Openin'",
+                via="Shazam",
+            )
+        )
+    linked = await _post(
+        api, f"api/tracks/{track}/link", {"release_id": release_id, "position": "A1"}
+    )
+    assert linked.status == 200, linked.payload
+    plays = {p["passage_id"]: p for p in (await _get(api, "api/history", before=str(NOW)))["plays"]}
+    assert (plays["a" * 32]["title"], plays["a" * 32]["position"]) == ("Opening", "A1")
+    assert plays["b" * 32]["title"] == "Openin'"  # another play, not of this learned track
+    assert (db.track_metadata(track) or {}).get("discogs_position") == "A1"
+    (record,) = (await _get(api, "api/records"))["records"]
+    assert record["learned_count"] == 1
+    one = await _post(
+        api, f"api/plays/{'b' * 32}/link", {"release_id": release_id, "position": "B1"}
+    )
+    assert one.status == 200
+    plays = {p["passage_id"]: p for p in (await _get(api, "api/history", before=str(NOW)))["plays"]}
+    assert (plays["b" * 32]["title"], plays["b" * 32]["album"]) == ("Last One", "Live At Home")
+    missing = await _post(
+        api, f"api/tracks/{track}/link", {"release_id": release_id, "position": "Z9"}
+    )
+    assert missing.status == 404
+    assert (await _post(api, f"api/tracks/{track}/link", {"release_id": None})).status == 200
+    assert "discogs_position" not in (db.track_metadata(track) or {})

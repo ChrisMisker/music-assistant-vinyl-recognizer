@@ -33,6 +33,56 @@ DISPLAY_MAX_AGE_HOURS = 6.0
 # under this state key prefix until the track plays again: see UnconfirmedPlay.
 _UNCONFIRMED_PREFIX = "unconfirmed:"
 
+# Records the user entered on the page (no Discogs needed) live in the same tables with a negative
+# release id: Discogs never lists, replaces or deletes them, and no 6-hour rule applies to them.
+OWN_FORMAT = "Own"
+MAX_OWN_TRACKS = 200
+_OWN_LINE = re.compile(
+    r"^\s*(?P<pos>[A-Za-z]{1,2}\d{1,3}[a-z]?|\d{1,3})[.):]?\s+(?P<rest>.+?)"
+    r"(?:\s+(?P<len>\d{1,2}:\d\d(?::\d\d)?))?\s*$"
+)
+
+
+def is_own(release_id: int) -> bool:
+    """Return whether a record was entered by the user (not from Discogs)."""
+    return release_id < 0
+
+
+def parse_tracklist(text: str, record_artist: str) -> list[tuple[str, str, str, float | None]]:
+    """
+    Parse a tracklist the user typed: one track per line, "A1 Title", "A1 Artist - Title 3:20".
+
+    Returns (position, artist, title, seconds); the record's artist when a line names none.
+    Raises ValueError naming the first line that cannot be read.
+    """
+    from .discogs import parse_duration  # noqa: PLC0415 - small helper, no import cycle
+
+    tracks: list[tuple[str, str, str, float | None]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        found = _OWN_LINE.match(line)
+        if found is None:
+            msg = f"line {number}: start with a position, e.g. A1 or 1, then the title"
+            raise ValueError(msg)
+        artist, sep, title = found["rest"].partition(" - ")
+        if not sep:
+            artist, title = record_artist, found["rest"]
+        position = found["pos"].upper() if found["pos"][0].isalpha() else found["pos"]
+        if position[-1].isalpha() and position[:-1][-1:].isdigit():
+            position = position[:-1] + position[-1].lower()  # "A1a"
+        tracks.append(
+            (position, artist.strip() or record_artist, title.strip(), parse_duration(found["len"]))
+        )
+    if not tracks:
+        msg = "add at least one track"
+        raise ValueError(msg)
+    if len(tracks) > MAX_OWN_TRACKS:
+        msg = f"at most {MAX_OWN_TRACKS} tracks"
+        raise ValueError(msg)
+    return tracks
+
+
 # separators between credited artists: "A & B", "A feat. B", "A, B", "A and B", "A x B"
 _ARTIST_SPLIT = re.compile(r"\s*(?:&|,|\+|/|\b(?:and|feat|featuring|ft|with|vs|x)\b\.?)\s*")
 
@@ -191,9 +241,9 @@ class CollectionStore:
 
     def clear(self) -> None:
         """Forget the cached collection and its sync state (another account, or Discogs off)."""
-        with self._db.transaction() as db:
-            db.execute("DELETE FROM discogs_tracks")
-            db.execute("DELETE FROM discogs_releases")
+        with self._db.transaction() as db:  # the user's own records stay
+            db.execute("DELETE FROM discogs_tracks WHERE release_id > 0")
+            db.execute("DELETE FROM discogs_releases WHERE release_id > 0")
             db.execute("DELETE FROM discogs_state")
 
     def replace_collection(self, items: list[CollectionItem]) -> tuple[int, int]:
@@ -203,7 +253,12 @@ class CollectionStore:
         Known releases keep their tracklist; releases no longer in the collection go, with it.
         """
         with self._db.transaction() as db:
-            known = {int(row[0]) for row in db.execute("SELECT release_id FROM discogs_releases")}
+            known = {
+                int(row[0])
+                for row in db.execute(
+                    "SELECT release_id FROM discogs_releases WHERE release_id > 0"
+                )
+            }
             wanted = {item.release_id for item in items}
             for item in items:
                 db.execute(
@@ -425,6 +480,89 @@ class CollectionStore:
                     (_unconfirmed_key(track), play.to_json()),
                 )
 
+    def has_release(self, release_id: int) -> bool:
+        """Return whether a record is in the cached collection (or the user's own records)."""
+        with self._db.transaction() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM discogs_releases WHERE release_id=?", (release_id,)
+                ).fetchone()
+                is not None
+            )
+
+    def discogs_count(self) -> int:
+        """Return how many Discogs releases are cached (the user's own records not counted)."""
+        with self._db.transaction() as db:
+            return int(
+                db.execute("SELECT COUNT(*) FROM discogs_releases WHERE release_id > 0").fetchone()[
+                    0
+                ]
+            )
+
+    def save_own_record(  # noqa: PLR0913, PLR0917 - one record's fields
+        self,
+        release_id: int | None,
+        title: str,
+        artist: str,
+        year: int | None,
+        cover_url: str | None,
+        tracks: list[tuple[str, str, str, float | None]],
+    ) -> int:
+        """Store a record the user entered (release_id None: a new one); return its id."""
+        from .discogs import DiscogsRelease, DiscogsTrack, side_of  # noqa: PLC0415
+
+        with self._db.transaction() as db:
+            if release_id is None:
+                lowest = db.execute("SELECT MIN(release_id) FROM discogs_releases").fetchone()[0]
+                release_id = min(-1, int(lowest or 0) - 1)
+            elif not is_own(release_id):
+                msg = "only your own records can be changed"
+                raise ValueError(msg)
+            db.execute(
+                "INSERT INTO discogs_releases(release_id, title, artist, year, formats_json,"
+                " cover_url, date_added) VALUES(?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(release_id) DO UPDATE SET title=excluded.title,"
+                " artist=excluded.artist, year=excluded.year, cover_url=excluded.cover_url",
+                (
+                    release_id,
+                    title,
+                    artist,
+                    year,
+                    json.dumps([OWN_FORMAT]),
+                    cover_url,
+                    time.strftime("%Y-%m-%d"),
+                ),
+            )
+        self.save_tracklist(
+            DiscogsRelease(
+                release_id,
+                title,
+                artist,
+                year,
+                (OWN_FORMAT,),
+                None,
+                tuple(DiscogsTrack(p, side_of(p), a, t, d) for p, a, t, d in tracks),
+            )
+        )
+        with self._db.transaction() as db:  # save_tracklist keeps a cover; this one may clear it
+            db.execute(
+                "UPDATE discogs_releases SET cover_url=? WHERE release_id=?",
+                (cover_url, release_id),
+            )
+        return release_id
+
+    def delete_own_record(self, release_id: int) -> bool:
+        """Delete a record the user entered; False when there is none with this id."""
+        if not is_own(release_id):
+            return False
+        with self._db.transaction() as db:
+            db.execute("DELETE FROM discogs_tracks WHERE release_id=?", (release_id,))
+            return bool(
+                db.execute(
+                    "DELETE FROM discogs_releases WHERE release_id=?", (release_id,)
+                ).rowcount
+            )
+
     def counts(self) -> tuple[int, int]:
         """Return (releases, tracks) cached."""
         with self._db.transaction() as db:
@@ -433,12 +571,14 @@ class CollectionStore:
         return int(releases), int(tracks)
 
 
-async def sync_collection(
+async def sync_collection(  # noqa: PLR0913 - the sync and its context
     client: DiscogsClient,
     store: CollectionStore,
     username: str | None,
     today: str,
     run_blocking: Callable[..., Awaitable[Any]],
+    *,
+    force: bool = False,
 ) -> SyncResult:
     """
     Bring the cached collection up to date, at most once per local day.
@@ -446,8 +586,11 @@ async def sync_collection(
     :param username: Whose collection to read; None = the token's own account.
     :param today: The local date as YYYY-MM-DD; a sync that completed today is not repeated.
     :param run_blocking: Runs a blocking store call off the event loop (e.g. asyncio.to_thread).
+    :param force: Read it now even when done today (the page's refresh button).
     """
     state = await run_blocking(store.state)
+    if force:
+        state = {k: v for k, v in state.items() if k != STATE_SYNCED_ON}
     if username is None and state.get(STATE_SYNCED_ON) == today and state.get(STATE_USERNAME):
         return SyncResult(skipped=True)  # own account, done today: not even an identity request
     try:
@@ -523,7 +666,7 @@ async def refresh_collection_list(
 
 
 async def refresh_for_display(
-    client: DiscogsClient,
+    client: DiscogsClient | None,
     store: CollectionStore,
     release_id: int,
     run_blocking: Callable[..., Awaitable[Any]],
@@ -535,9 +678,13 @@ async def refresh_for_display(
     Returns whether the cached copy may be shown now: True when it is fresh or was refreshed,
     False when it is too old and Discogs could not be reached (show the service's names then).
     """
+    if is_own(release_id):
+        return True  # the user's own record: no Discogs content
     age = await run_blocking(store.tracklist_age_hours, release_id)
     if age is not None and age < max_age_hours:
         return True
+    if client is None:
+        return False
     try:
         release = await client.release(release_id)
     except DiscogsError:
@@ -588,10 +735,10 @@ class RecordLookup:
     def __init__(
         self,
         store: CollectionStore,
-        client: DiscogsClient,
+        client: DiscogsClient | None,
         run_blocking: Callable[..., Awaitable[Any]],
     ) -> None:
-        """Answer from store; refresh a release through client before it is shown."""
+        """Answer from store; refresh a release through client before it is shown (None: own only)."""
         self._store = store
         self._client = client
         self._run_blocking = run_blocking
