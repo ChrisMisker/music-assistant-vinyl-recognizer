@@ -61,6 +61,16 @@ def test_summary_flags_a_wrong_local_hit_and_accidental_votes() -> None:
     report = "\n".join(regression.compare({"rec": folder}, None))
     assert "WRONG A - Song (live: B - Real)" in report
 
+    # the live log was wrong there: a correction makes the replay right ...
+    corrected = {("10:00:00", "B - Real"): "A - Song"}
+    [passage] = regression.summarize(lines, truth, corrections=corrected)
+    assert not passage.wrong
+    # ... and only for that passage start and live name
+    [passage] = regression.summarize(
+        lines, truth, corrections={("10:00:01", "B - Real"): "A - Song"}
+    )
+    assert passage.wrong
+
 
 def test_compare_lists_changed_passages(tmp_path: Path) -> None:
     regression = _module()

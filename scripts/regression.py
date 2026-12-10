@@ -19,6 +19,13 @@ difference is not automatically a regression: a deliberate change should change 
 is saved to debug-recordings/regression/<timestamp>-<commit>.json (git-ignored, like the
 recordings).
 
+A live log can be wrong itself (a false hit or a wrong service answer nobody noticed then): list
+those passages in debug-recordings/regression/truth-corrections.json, so the replay is judged
+against what really played. A list of
+{"folder": "20261127-182735", "at": "18:19:25", "live": "<what the live log said>",
+ "truth": "<what really played>", "note": "<how we know>"}; "at" is the passage start as the WRONG
+line prints it. A correction that no longer matches anything is reported, so stale ones show up.
+
 Gentle on the laptop: replays run at low priority (nice 15), one thread each, at most --jobs at a
 time, and macOS is kept awake (caffeinate) only while they run. All recordings take roughly
 15-25 minutes; plug in the charger for a full run.
@@ -50,6 +57,7 @@ sys.path.insert(0, str(ROOT))
 from vote_report import parse  # noqa: E402
 
 DEFAULT_RECORDINGS = ROOT / "debug-recordings"
+CORRECTIONS = DEFAULT_RECORDINGS / "regression" / "truth-corrections.json"
 REPLAY_OPTIONS = ["--oracle", "--postpone-audd"]
 NOISE_FLOOR = "learn"  # automatic silence detection from nothing, as shipped (0.12)
 FAST_START_SECONDS = 30  # as shipped (setting on by default)
@@ -189,8 +197,43 @@ def _same_track(folder: Path) -> Any:
     return same
 
 
-def summarize(lines: list[str], truth: Any, same: Any = None) -> list[PassageResult]:
-    """Turn replay log lines into passage results (truth kept only when it names another track)."""
+def load_corrections(path: Path = CORRECTIONS) -> dict[str, dict[tuple[str, str], str]]:
+    """Return the truth corrections per folder: (passage start, live name) -> what really played."""
+    if not path.exists():
+        return {}
+    corrections: dict[str, dict[tuple[str, str], str]] = {}
+    for entry in json.loads(path.read_text()):
+        corrections.setdefault(entry["folder"], {})[entry["at"], entry["live"]] = entry["truth"]
+    return corrections
+
+
+def unused_corrections(results: dict[str, FolderResult]) -> list[str]:
+    """Return a line per truth correction of a replayed folder that matched no passage start."""
+    lines: list[str] = []
+    for folder, corrections in load_corrections().items():
+        result = results.get(folder)
+        if result is None or result.error:
+            continue
+        starts = {p.start for p in result.passages}
+        lines.extend(
+            f"  truth correction not used (no passage starts there now): {folder} {at} {live}"
+            for at, live in corrections
+            if at not in starts
+        )
+    return lines
+
+
+def summarize(
+    lines: list[str],
+    truth: Any,
+    same: Any = None,
+    corrections: dict[tuple[str, str], str] | None = None,
+) -> list[PassageResult]:
+    """
+    Turn replay log lines into passage results (truth kept only when it names another track).
+
+    corrections: (passage start, live name) -> what really played, for a live log that was wrong.
+    """
     passages, _versions = parse(lines)
     results = []
     for p in passages:
@@ -198,6 +241,8 @@ def summarize(lines: list[str], truth: Any, same: Any = None) -> list[PassageRes
         known = None
         if truth is not None and p.track is not None and p.after is not None:
             known = truth(p.started + timedelta(seconds=p.after))
+            if known is not None and corrections:
+                known = corrections.get((f"{p.started:%H:%M:%S}", known), known)
             if known is not None and (known == p.track or (same and same(known, p.track))):
                 known = p.track
         results.append(
@@ -252,7 +297,10 @@ def replay(
         result.error = (done.stderr.strip().splitlines() or ["failed"])[-1]
         return result
     result.passages = summarize(
-        done.stdout.splitlines(keepends=True), _truths(folder), _same_track(folder)
+        done.stdout.splitlines(keepends=True),
+        _truths(folder),
+        _same_track(folder),
+        load_corrections().get(folder.name),
     )
     return result
 
@@ -351,7 +399,7 @@ def _passage_changes(
 ) -> list[str]:
     old = {p.start: p for p in before}
     new = {p.start: p for p in after}
-    lines = []
+    lines: list[str] = []
     for start in sorted(old.keys() | new.keys()):
         a, b = old.get(start), new.get(start)
         if a is None and b is not None:
@@ -493,6 +541,8 @@ def main() -> None:
     print(f"Baseline: {baseline_path.name if baseline_path else 'none (first run)'}")
     print()
     print("\n".join(compare(results, baseline, args.recent_since)))
+    for line in unused_corrections(results):
+        print(line)
     print()
     print("columns: pass(ages), local / AudD / none = how identified, calls = AudD calls,")
     print("med = median local time, wrong = named another track than live, acc = highest")
