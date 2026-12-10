@@ -1527,7 +1527,11 @@ class RecognitionEngine:
             self.gap.silence_seconds,
             passage.short_id,
             passage.seconds,
-            describe(passage.metadata) if passage.identified else "unidentified",
+            describe(passage.metadata)
+            if passage.identified
+            else f"predicted {passage.prediction.position} {passage.prediction.title}"
+            if passage.prediction is not None
+            else "unidentified",
         )
         if (
             passage.track_id is not None
