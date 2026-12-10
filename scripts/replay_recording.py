@@ -28,6 +28,7 @@ import asyncio
 import logging
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -192,6 +193,9 @@ def load_collection(db: FingerprintDatabase, path: Path) -> CollectionStore:
     from vinyl_recognizer.discogs import clean_name  # noqa: PLC0415
 
     store = CollectionStore(db)
+    if path.suffix in {".sqlite3", ".db"}:
+        _copy_collection(db, path)
+        return store
     for release_id, release in json.loads(path.read_text()).items():
         artist = ", ".join(clean_name(a) for a in release.get("artists") or [])
         tracks = tuple(
@@ -209,6 +213,22 @@ def load_collection(db: FingerprintDatabase, path: Path) -> CollectionStore:
     return store
 
 
+def _copy_collection(db: FingerprintDatabase, source: Path) -> None:
+    """Copy the cached Discogs collection (releases and tracklists) of another database."""
+    with sqlite3.connect(f"file:{source}?immutable=1", uri=True) as src:
+        releases = src.execute("SELECT * FROM discogs_releases").fetchall()
+        tracks = src.execute("SELECT * FROM discogs_tracks").fetchall()
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM discogs_tracks")
+        conn.execute("DELETE FROM discogs_releases")
+        if releases:
+            marks = ",".join("?" * len(releases[0]))
+            conn.executemany(f"INSERT INTO discogs_releases VALUES ({marks})", releases)  # noqa: S608
+        if tracks:
+            marks = ",".join("?" * len(tracks[0]))
+            conn.executemany(f"INSERT INTO discogs_tracks VALUES ({marks})", tracks)  # noqa: S608
+
+
 async def _replay(  # noqa: PLR0913 - the replay's whole setup
     files: list[Path],
     db: FingerprintDatabase,
@@ -221,7 +241,11 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
     if collection is not None:
         store = await asyncio.to_thread(load_collection, db, collection)
-        options = {**options, "records": RecordLookup(store, _NoDiscogs(), asyncio.to_thread)}  # type: ignore[arg-type]
+        options = {
+            **options,
+            "records": RecordLookup(store, _NoDiscogs(), asyncio.to_thread),  # type: ignore[arg-type]
+            "check_predictions": True,  # as shipped with Shazam (the default service)
+        }
     rate, channels = _segment_format(files[0])
     fmt = PcmFormat(rate, channels, 2, "s16le")
     start = datetime.strptime(files[0].name[:15], "%Y%m%d-%H%M%S")  # noqa: DTZ007

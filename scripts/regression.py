@@ -81,6 +81,7 @@ class PassageResult:
     audd_calls: int
     max_other_votes: int
     truth: str | None = None  # what the live log says played then (None: unknown)
+    record: str | None = None  # record context: predicted / confirmed / between / placed
 
     @property
     def wrong(self) -> bool:
@@ -104,6 +105,11 @@ class FolderResult:
             "passages": len(self.passages),
             "local": len(local),
             "audd": sum(1 for p in self.passages if p.via == "AudD"),
+            # shown from the record (Discogs runs): confirmed by length/neighbour/side end, named
+            # afterwards between two known tracks, or a service-named one placed on the record
+            "discogs": sum(1 for p in self.passages if p.via == "Discogs"),
+            "confirmed": sum(1 for p in self.passages if p.record in {"confirmed", "between"}),
+            "placed": sum(1 for p in self.passages if p.record == "placed"),
             "unidentified": sum(1 for p in self.passages if p.track is None),
             "audd_calls": sum(p.audd_calls for p in self.passages),
             "median_local_s": statistics.median(times) if times else None,
@@ -200,6 +206,7 @@ def summarize(lines: list[str], truth: Any, same: Any = None) -> list[PassageRes
                 seconds=p.seconds,
                 track=p.track,
                 via=p.via,
+                record=p.record,
                 after=p.after,
                 audd_calls=p.audd_calls,
                 max_other_votes=max(others, default=0),
@@ -214,8 +221,9 @@ def replay(
     fast_start: float = FAST_START_SECONDS,
     settings: tuple[str, ...] = (),
     noise_floor: str = NOISE_FLOOR,
+    collection: Path | None = None,
 ) -> FolderResult:
-    """Replay one folder at low priority and summarize it."""
+    """Replay one folder at low priority and summarize it (collection: with record context)."""
     command = [
         sys.executable,
         str(SCRIPTS / "replay_recording.py"),
@@ -226,6 +234,7 @@ def replay(
         "--fast-start",
         f"{fast_start:g}",
         *(arg for setting in settings for arg in ("--set", setting)),
+        *(("--collection", str(collection)) if collection is not None else ()),
     ]
     if shutil.which("caffeinate"):
         command = ["caffeinate", "-i", *command]  # keep macOS awake while this replay runs
@@ -265,6 +274,19 @@ def group_totals(
     return groups
 
 
+COMPARED = (
+    "local",
+    "audd",
+    "unidentified",
+    "audd_calls",
+    "wrong",
+    "max_other_votes",
+    "discogs",
+    "confirmed",
+    "placed",
+)
+
+
 def compare(
     current: dict[str, FolderResult],
     baseline: dict[str, FolderResult] | None,
@@ -285,7 +307,7 @@ def compare(
         now = result.totals()
         before = baseline.get(name) if baseline else None
         then = before.totals() if before and not before.error else None
-        keys = ("local", "audd", "unidentified", "audd_calls", "wrong", "max_other_votes")
+        keys = COMPARED
         diff = [f"{k} {then[k]}→{now[k]}" for k in keys if then and now[k] != then[k]]
         med = f"{now['median_local_s']:.0f}s" if now["median_local_s"] is not None else "-"
         note = ", ".join(diff) if diff else ("same" if then else "new")
@@ -304,7 +326,7 @@ def compare(
     out.append("")
     for label, now in group_totals(current, since):
         then = dict(group_totals(baseline, since)).get(label) if baseline else None
-        keys = ("local", "audd", "unidentified", "audd_calls", "wrong", "max_other_votes")
+        keys = COMPARED
         diff = [f"{k} {then[k]}→{now[k]}" for k in keys if then and now[k] != then[k]]
         med = f"{now['median_local_s']:.0f}s" if now["median_local_s"] is not None else "-"
         out.append(
@@ -417,18 +439,34 @@ def main() -> None:
         help="experiment: override an engine constant (as replay_recording.py --set); a run with "
         "overrides is saved with a tag and never becomes the default baseline",
     )
+    parser.add_argument(
+        "--collection",
+        type=Path,
+        metavar="JSON|DB",
+        help="with record context: a Discogs collection (replay_recording.py's JSON, or a "
+        "database holding one, e.g. the newest fingerprints.sqlite3); saved with the tag "
+        "'-discogs' and compared with the last such run (users without Discogs: run without)",
+    )
     args = parser.parse_args()
     tag = "" if args.noise_floor == NOISE_FLOOR else f"-set-nf{args.noise_floor}"
     tag += "" if args.fast_start == FAST_START_SECONDS else f"-fs{args.fast_start:g}"
     if args.set:
         tag += "-set-" + "-".join(re.sub(r"[^A-Za-z0-9.]+", "", s) for s in args.set)
+    if args.collection is not None:
+        tag += "-discogs"
 
     folders = recording_folders(args.recordings, args.only)
     if not folders:
         sys.exit(f"no recordings in {args.recordings}")
     runs = args.recordings / "regression"
     previous = (
-        sorted(p for p in runs.glob("*.json") if "-fs" not in p.stem and "-set-" not in p.stem)
+        sorted(
+            p
+            for p in runs.glob("*.json")
+            if "-fs" not in p.stem
+            and "-set-" not in p.stem
+            and ("-discogs" in p.stem) == (args.collection is not None)
+        )
         if runs.exists()
         else []
     )
@@ -439,7 +477,9 @@ def main() -> None:
     began = time.monotonic()
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         jobs = pool.map(
-            lambda folder: replay(folder, args.fast_start, tuple(args.set), args.noise_floor),
+            lambda folder: replay(
+                folder, args.fast_start, tuple(args.set), args.noise_floor, args.collection
+            ),
             folders,
         )
         replayed = dict(zip(folders, jobs, strict=True))

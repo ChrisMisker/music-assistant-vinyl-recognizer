@@ -3830,11 +3830,11 @@ class RecognitionEngine:
         """Learn an unidentified passage between the tracks before and after it on the record."""
         assert play.kept is not None  # only unidentified plays with windows wait here
         self.logger.info(
-            "RECORD CONTEXT: unidentified passage %s lies between %s and the track after it: it "
-            "is %s %s (found from passage %s)",
+            "RECORD CONTEXT: unidentified passage %s lies between the track before it and the track "
+            "after it: it is %s %s - %s (found from passage %s)",
             play.passage.short_id,
-            "the track before it",
             track.position,
+            track.artist,
             track.title,
             source_id,
         )

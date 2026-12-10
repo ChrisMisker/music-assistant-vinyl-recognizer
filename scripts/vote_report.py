@@ -28,6 +28,15 @@ LOCAL = re.compile(
 AUDD_ATTEMPT = re.compile(r"(?:AudD|Shazam|Shazam \+ AudD) attempt \d+/\d+ .*\(passage (\w{8})\)")
 AUDD_HIT = re.compile(r"(?:AudD|Shazam) HIT: (.*) \(passage (\w{8}), attempt \d+\)")
 IDENTIFIED = re.compile(r"Identified (.*) via (\w+) after (\d+)s \(passage (\w{8})")
+# record context (Discogs): shown from the record, confirmed later, or named afterwards
+PREDICTED = re.compile(
+    r"RECORD CONTEXT: predicted \S+ (.+?) on .+ \(passage (\w{8}); not confirmed"
+)
+CONFIRMED = re.compile(r"RECORD CONTEXT: confirmed \S+ .+ \(ended at .*\(passage (\w{8})\)")
+BETWEEN = re.compile(
+    r"RECORD CONTEXT: unidentified passage (\w{8}) lies between .*: it is \S+ (.+?) \(found"
+)
+PLACED = re.compile(r"RECORD CONTEXT: .+ after all: .*\(passage (\w{8}), found from")
 LOADED = re.compile(r"AudD \+ Local Fingerprints v([\d.]+):")
 MIN_PASSAGE_SECONDS = 12
 
@@ -54,6 +63,7 @@ class Passage:
     after: int | None = None
     audd_calls: int = 0
     candidates: list[Candidate] = field(default_factory=list)
+    record: str | None = None  # predicted / confirmed / between / placed (record context)
 
 
 @dataclass
@@ -81,12 +91,29 @@ class Log:
             if passage := self.passages.get(identified.group(4)):
                 passage.track, passage.via = identified.group(1), identified.group(2)
                 passage.after = int(identified.group(3))
+        elif record := _record_context(text):
+            self._record(when, *record)
         elif hit := AUDD_HIT.search(text):
             # logs from before v0.7 have no "Identified" line
             passage = self.passages.get(hit.group(2))
             if passage and passage.track is None:
                 passage.track, passage.via = hit.group(1), "AudD"
                 passage.after = _seconds(passage, when)
+
+    def _record(self, when: datetime, kind: str, passage_id: str, track: str | None) -> None:
+        passage = self.passages.get(passage_id)
+        if passage is None:
+            return
+        if kind in {"predicted", "between"} and passage.track is None and track is not None:
+            passage.track, passage.via = track, "Discogs"
+            passage.after = _seconds(passage, when) if kind == "predicted" else passage.seconds
+        if kind == "predicted":
+            passage.record = passage.record or kind
+        elif kind == "confirmed":
+            if passage.record in {None, "predicted"}:
+                passage.record = kind
+        else:
+            passage.record = kind
 
     def _local(self, when: datetime, local: re.Match[str]) -> None:
         passage = self.passages.get(local.group(6))
@@ -98,6 +125,19 @@ class Log:
         )
         if local.group(1) == "HIT" and passage.track is None:  # also covers pre-v0.7 logs
             passage.track, passage.via, passage.after = local.group(2), "local", after
+
+
+def _record_context(text: str) -> tuple[str, str, str | None] | None:
+    """Return (kind, passage id, track) of a record context line, or None."""
+    if found := PREDICTED.search(text):
+        return "predicted", found.group(2), found.group(1)
+    if found := CONFIRMED.search(text):
+        return "confirmed", found.group(1), None
+    if found := BETWEEN.search(text):
+        return "between", found.group(1), found.group(2)
+    if found := PLACED.search(text):
+        return "placed", found.group(1), None
+    return None
 
 
 def _seconds(passage: Passage, when: datetime) -> int:
