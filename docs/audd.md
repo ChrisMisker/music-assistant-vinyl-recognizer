@@ -3,7 +3,7 @@
 AudD is a commercial recognition service with an official API. It is **optional**: by default
 [Shazam](shazam.md) identifies new music for free. An AudD token is useful
 
-- **as a backup next to Shazam:** AudD then only gets a sample when Shazam does not know a track or
+- **next to Shazam:** AudD then only gets a sample when Shazam does not know a track or
   refuses, at most one request per 90 seconds. Every request is answered, so new tracks are named
   sooner when Shazam is turning requests away, and AudD knows some recordings Shazam doesn't;
 - **instead of Shazam** (turn off *Use Shazam*), if you prefer an official, paid API.

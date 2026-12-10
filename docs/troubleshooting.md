@@ -1,8 +1,7 @@
 # Troubleshooting
 
 The provider logs what it does and why at INFO level, in the Music Assistant log. Lines about the
-recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (Shazam first, AudD as
-the backup); below they are written as `AudD`.
+recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (Shazam first, then AudD); below they are written as `AudD`.
 
 | Log line | Meaning |
 |---|---|
@@ -30,7 +29,7 @@ the backup); below they are written as `AudD`.
 | `AudD sample has … stream hole(s)` | The stream had many short dropouts: the provider waits once for a cleaner sample (or sends it anyway). |
 | `Asking AudD whether … has ended` | After a needle drop, AudD's position said the track has ended: AudD is asked once more (up to 3 tries). |
 | `AudD names … from …s: … was a needle drop and ended there` | That check found the next track: the track change is made where it began. |
-| `Recognized … locally from …s, where AudD's first timecode said … would end` | The same check, done locally: the next track was recognized at the end AudD's position implied, without asking AudD (from 1.0). |
+| `Recognized … locally from …s, where AudD's first timecode said … would end` | The same check, done locally: the next track was recognized at the end AudD's position implied, without asking AudD. |
 | `Local end check: … plays here, but from …s, not near the end …` | A known track was found after the implied end, but at a position that does not fit a needle drop: ignored. |
 | `The gap at …s fits the end AudD's timecode implied` | After a needle drop, the silence came where AudD's position said the track would end: the position was right and is stored. |
 | `Track …: observed length …s noted` / `… adopted` | A track's length was measured on your record; once two measurements agree it replaces AudD's length (needed on records without silence between tracks). |
@@ -51,7 +50,7 @@ the audio input, or in the VBAN Receiver settings; on by default), that it is no
 that music is above the silence threshold (the `audio resumed at … dBFS`
 log line shows the level; the `Analysis started` line shows the thresholds).
 
-If recognition is suddenly slow (AudD only after 40 s or more, few `LOCAL` lines), check whether
+If recognition is suddenly slow (the service only after 40 s or more, few `LOCAL` lines), check whether
 your Home Assistant host is busy: another add-on compiling or updating (ESPHome firmware
 updates, for example) or a full memory/swap slows down the fingerprinting, which runs at low
 priority so that playback never suffers. It recovers by itself once the host is quiet again.

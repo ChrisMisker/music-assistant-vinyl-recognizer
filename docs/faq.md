@@ -13,8 +13,8 @@ mastering of the same song can be recognized more slowly (see [Limitations](limi
 
 **Shazam is slow, or names nothing for a while.** Shazam limits how often one internet address
 may ask and sometimes turns requests away for up to an hour. Learned tracks are still recognized
-locally. Other software on your network that uses Shazam shares that limit. An AudD token as a
-backup names new tracks meanwhile; see [Shazam](shazam.md).
+locally. Other software on your network that uses Shazam shares that limit. With an AudD token as
+well, AudD names new tracks meanwhile; see [Shazam](shazam.md).
 
 **Should I use Shazam, AudD or both?** Shazam alone is free and fine for most. Add AudD (paid) if
 Shazam's pauses bother you or it misses many of your records. Use AudD alone if you prefer an

@@ -1,8 +1,8 @@
 # What to expect
 
 Recognition is not instant: the provider needs to hear a piece of each track first. Measured on a
-real turntable (November and December 2026, dozens of record sides, with the predecessor
-*Audio Recognizer* and AudD; Shazam was added in December 2026):
+real turntable (November and December 2026, dozens of record sides; new music identified by
+AudD, Shazam was measured separately):
 
 | Situation | Title appears after | Requests to a service |
 |---|---|---|
@@ -14,7 +14,7 @@ real turntable (November and December 2026, dozens of record sides, with the pre
 
 **Honest notes:** services know some recordings only in parts, and how fast they answer differs
 per record. Shazam sometimes refuses for a while (up to an hour in our tests); then new tracks are
-named late or not at all on that play, unless an AudD token is set as a backup. A track no service
+named late or not at all on that play, unless AudD is set up as well. A track no service
 identifies is never learned (unless Discogs predicted and confirmed it), so it won't be recognized
 locally either. An unstable connection between the turntable input and Music Assistant (audio
 dropouts) costs recognitions too.

@@ -9,7 +9,7 @@ record it is recognized **on your own server**, without asking any online servic
 
 > **A recognition service discovers. Local fingerprints remember. Music Assistant displays.**
 
-> **Status: beta (0.1.0, the successor of *Audio Recognizer: AudD + Local Fingerprints*).**
+> **Status: beta (0.1.0, first release).**
 > Developed and tested on many hours of real vinyl on one setup. Feedback is very welcome.
 >
 > **It requires Music Assistant 2.11 or later** (until 2.11.0 is out: the 2.11 beta or Nightly).
@@ -17,8 +17,8 @@ record it is recognized **on your own server**, without asking any online servic
 ## Why this recognizer
 
 - **Free by default, nothing to fill in.** New music is identified by **Shazam**, without an
-  account. **AudD** (paid) can be added as a backup, and **Discogs** (free) as your record shelf;
-  both are optional.
+  account. **AudD** (paid, official API) can be used next to Shazam or instead of it, and
+  **Discogs** (free) as your record shelf; both are optional.
 - **It remembers your records.** Every identified track is learned with the provider's own
   fingerprints. Next time it is recognized locally, usually within 4 to 20 seconds, with no request
   to any service, also when the service is down or refuses.
@@ -34,20 +34,6 @@ record it is recognized **on your own server**, without asking any online servic
   Assistant's main loop.
 - **Privacy:** no audio goes to Shazam (only a fingerprint), records you've played before are not
   sent anywhere, no telemetry. Details under [Privacy](#privacy).
-
-## What's new
-
-**0.1.0** (not released yet)
-- First version of Vinyl Recognizer, the successor of *Audio Recognizer: AudD + Local
-  Fingerprints* 0.13. It starts with an empty database: your records are learned again as you
-  play them.
-- **Shazam** identifies new music for free; **AudD** is optional, as a backup.
-- **Discogs** (optional): the names and covers of your own records, and the next track on the side
-  shown at once.
-- **Simpler settings:** only the services on the normal page; every live input that allows audio
-  analysis is recognized (choosing inputs is an advanced setting).
-
-All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## How it works
 
@@ -89,7 +75,8 @@ Music Assistant installation:
 3. Go to the **Audio analysis** tab, find **Vinyl Recognizer** (marked *Community* and *Beta*) and
    choose **Add**.
 4. That's it: Shazam is on by default. Optionally enter a **Discogs token** for the names and
-   covers of your own records, and an **AudD token** as a backup. Every live input that allows
+   covers of your own records, and an **AudD token** (next to Shazam, or turn Shazam off to use
+   AudD alone). Every live input that allows
    audio analysis is recognized (*Allow analysis of the audio input* in the input's own settings,
    on by default); to recognize only your turntable, choose it under *Only recognize these audio
    sources* (advanced).
