@@ -6,10 +6,10 @@ import random
 
 import pytest
 
-from audd_local_recognizer import engine as eng
-from audd_local_recognizer.database import MatchRow
-from audd_local_recognizer.engine import TimelineEvidence
-from audd_local_recognizer.fingerprints import DENSITY_DIVISOR, density_subset
+from vinyl_recognizer import engine as eng
+from vinyl_recognizer.database import MatchRow
+from vinyl_recognizer.engine import TimelineEvidence
+from vinyl_recognizer.fingerprints import DENSITY_DIVISOR, density_subset
 
 
 def _reference_clusters(

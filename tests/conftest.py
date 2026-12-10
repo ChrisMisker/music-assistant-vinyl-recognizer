@@ -22,13 +22,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from audd_local_recognizer import engine as eng
-from audd_local_recognizer import speed_calibration as calibration_module
-from audd_local_recognizer.database import FingerprintDatabase
-from audd_local_recognizer.engine import GapSettings, RecognitionEngine
-from audd_local_recognizer.fingerprints import Fingerprints, PcmFormat
-from audd_local_recognizer.noise_floor import NoiseFloor
-from audd_local_recognizer.speed_calibration import SpeedCalibration
+from vinyl_recognizer import engine as eng
+from vinyl_recognizer import speed_calibration as calibration_module
+from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.engine import GapSettings, RecognitionEngine
+from vinyl_recognizer.fingerprints import Fingerprints, PcmFormat
+from vinyl_recognizer.noise_floor import NoiseFloor
+from vinyl_recognizer.speed_calibration import SpeedCalibration
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -305,7 +305,7 @@ def db_path(tmp_path: Path) -> Path:
 @pytest.fixture
 def logger() -> logging.Logger:
     """Return the test logger (captured by caplog)."""
-    return logging.getLogger("test.audd_local_recognizer")
+    return logging.getLogger("test.vinyl_recognizer")
 
 
 @pytest.fixture

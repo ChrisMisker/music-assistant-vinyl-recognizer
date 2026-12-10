@@ -22,7 +22,7 @@ IDS="$*"
 resolve_container
 resolve_runtime
 DB="$MA_DATA_DIR/$PACKAGE/fingerprints.sqlite3"
-[[ "$DB" == */audd_local_recognizer/fingerprints.sqlite3 ]] || die "refusing database $DB"
+[[ "$DB" == */vinyl_recognizer/fingerprints.sqlite3 ]] || die "refusing database $DB"
 
 container_py() { remote "$DOCKER exec -i '$MA_CONTAINER' '$CONTAINER_PY' -" "$@"; }
 

@@ -22,5 +22,5 @@ done
 
 resolve_container
 remote "$DOCKER logs --since '$SINCE' '$MA_CONTAINER' 2>&1" \
-  | grep -iE 'AudD \+ Local|audd_local_recognizer' \
+  | grep -iE 'AudD \+ Local|vinyl_recognizer' \
   | (cd "$REPO_ROOT" && uv run --quiet python scripts/vote_report.py)

@@ -1,7 +1,7 @@
 # Disk space
 
 The local fingerprint database lives on your Music Assistant server, in
-`audd_local_recognizer/fingerprints.sqlite3` in its data folder (`/data` in the Home Assistant
+`vinyl_recognizer/fingerprints.sqlite3` in its data folder (`/data` in the Home Assistant
 add-on). **It grows as you play new music, and it can grow quickly**:
 
 - each play of a ~3-minute track adds roughly **0.5 MB**;

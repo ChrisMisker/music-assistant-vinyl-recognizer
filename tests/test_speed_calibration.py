@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from audd_local_recognizer import speed_calibration as sc
-from audd_local_recognizer.audd_client import AudDNoMatch
-from audd_local_recognizer.speed_calibration import (
+from vinyl_recognizer import speed_calibration as sc
+from vinyl_recognizer.audd_client import AudDNoMatch
+from vinyl_recognizer.speed_calibration import (
     CALIBRATED,
     TENTATIVE,
     UNCALIBRATED,

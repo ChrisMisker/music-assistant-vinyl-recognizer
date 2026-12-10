@@ -39,8 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from regression import RECENT_SINCE, recording_folders
 
-from audd_local_recognizer.database import track_key
-from audd_local_recognizer.fingerprints import PcmFormat, pcm_to_wav
+from vinyl_recognizer.database import track_key
+from vinyl_recognizer.fingerprints import PcmFormat, pcm_to_wav
 
 ROOT = Path(__file__).resolve().parents[1] / "debug-recordings"
 SAMPLE_SECONDS = 12
@@ -124,7 +124,7 @@ def _current_keys() -> set[str]:
     """Return the track keys and aliases in the newest DB snapshot (deleted wrong names drop out)."""
     import sqlite3  # noqa: PLC0415
 
-    from audd_local_recognizer.database import ALIASES  # noqa: PLC0415
+    from vinyl_recognizer.database import ALIASES  # noqa: PLC0415
 
     snapshot = max(ROOT.glob("[0-9]*-[0-9]*/fingerprints.sqlite3"))
     keys: set[str] = set()

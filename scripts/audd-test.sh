@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, ".")
-from audd_local_recognizer.fingerprints import change_speed
+from vinyl_recognizer.fingerprints import change_speed
 
 speeds = [float(s) for s in sys.argv[1].split(",") if s.strip()]
 limit = int(sys.argv[2])
@@ -73,7 +73,7 @@ SETTINGS="$MA_DATA_DIR/settings.json"
 import asyncio, base64, json
 import aiohttp
 from cryptography.fernet import Fernet
-from music_assistant.providers.audd_local_recognizer.audd_client import (
+from music_assistant.providers.vinyl_recognizer.audd_client import (
     AudDClient, AudDError, AudDNoMatch,
 )
 

@@ -1,0 +1,15 @@
+{
+  "type": "audio_analysis",
+  "domain": "vinyl_recognizer",
+  "stage": "beta",
+  "name": "Vinyl Recognizer",
+  "description": "Your records, recognized and remembered. Recognizes the records you play on your turntable and shows title, artist, album, artwork and the track's length and position. Every track it identifies is learned locally, so the next time it is recognized on your own server, without sending anything. New tracks are identified by AudD (a paid service with a free trial; API token required): a short sample of an unknown track is sent to it, and once per track a sample to learn a missing length or position.",
+  "codeowners": [
+    "@ChrisMisker"
+  ],
+  "requirements": [
+    "scipy==1.18.1"
+  ],
+  "documentation": "https://github.com/ChrisMisker/music-assistant-vinyl-recognizer#readme",
+  "multi_instance": false
+}

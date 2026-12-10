@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from audd_local_recognizer.database import FingerprintDatabase
-from audd_local_recognizer.snapshots import DatabaseSnapshots
+from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.snapshots import DatabaseSnapshots
 
 if TYPE_CHECKING:
     from pathlib import Path

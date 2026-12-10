@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
-PREFIX = "2026-11-19 {} INFO (MainThread) [music_assistant.audd_local_recognizer] "
+PREFIX = "2026-11-19 {} INFO (MainThread) [music_assistant.vinyl_recognizer] "
 
 
 def _module() -> Any:
@@ -80,7 +80,7 @@ def test_compare_lists_changed_passages(tmp_path: Path) -> None:
 def test_truth_uses_its_own_session_and_the_track_key_rules(tmp_path: Path) -> None:
     """An earlier session's open last passage and an edition suffix are no WRONG."""
     regression = _module()
-    head = "INFO (MainThread) [music_assistant.audd_local_recognizer] "
+    head = "INFO (MainThread) [music_assistant.vinyl_recognizer] "
     (tmp_path / "20261119-100000.log").write_text(
         f"2026-11-19 10:00:01.000 {head}Passage aaaaaaaa started (stream started)\n"
         f"2026-11-19 10:00:25.000 {head}Identified A - Old via AudD after 24s "

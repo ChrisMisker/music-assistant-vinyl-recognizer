@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from audd_local_recognizer.engine import GapDetector, GapEvent, GapSettings
-from audd_local_recognizer.noise_floor import (
+from vinyl_recognizer.engine import GapDetector, GapEvent, GapSettings
+from vinyl_recognizer.noise_floor import (
     DEFAULT_FLOOR_DBFS,
     MAX_RUNS,
     MIN_RUNS,

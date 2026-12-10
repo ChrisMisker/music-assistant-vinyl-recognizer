@@ -25,7 +25,7 @@ TITLE="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$3")"
 resolve_container
 resolve_runtime
 DB="$MA_DATA_DIR/$PACKAGE/fingerprints.sqlite3"
-[[ "$DB" == */audd_local_recognizer/fingerprints.sqlite3 ]] || die "refusing database $DB"
+[[ "$DB" == */vinyl_recognizer/fingerprints.sqlite3 ]] || die "refusing database $DB"
 
 container_py() { remote "$DOCKER exec -i '$MA_CONTAINER' '$CONTAINER_PY' -" "$@"; }
 
@@ -33,7 +33,7 @@ container_py() { remote "$DOCKER exec -i '$MA_CONTAINER' '$CONTAINER_PY' -" "$@"
 rename() {
   container_py <<PY
 import json, sqlite3
-from music_assistant.providers.audd_local_recognizer.database import ALIASES, track_key
+from music_assistant.providers.vinyl_recognizer.database import ALIASES, track_key
 mode, track_id, artist, title = "$1", $ID, $ARTIST, $TITLE
 uri = "file:$DB" + ("?mode=ro" if mode == "check" else "")
 db = sqlite3.connect(uri, uri=True)

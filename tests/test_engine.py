@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 
-from audd_local_recognizer import engine as eng
-from audd_local_recognizer.audd_client import AudDError, AudDNoMatch
-from audd_local_recognizer.database import MatchRow
-from audd_local_recognizer.engine import (
+from tests.conftest import PLAYING, metadata_for, music, silence
+from vinyl_recognizer import engine as eng
+from vinyl_recognizer.audd_client import AudDError, AudDNoMatch
+from vinyl_recognizer.database import MatchRow
+from vinyl_recognizer.engine import (
     Decision,
     GapDetector,
     GapEvent,
@@ -21,8 +22,7 @@ from audd_local_recognizer.engine import (
     MatchConfirmer,
     TimelineEvidence,
 )
-from audd_local_recognizer.fingerprints import QueryMatch
-from tests.conftest import PLAYING, metadata_for, music, silence
+from vinyl_recognizer.fingerprints import QueryMatch
 
 GAP = 3  # seconds of silence between tracks (min gap is 2 s)
 LIFT = 6  # seconds without music when the needle is lifted and put down again
@@ -1926,7 +1926,7 @@ async def test_a_needle_drop_into_a_known_track_without_a_stored_start_asks_audd
     make_harness: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Live 2026-11-28: Father Figure after a needle drop, its end expected minutes late."""
-    from audd_local_recognizer.database import SONG_STARTS  # noqa: PLC0415
+    from vinyl_recognizer.database import SONG_STARTS  # noqa: PLC0415
 
     caplog.set_level(logging.INFO)
     monkeypatch.setattr(eng, "POSITION_CHECK_DELAY_SECONDS", 24.0)
@@ -1953,7 +1953,7 @@ async def test_a_needle_drop_into_a_known_track_without_a_stored_start_asks_audd
 async def test_the_position_is_asked_once_then_stored_for_later_plays(
     make_harness: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from audd_local_recognizer.database import SONG_STARTS  # noqa: PLC0415
+    from vinyl_recognizer.database import SONG_STARTS  # noqa: PLC0415
 
     monkeypatch.setattr(eng, "POSITION_CHECK_DELAY_SECONDS", 24.0)
     first = make_harness(durations=LONG)
@@ -1980,7 +1980,7 @@ async def test_the_position_is_asked_once_then_stored_for_later_plays(
 
 async def test_an_untrusted_position_answer_is_not_asked_again(make_harness: Any) -> None:
     """Live 2026-11-28 on the beta: Just The Way You Are asked AudD twice on every play."""
-    from audd_local_recognizer.database import SONG_STARTS  # noqa: PLC0415
+    from vinyl_recognizer.database import SONG_STARTS  # noqa: PLC0415
 
     first = make_harness(durations=LONG)
     await first.play(1, 200)

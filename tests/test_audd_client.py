@@ -6,7 +6,7 @@ from typing import Any, Self
 
 import pytest
 
-from audd_local_recognizer.audd_client import (
+from vinyl_recognizer.audd_client import (
     AudDClient,
     AudDError,
     AudDNoMatch,

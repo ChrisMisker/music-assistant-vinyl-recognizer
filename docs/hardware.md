@@ -72,4 +72,4 @@ an ESP32 with an I2S ADC board for an analog line input. Not tested by the devel
   switching players starts a new analysis session. That is normal: the track is recognized again
   within seconds.
 - Tested hardware is listed above; reports of other devices that work (or don't) are welcome in
-  the [issues](https://github.com/ChrisMisker/music-assistant-audd-local-recognizer/issues).
+  the [issues](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/issues).

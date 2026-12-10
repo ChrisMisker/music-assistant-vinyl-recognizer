@@ -72,7 +72,7 @@ def _replay_module() -> Any:
 
 def test_oracle_answers_with_timecode_and_duration_from_a_session_log(tmp_path: Path) -> None:
     log = tmp_path / "20261118-080000.log"
-    prefix = "INFO (MainThread) [music_assistant.audd_local_recognizer]"
+    prefix = "INFO (MainThread) [music_assistant.vinyl_recognizer]"
     log.write_text(
         f"2026-11-18 08:00:00.000 {prefix} Passage abcdef12 started (stream started)\n"
         f"2026-11-18 08:00:24.000 {prefix} Identified A - T via AudD after 24s "
@@ -93,7 +93,7 @@ def test_oracle_answers_with_timecode_and_duration_from_a_session_log(tmp_path: 
 def test_oracle_uses_the_logged_song_start_and_the_stream_start(tmp_path: Path) -> None:
     """A song that began before its passage, and a passage started before the log did."""
     log = tmp_path / "20261119-111840.log"
-    prefix = "INFO (MainThread) [music_assistant.audd_local_recognizer]"
+    prefix = "INFO (MainThread) [music_assistant.vinyl_recognizer]"
     log.write_text(
         f"2026-11-19 11:18:40.000 {prefix} Recording the input of session s to /data "
         "(300 of 300 minutes left); provider v0.9, source 48000Hz/2ch/f32le, "

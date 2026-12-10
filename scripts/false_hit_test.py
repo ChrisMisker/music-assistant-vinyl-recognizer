@@ -45,8 +45,8 @@ from replay_recording import (  # noqa: E402
     _segment_format,
 )
 
-from audd_local_recognizer import engine as eng  # noqa: E402
-from audd_local_recognizer.fingerprints import (  # noqa: E402
+from vinyl_recognizer import engine as eng  # noqa: E402
+from vinyl_recognizer.fingerprints import (  # noqa: E402
     DENSITY_DIVISOR,
     PANAKO_FRAME_SECONDS,
     PcmFormat,

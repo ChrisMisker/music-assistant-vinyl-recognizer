@@ -61,9 +61,9 @@ BUDGETS_MS = {
 def _package() -> tuple[Any, Any, Any]:
     """Import the installed provider (in MA) or the local package (on the Mac)."""
     repo = Path(__file__).resolve().parent.parent if "__file__" in globals() else None
-    if repo is not None and (repo / "audd_local_recognizer").is_dir():
+    if repo is not None and (repo / "vinyl_recognizer").is_dir():
         sys.path.append(str(repo))
-    for base in ("music_assistant.providers.audd_local_recognizer", "audd_local_recognizer"):
+    for base in ("music_assistant.providers.vinyl_recognizer", "vinyl_recognizer"):
         try:
             fingerprints = importlib.import_module(f"{base}.fingerprints")
             database = importlib.import_module(f"{base}.database")
@@ -71,7 +71,7 @@ def _package() -> tuple[Any, Any, Any]:
         except ModuleNotFoundError:
             continue
         return fingerprints, database, provider_version
-    msg = "audd_local_recognizer not found (run inside the MA container or the repo)"
+    msg = "vinyl_recognizer not found (run inside the MA container or the repo)"
     raise SystemExit(msg)
 
 

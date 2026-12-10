@@ -157,7 +157,7 @@ def _truths(folder: Path) -> Any:
 
 def _same_track(folder: Path) -> Any:
     """Return a function (name, name -> bool) that applies the DB's key rules and aliases."""
-    from audd_local_recognizer.database import ALIASES, track_key  # noqa: PLC0415
+    from vinyl_recognizer.database import ALIASES, track_key  # noqa: PLC0415
 
     def key(label: str) -> str:
         artist, _, title = label.partition(" - ")

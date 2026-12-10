@@ -39,7 +39,7 @@ resolve_container
 resolve_runtime
 REC_DIR="$MA_DATA_DIR/$PACKAGE/recordings"
 DB="$MA_DATA_DIR/$PACKAGE/fingerprints.sqlite3"
-[[ "$REC_DIR" == */audd_local_recognizer/recordings ]] || die "refusing recordings dir $REC_DIR"
+[[ "$REC_DIR" == */vinyl_recognizer/recordings ]] || die "refusing recordings dir $REC_DIR"
 
 log "Looking for finished recording sessions on $MA_CONTAINER (idle >= ${IDLE_MINUTES} min)"
 names="$(remote "$DOCKER exec -i '$MA_CONTAINER' '$CONTAINER_PY' -" <<PY

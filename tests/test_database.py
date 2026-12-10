@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from audd_local_recognizer import database
-from audd_local_recognizer.database import (
+from vinyl_recognizer import database
+from vinyl_recognizer.database import (
     SCHEMA_VERSION,
     DatabaseStats,
     FingerprintDatabase,
@@ -588,7 +588,7 @@ def test_play_coverage_counts_positioned_plays_per_song_bucket(db_path: Path) ->
 
 def test_a_dash_suffix_and_the_same_suffix_in_brackets_are_one_track() -> None:
     """AudD named Father Figure 'Father Figure (live)' where the track was 'Father Figure - Live'."""
-    from audd_local_recognizer.database import track_key  # noqa: PLC0415
+    from vinyl_recognizer.database import track_key  # noqa: PLC0415
 
     dash = track_key({"artist": "George Michael", "title": "Father Figure - Live"})
     brackets = track_key({"artist": "George Michael", "title": "Father Figure (live)"})

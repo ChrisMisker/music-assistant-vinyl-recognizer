@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from audd_local_recognizer import debug_samples
-from audd_local_recognizer.debug_samples import write_debug_sample
+from vinyl_recognizer import debug_samples
+from vinyl_recognizer.debug_samples import write_debug_sample
 
 if TYPE_CHECKING:
     from pathlib import Path

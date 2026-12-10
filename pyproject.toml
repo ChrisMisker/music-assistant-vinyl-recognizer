@@ -1,11 +1,11 @@
 [project]
-name = "music-assistant-audd-local-recognizer"
-version = "0.13.0"
-description = "Music Assistant audio-analysis provider: AudD discovery + local Panako fingerprints"
+name = "music-assistant-vinyl-recognizer"
+version = "0.1.0"
+description = "Music Assistant audio-analysis provider: recognizes the records you play, learns them locally"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
-# Runtime requirements are declared in audd_local_recognizer/manifest.json (MA installs them).
+# Runtime requirements are declared in vinyl_recognizer/manifest.json (MA installs them).
 dependencies = ["scipy==1.18.1"]
 
 [dependency-groups]
@@ -104,7 +104,7 @@ warn_unused_ignores = true
 
 # Without Music Assistant installed (local dev), its base class is Any. CI has the server.
 [[tool.mypy.overrides]]
-module = ["audd_local_recognizer.provider", "tests.test_server"]
+module = ["vinyl_recognizer.provider", "tests.test_server"]
 disallow_subclassing_any = false
 warn_unused_ignores = false
 
@@ -161,7 +161,7 @@ fixture-parentheses = false
 mark-parentheses = false
 
 [tool.ruff.lint.isort]
-known-first-party = ["music_assistant", "audd_local_recognizer", "tests"]
+known-first-party = ["music_assistant", "vinyl_recognizer", "tests"]
 
 [tool.codespell]
 skip = "uv.lock,LICENSE,*/translations/*,./debug-recordings,./debug-samples,./docs/measurements"

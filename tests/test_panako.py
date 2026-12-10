@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from audd_local_recognizer import panako
-from audd_local_recognizer.fingerprints import (
+from vinyl_recognizer import panako
+from vinyl_recognizer.fingerprints import (
     PcmFormat,
     density_subset,
     panako_fingerprint,
@@ -114,7 +114,7 @@ def test_importing_the_fingerprints_loads_no_plotting_or_audio_packages() -> Non
 
     code = (
         "import sys\n"
-        "from audd_local_recognizer import fingerprints\n"
+        "from vinyl_recognizer import fingerprints\n"
         "fingerprints.warm_up()\n"
         "bad = sorted({m.split('.')[0] for m in sys.modules} & "
         "{'audalign', 'matplotlib', 'PIL', 'pydub', 'tqdm', 'fontTools'})\n"

@@ -1,4 +1,4 @@
-# Audio Recognizer: AudD + Local Fingerprints
+# Vinyl Recognizer
 
 A Music Assistant audio-analysis provider that recognizes the music playing on a **live audio
 source**, such as a turntable on a line-in, and shows the title, artist, album and artwork on
@@ -78,7 +78,7 @@ recognized **locally**, without any external service.
   more than one moment of sound. Same database format as 0.10, no upgrade.
 
 All changes: [CHANGELOG.md](CHANGELOG.md) and the
-[GitHub releases](https://github.com/ChrisMisker/music-assistant-audd-local-recognizer/releases).
+[GitHub releases](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/releases).
 
 ## How it works
 
@@ -116,7 +116,7 @@ Music Assistant installation:
 
 1. In Music Assistant, open **Settings → Marketplace**.
 2. Open the **⋮** menu (top right) and **enable the community catalog** (you need the admin role).
-3. Go to the **Audio analysis** tab, find **Audio Recognizer: AudD + Local Fingerprints** (marked
+3. Go to the **Audio analysis** tab, find **Vinyl Recognizer** (marked
    *Community* and *Beta*) and choose **Add**.
 4. In the provider's settings, choose your turntable input under **Audio sources to recognize**
    (a source that does not allow audio analysis is greyed out: turn that on in the source's own
@@ -157,7 +157,7 @@ Updates of the provider come through the Marketplace as well.
   Nothing is sent.
 - The **local fingerprints are computed by this provider** (Panako-style fingerprints) and are
   stored only on your Music Assistant
-  server, in `audd_local_recognizer/fingerprints.sqlite3` in its data folder. They are never
+  server, in `vinyl_recognizer/fingerprints.sqlite3` in its data folder. They are never
   uploaded or shared.
 - **Covers from Deezer** are checked with one small request without audio (a HEAD request to
   the cover link AudD returned) when AudD identifies a track and its cover comes from Deezer, because
@@ -190,7 +190,7 @@ and removing the provider deletes it. Details: [Disk space](docs/disk-space.md).
 
 [Apache License 2.0](LICENSE), the same licence as Music Assistant.
 
-The fingerprint code (`audd_local_recognizer/panako.py`) is adapted from
+The fingerprint code (`vinyl_recognizer/panako.py`) is adapted from
 [audalign](https://github.com/benfmiller/audalign) by Ben Miller (MIT licence) and the
 spectrogram of [matplotlib](https://matplotlib.org) (matplotlib licence); both licences are
 included in that file.

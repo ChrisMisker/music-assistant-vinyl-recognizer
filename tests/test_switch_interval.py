@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from audd_local_recognizer.switch_interval import SwitchInterval
+from vinyl_recognizer.switch_interval import SwitchInterval
 
 
 def test_short_while_held_and_restored_after() -> None:

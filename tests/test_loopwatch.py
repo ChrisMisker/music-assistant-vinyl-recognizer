@@ -8,8 +8,8 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from audd_local_recognizer import loopwatch
-from audd_local_recognizer.loopwatch import LoopWatch
+from vinyl_recognizer import loopwatch
+from vinyl_recognizer.loopwatch import LoopWatch
 
 if TYPE_CHECKING:
     import pytest
@@ -93,7 +93,7 @@ async def test_garbage_collections_are_timed_and_named(caplog: pytest.LogCapture
 
 
 def test_warm_up_runs() -> None:
-    from audd_local_recognizer.fingerprints import warm_up  # noqa: PLC0415
+    from vinyl_recognizer.fingerprints import warm_up  # noqa: PLC0415
 
     warm_up()
 

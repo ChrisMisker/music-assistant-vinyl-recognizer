@@ -1,7 +1,7 @@
 {
   "manifest": {
-    "name": "Audio Recognizer: AudD + Local Fingerprints",
-    "description": "Recognizes music on live audio sources such as a turntable. Shows title, artist, album, artwork and the track's length and position. Private and lightweight, also on simple hardware: tracks you have played before are recognized locally from fingerprints it learns, without sending audio. New tracks are identified by sending a short sample to AudD's official API (a paid service with a free trial; API token required). A known track without a stored length or position is sent to AudD to learn it: once per track, with a few more tries if AudD misses."
+    "name": "Vinyl Recognizer",
+    "description": "Your records, recognized and remembered. Recognizes the records you play on your turntable and shows title, artist, album, artwork and the track's length and position. Every track it identifies is learned locally, so the next time it is recognized on your own server, without sending anything. New tracks are identified by AudD (a paid service with a free trial; API token required): a short sample of an unknown track is sent to it, and once per track a sample to learn a missing length or position."
   },
   "config_entries": {
     "audd_api_token": {

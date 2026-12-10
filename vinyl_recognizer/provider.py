@@ -1,5 +1,5 @@
 """
-Music Assistant glue for Audio Recognizer: AudD + Local Fingerprints.
+Music Assistant glue for Vinyl Recognizer.
 
 The recognition logic lives in engine.py (MA-independent). This module only maps MA's
 AudioAnalysisProvider lifecycle onto one RecognitionEngine per live analysis session and
@@ -70,8 +70,8 @@ if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
     from music_assistant.models.audio_analysis import AudioAnalysisData
 
-VERSION = "0.13.0"
-STORAGE_SUBDIR = "audd_local_recognizer"
+VERSION = "0.1.0"
+STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"
 # Experiment switch, no setting on purpose: with this file in the provider's data folder, new
@@ -147,7 +147,7 @@ def _allows_analysis(source: object) -> bool:
     return getattr(source, "allow_audio_analysis", True) is not False
 
 
-class AudDLocalRecognizerProvider(AudioAnalysisProvider):
+class VinylRecognizerProvider(AudioAnalysisProvider):
     """Recognize live AudioSources locally first, with AudD as discovery fallback."""
 
     analysis_version = 2

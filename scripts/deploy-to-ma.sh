@@ -5,7 +5,7 @@
 #
 # 1. run local tests + ruff (unless --skip-checks)
 # 2. copy the source to $REMOTE_SRC on the HA host
-# 3. replace ONLY the audd_local_recognizer provider directory inside the MA container
+# 3. replace ONLY the vinyl_recognizer provider directory inside the MA container
 # 4. py_compile + import the provider with the container's own Python (real MA runtime)
 # 5. perf check on the host (scripts/perf_check.py, unless --skip-perf): time fingerprinting, the
 #    AudD sample, read-only lookups in the real database and the worst GIL wait against budgets;

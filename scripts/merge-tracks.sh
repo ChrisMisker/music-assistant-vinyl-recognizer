@@ -17,7 +17,7 @@ exec 3<&0 0</dev/null
 resolve_container
 resolve_runtime
 DB="$MA_DATA_DIR/$PACKAGE/fingerprints.sqlite3"
-[[ "$DB" == */audd_local_recognizer/fingerprints.sqlite3 ]] || die "refusing database $DB"
+[[ "$DB" == */vinyl_recognizer/fingerprints.sqlite3 ]] || die "refusing database $DB"
 
 container_py() { remote "$DOCKER exec -i '$MA_CONTAINER' '$CONTAINER_PY' -" "$@"; }
 
@@ -62,7 +62,7 @@ read -r -u 3 -p "Type MERGE to merge track $DROP into track $KEEP: " answer
 STAMP="$(date +%Y%m%d-%H%M%S)"
 container_py <<PY
 import sqlite3
-from music_assistant.providers.audd_local_recognizer.database import FingerprintDatabase
+from music_assistant.providers.vinyl_recognizer.database import FingerprintDatabase
 from pathlib import Path
 src = sqlite3.connect("file:$DB?mode=ro", uri=True)
 dst = sqlite3.connect("$DB.before-merge-$STAMP")

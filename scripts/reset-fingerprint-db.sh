@@ -4,7 +4,7 @@
 #   scripts/reset-fingerprint-db.sh
 #
 # Deletes only fingerprint*.sqlite3 (+ -wal/-shm) inside
-# $MA_DATA_DIR/audd_local_recognizer in the MA container, after showing the files and
+# $MA_DATA_DIR/vinyl_recognizer in the MA container, after showing the files and
 # asking you to type RESET. Then restarts MA so the provider recreates an empty schema.
 # Everything learned is lost; AudD will be needed again for every track.
 
@@ -12,7 +12,7 @@ source "$(dirname "$0")/_common.sh"
 
 resolve_container
 DB_DIR="$MA_DATA_DIR/$PACKAGE"
-[[ "$DB_DIR" == */audd_local_recognizer ]] || die "refusing DB dir $DB_DIR"
+[[ "$DB_DIR" == */vinyl_recognizer ]] || die "refusing DB dir $DB_DIR"
 
 log "Container: $MA_CONTAINER"
 log "Fingerprint DB files in $DB_DIR:"

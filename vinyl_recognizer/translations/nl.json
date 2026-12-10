@@ -1,7 +1,7 @@
 {
   "manifest": {
-    "name": "Audioherkenning: AudD + lokale fingerprints",
-    "description": "Herkent muziek op live audiobronnen zoals een platenspeler. Toont titel, artiest, album, hoes en de lengte en positie in het nummer. Privacyvriendelijk en licht, ook op eenvoudige hardware: nummers die je eerder hebt gedraaid worden lokaal herkend aan de hand van fingerprints die de provider leert, zonder audio te versturen. Nieuwe nummers worden geïdentificeerd door een kort fragment naar de officiële API van AudD te sturen (een betaalde dienst met een gratis proefperiode; API-token nodig). Een bekend nummer waarvan de lengte of de positie in het nummer nog niet bekend is, gaat naar AudD om die te leren: één keer per nummer, met een paar extra pogingen als AudD het mist."
+    "name": "Vinyl Recognizer",
+    "description": "Jouw platen, herkend en onthouden. Herkent de platen die je op je platenspeler draait en toont titel, artiest, album, hoes en de lengte en positie in het nummer. Elk nummer dat herkend wordt, leert de provider lokaal, zodat het de volgende keer op je eigen server wordt herkend, zonder iets te versturen. Nieuwe nummers worden herkend door AudD (een betaalde dienst met een gratis proefperiode; API-token nodig): er gaat een kort fragment van een onbekend nummer naartoe, en één keer per nummer een fragment om een ontbrekende lengte of positie te leren."
   },
   "config_entries": {
     "audd_api_token": {

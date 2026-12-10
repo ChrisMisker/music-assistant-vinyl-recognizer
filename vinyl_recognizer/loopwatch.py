@@ -121,7 +121,7 @@ class LoopWatch:
             self._tick_at = time.monotonic()
             self._sampler_stop.clear()
             self._sampler = threading.Thread(
-                target=self._sample, name="audd-local-stall-stacks", daemon=True
+                target=self._sample, name="vinyl-stall-stacks", daemon=True
             )
             self._sampler.start()
 

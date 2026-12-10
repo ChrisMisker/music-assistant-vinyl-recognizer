@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from audd_local_recognizer.fingerprints import PcmFormat
-from audd_local_recognizer.recording import (
+from vinyl_recognizer.fingerprints import PcmFormat
+from vinyl_recognizer.recording import (
     InputRecorder,
     SessionLog,
     pcm_to_s16_interleaved,
@@ -138,7 +138,7 @@ def test_recordings_older_than_the_keep_period_are_deleted(tmp_path: Path) -> No
     """Recordings are temporary: a whole expired session goes, a recent one stays."""
     from datetime import datetime  # noqa: PLC0415
 
-    from audd_local_recognizer.recording import remove_expired_recordings  # noqa: PLC0415
+    from vinyl_recognizer.recording import remove_expired_recordings  # noqa: PLC0415
 
     old, recent = "20261110-120000", "20261119-120000"
     for stamp in (old, recent):

@@ -1,4 +1,4 @@
-"""Audio Recognizer: AudD + Local Fingerprints provider for Music Assistant."""
+"""Vinyl Recognizer provider for Music Assistant."""
 
 from __future__ import annotations
 
@@ -10,15 +10,15 @@ if TYPE_CHECKING:
 
     from music_assistant.mass import MusicAssistant
 
-    from .provider import AudDLocalRecognizerProvider
+    from .provider import VinylRecognizerProvider
 
 
 async def setup(
     mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
-) -> AudDLocalRecognizerProvider:
+) -> VinylRecognizerProvider:
     """Initialize the provider instance."""
     # Imported here so the MA-independent modules (engine, database, fingerprints,
     # audd_client) can be imported and unit-tested without Music Assistant installed.
-    from .provider import AudDLocalRecognizerProvider  # noqa: PLC0415
+    from .provider import VinylRecognizerProvider  # noqa: PLC0415
 
-    return AudDLocalRecognizerProvider(mass, manifest, config)
+    return VinylRecognizerProvider(mass, manifest, config)

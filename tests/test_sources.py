@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from audd_local_recognizer.sources import selected_match, source_key
+from vinyl_recognizer.sources import selected_match, source_key
 
 TURNTABLE = "client-abc"
 OLD = source_key("sendspin_source", TURNTABLE)

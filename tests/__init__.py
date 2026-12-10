@@ -3,5 +3,5 @@
 from pathlib import Path
 
 # the domain of the provider, which names its folder
-DOMAIN = "audd_local_recognizer"
+DOMAIN = "vinyl_recognizer"
 REPOSITORY = Path(__file__).parents[1]

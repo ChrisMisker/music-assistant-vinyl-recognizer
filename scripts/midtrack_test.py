@@ -56,11 +56,11 @@ from replay_recording import (  # noqa: E402
     override_engine_constant,
 )
 
-from audd_local_recognizer.database import FingerprintDatabase  # noqa: E402
-from audd_local_recognizer.fingerprints import _stable_bucket  # noqa: E402
+from vinyl_recognizer.database import FingerprintDatabase  # noqa: E402
+from vinyl_recognizer.fingerprints import _stable_bucket  # noqa: E402
 
 HISS_SECONDS = 4
-LOGGER = "music_assistant.Audio Recognizer: AudD + Local Fingerprints"
+LOGGER = "music_assistant.Vinyl Recognizer"
 
 
 @dataclass
@@ -181,7 +181,7 @@ def run_case(
         db_path = tmp / "db.sqlite3"
         shutil.copyfile(case.folder / f"{case.session}_db.sqlite3", db_path)
         if divisor:
-            from audd_local_recognizer import engine  # noqa: PLC0415
+            from vinyl_recognizer import engine  # noqa: PLC0415
 
             vars(engine)["DENSITY_DIVISOR"] = divisor
             _thin(db_path, divisor)

@@ -40,10 +40,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from audd_local_recognizer.database import FingerprintDatabase
-from audd_local_recognizer.engine import GapSettings, RecognitionEngine
-from audd_local_recognizer.fingerprints import PcmFormat, fingerprint_window
-from audd_local_recognizer.noise_floor import MIN_RUNS, NoiseFloor
+from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.engine import GapSettings, RecognitionEngine
+from vinyl_recognizer.fingerprints import PcmFormat, fingerprint_window
+from vinyl_recognizer.noise_floor import MIN_RUNS, NoiseFloor
 
 SEGMENT_SUFFIXES = (".wav", ".flac")
 
@@ -177,7 +177,7 @@ async def _replay(
     oracle: Oracle | None,
     options: dict[str, Any],
 ) -> None:
-    logger = logging.getLogger("music_assistant.Audio Recognizer: AudD + Local Fingerprints")
+    logger = logging.getLogger("music_assistant.Vinyl Recognizer")
     rate, channels = _segment_format(files[0])
     fmt = PcmFormat(rate, channels, 2, "s16le")
     start = datetime.strptime(files[0].name[:15], "%Y%m%d-%H%M%S")  # noqa: DTZ007
@@ -215,7 +215,7 @@ async def _replay(
 
 def override_engine_constant(assignment: str) -> None:
     """Apply NAME=VALUE to an existing upper-case engine constant (for experiments)."""
-    from audd_local_recognizer import engine  # noqa: PLC0415
+    from vinyl_recognizer import engine  # noqa: PLC0415
 
     name, _, value = assignment.partition("=")
     constants = vars(engine)
@@ -306,7 +306,7 @@ def main() -> None:
     for assignment in args.set:
         override_engine_constant(assignment)
     if args.density_divisor:
-        from audd_local_recognizer import engine  # noqa: PLC0415
+        from vinyl_recognizer import engine  # noqa: PLC0415
 
         vars(engine)["DENSITY_DIVISOR"] = args.density_divisor  # the engine's own name for it
     files = sorted(

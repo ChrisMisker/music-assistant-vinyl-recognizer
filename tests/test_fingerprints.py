@@ -8,7 +8,7 @@ import wave
 import numpy as np
 import pytest
 
-from audd_local_recognizer.fingerprints import (
+from vinyl_recognizer.fingerprints import (
     FINGERPRINT_SAMPLE_RATE,
     PcmFormat,
     change_speed,

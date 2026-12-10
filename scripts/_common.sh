@@ -16,7 +16,7 @@ fi
 HA_HOST="${HA_HOST:-homeassistant.local}"
 HA_USER="${HA_USER:-homeassistant}"
 HA_SSH_PORT="${HA_SSH_PORT:-22}"
-REMOTE_SRC="${REMOTE_SRC:-/share/music-assistant-audd-local-recognizer}"
+REMOTE_SRC="${REMOTE_SRC:-/share/music-assistant-vinyl-recognizer}"
 # Container name of the Music Assistant Nightly add-on. Empty = auto-detect.
 MA_CONTAINER="${_PRESET_MA_CONTAINER:-${MA_CONTAINER:-}}"
 # How docker is invoked on the host (e.g. "sudo -n docker" if needed).
@@ -25,7 +25,7 @@ DOCKER="${DOCKER:-docker}"
 REMOTE_SUDO="${REMOTE_SUDO:-}"
 # MA data dir inside the container (mass.storage_path); the add-on uses /data.
 MA_DATA_DIR="${MA_DATA_DIR:-/data}"
-PACKAGE="audd_local_recognizer"
+PACKAGE="vinyl_recognizer"
 
 SSH_OPTS=(-p "$HA_SSH_PORT" -o ConnectTimeout=10
   -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-%r@%h:%p" -o ControlPersist=120)
