@@ -106,7 +106,10 @@ class Log:
             return
         if kind in {"predicted", "between"} and passage.track is None and track is not None:
             passage.track, passage.via = track, "Discogs"
-            passage.after = _seconds(passage, when) if kind == "predicted" else passage.seconds
+            # between: named at its end; compared with what played in its middle (at its end the
+            # next track already plays)
+            middle = (passage.seconds or 0) // 2
+            passage.after = _seconds(passage, when) if kind == "predicted" else middle
         if kind == "predicted":
             passage.record = passage.record or kind
         elif kind == "confirmed":
