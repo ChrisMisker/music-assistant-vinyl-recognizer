@@ -210,9 +210,11 @@ LOCAL_END_CHECK_FROM_SECONDS = 6
 LOCAL_END_CHECK_UNTIL_SECONDS = 60
 LOCAL_END_CHECK_CANDIDATES = 3  # other tracks with the most shared hashes, judged per window
 # Lookup fingerprints of a still-unknown passage are kept (at most this many windows, i.e.
-# the first ~2 minutes) and stored as references once the passage is identified, so the
-# start of a track is learned too even when identification only succeeds later.
-MAX_EARLY_WINDOWS = 20
+# the first ~10 minutes) and stored as references once the passage is identified, so the
+# start of a track is learned too even when identification only succeeds later. 20 (~2 min)
+# until 2026-12-10: a passage the record context names afterwards (between two known tracks,
+# or at the side's end) is then learned whole, not only its first 2 minutes.
+MAX_EARLY_WINDOWS = 100
 
 # Record context (Discogs collection, 2026-12-10, user's decisions): once a passage is identified
 # and its track is on a record in the user's collection, the next track on that side is shown as
