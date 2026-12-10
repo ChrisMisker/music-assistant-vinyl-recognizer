@@ -236,7 +236,8 @@ MAX_PREDICTED_WINDOWS = 100
 # A predicted track without a length on the record cannot be confirmed by its end. It is learned
 # once the next passage is recognized as the track after it on the record (its neighbour; user,
 # 2026-12-10); that next passage is not predicted, so it is recognized independently. Only a
-# passage of at least this length (not a fragment) waits for its neighbour.
+# passage of at least this length (not a fragment) waits for its neighbour. The last track of a
+# side is confirmed instead when the side ends after it (_confirm_at_side_end).
 NEIGHBOUR_MIN_SECONDS = 60.0
 # The next track also confirms the ones before it, afterwards (user, 2026-12-10, "I Write The
 # Songs" side C: Shazam named C1 as a karaoke version and knew no C2). When a passage is found on
@@ -1441,12 +1442,7 @@ class RecognitionEngine:
             and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
         ):
             waiting, self._awaiting_neighbour = self._awaiting_neighbour, None
-            self._play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
-            self.logger.info(
-                "RECORD CONTEXT: the side ended after %s %s: it stays unconfirmed; nothing learned",
-                waiting.track.position,
-                waiting.track.title,
-            )
+            self._in_background(self._confirm_at_side_end(waiting))
         if (
             self._next_prediction is not None
             and self.gap.in_gap
@@ -3845,6 +3841,46 @@ class RecognitionEngine:
             changes.update({key: names.get(key) for key in ("artist", "title", "album", "artwork")})
             changes["via"] = "Discogs"
         self._play_outcome(play.passage.id, **changes)
+
+    async def _confirm_at_side_end(self, waiting: _AwaitingNeighbour) -> None:
+        """
+        Learn a predicted track without a length when the side ends after it, as the record does.
+
+        Two signs agree (user, 2026-12-10): the track before it on the record played to its end,
+        and the side ends where the record's side ends (it is the last track there). A side end
+        after any other track (the needle lifted) leaves it unconfirmed.
+        """
+        track = waiting.track
+        try:
+            last = self._records is not None and await self._records.following(track) is None
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception("Record context failed (passage %s)", waiting.passage.short_id)
+            last = False
+        if not last:
+            self._play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
+            self.logger.info(
+                "RECORD CONTEXT: the side ended after %s %s: it stays unconfirmed; nothing learned",
+                track.position,
+                track.title,
+            )
+            return
+        self.logger.info(
+            "RECORD CONTEXT: the side ended after %s %s, the last track of the side on the record "
+            "(passage %s)",
+            track.position,
+            track.title,
+            waiting.passage.short_id,
+        )
+        await self._learn_prediction(
+            waiting.passage,
+            track,
+            kept=waiting.kept,
+            song_end=waiting.song_end,
+            threshold=waiting.threshold,
+            epoch=None,
+        )
 
     def _confirm_by_neighbour(self, candidates: list[CollectionTrack]) -> None:
         """Learn the waiting predicted passage if this track is the one after it on the record."""

@@ -576,3 +576,31 @@ async def test_an_unknown_track_after_an_unplaced_one_is_not_learned(make_harnes
     await h.play(3, 30)
     assert _updates(h, unknown) == {}
     assert not any(p == unknown for _, p in h.references())
+
+
+async def test_the_last_track_of_a_side_without_a_length_is_confirmed_by_the_side_end(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, records=FakeRecords(NO_LENGTHS)
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    await h.play(3, 70)  # predicted A3, the last track of side A; unknown to the service
+    last = h.engine.passage.id
+    await h.quiet(SIDE_END + 2)
+    assert last in [p for _, p in h.references()]
+    assert any("the last track of the side on the record" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_side_end_after_another_track_leaves_it_unconfirmed(make_harness: Any) -> None:
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(NO_LENGTHS))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 70)  # predicted A2, then the needle is lifted: A3 would follow
+    second = h.engine.passage.id
+    await h.quiet(SIDE_END + 2)
+    assert second not in [p for _, p in h.references()]
