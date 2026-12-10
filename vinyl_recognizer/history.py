@@ -1,0 +1,298 @@
+"""
+What was played: one row per passage, kept a year, shown on the provider's page.
+
+MA-independent. The engine reports a closed passage as a ``PlayRecord`` and later outcomes (a
+Discogs prediction confirmed or not) as a ``PlayUpdate``; ``PlayLog`` writes them in order in
+the background, so the engine never waits for SQLite. ``HistoryStore`` holds the blocking
+queries behind the page: call them through a thread offload.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from .collection import same_artist
+from .database import ALIASES, artist_key, title_key
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from .database import FingerprintDatabase
+
+KEEP_DAYS = 365  # plays older than this are deleted (user, 2026-12-10)
+MIN_UNKNOWN_SECONDS = 20.0  # shorter unrecognized passages (a needle set down, noise) are not kept
+DAY_SECONDS = 86400.0
+
+# outcomes of a Discogs prediction
+OUTCOME_PREDICTED = "predicted"
+OUTCOME_CONFIRMED = "confirmed"
+OUTCOME_NOT_CONFIRMED = "not confirmed"
+
+
+@dataclass(frozen=True)
+class PlayRecord:
+    """One closed passage, as the page shows it."""
+
+    passage_id: str
+    started_at: float  # unix time
+    seconds: float
+    track_id: int | None = None
+    artist: str | None = None
+    title: str | None = None
+    album: str | None = None
+    artwork: str | None = None
+    release_id: int | None = None
+    position: str | None = None
+    via: str | None = None  # None = not recognized
+    outcome: str | None = None
+    identified_after: float | None = None
+    requests: int = 0
+    source: str | None = None
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PlayUpdate:
+    """A later change to a play already reported (only the given fields change)."""
+
+    passage_id: str
+    changes: dict[str, Any]
+
+
+_UPDATABLE = frozenset(
+    {"track_id", "artist", "title", "album", "artwork", "release_id", "position", "via", "outcome"}
+)
+
+
+class HistoryStore:
+    """Blocking access to the play history and the page's views of the database."""
+
+    def __init__(self, db: FingerprintDatabase) -> None:
+        """Use the tables of db (schema v4)."""
+        self._db = db
+
+    def add(self, play: PlayRecord) -> None:
+        """Store a play (a passage reported twice keeps its first row)."""
+        row = asdict(play)
+        row["details_json"] = json.dumps(row.pop("details"), ensure_ascii=False)
+        columns = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        with self._db.transaction() as db:
+            db.execute(
+                f"INSERT INTO plays({columns}) VALUES({marks}) ON CONFLICT(passage_id) DO NOTHING",
+                tuple(row.values()),
+            )
+
+    def update(self, update: PlayUpdate) -> None:
+        """Apply a later change to a stored play; unknown fields are ignored."""
+        changes = {k: v for k, v in update.changes.items() if k in _UPDATABLE}
+        if not changes:
+            return
+        assignments = ", ".join(f"{column}=?" for column in changes)
+        with self._db.transaction() as db:
+            db.execute(
+                f"UPDATE plays SET {assignments} WHERE passage_id=?",  # noqa: S608 - fixed columns
+                (*changes.values(), update.passage_id),
+            )
+
+    def prune(self, now: float, keep_days: float = KEEP_DAYS) -> int:
+        """Delete plays older than keep_days; return how many."""
+        with self._db.transaction() as db:
+            return int(
+                db.execute(
+                    "DELETE FROM plays WHERE started_at < ?", (now - keep_days * DAY_SECONDS,)
+                ).rowcount
+            )
+
+    def recent(self, limit: int = 50, before: float | None = None) -> list[dict[str, Any]]:
+        """Return the latest plays, newest first (before: only plays that started earlier)."""
+        with self._db.transaction() as db:
+            db.row_factory = _dict_row
+            rows = db.execute(
+                "SELECT p.*, EXISTS(SELECT 1 FROM reference_windows r"
+                " WHERE r.passage_id = p.passage_id) AS learned FROM plays p"
+                " WHERE p.started_at < ? ORDER BY p.started_at DESC LIMIT ?",
+                (before if before is not None else time.time() + DAY_SECONDS, limit),
+            ).fetchall()
+        for row in rows:
+            row["details"] = json.loads(row.pop("details_json") or "{}")
+            row["learned"] = bool(row["learned"])
+        return rows
+
+    def tracks(self) -> list[dict[str, Any]]:
+        """Return every learned track with its plays, size and last play, newest learned first."""
+        with self._db.transaction() as db:
+            db.row_factory = _dict_row
+            rows = db.execute(
+                "SELECT t.id, t.metadata_json, t.created_at,"
+                " COUNT(DISTINCT r.passage_id) AS kept_plays, COUNT(r.id) AS references_count,"
+                " COALESCE(SUM(r.landmark_count), 0) AS landmarks,"
+                " (SELECT COUNT(*) FROM plays p WHERE p.track_id = t.id) AS times_played,"
+                " (SELECT MAX(p.started_at) FROM plays p WHERE p.track_id = t.id) AS last_played"
+                " FROM tracks t LEFT JOIN reference_windows r ON r.track_id = t.id"
+                " GROUP BY t.id ORDER BY t.id DESC"
+            ).fetchall()
+        tracks = []
+        for row in rows:
+            metadata = json.loads(row.pop("metadata_json"))
+            tracks.append(
+                {
+                    **row,
+                    "artist": metadata.get("artist"),
+                    "title": metadata.get("title"),
+                    "album": metadata.get("album"),
+                    "duration_seconds": metadata.get("duration_seconds"),
+                    "aliases": len(metadata.get(ALIASES) or []),
+                }
+            )
+        return tracks
+
+    def track_plays(self, track_id: int) -> list[dict[str, Any]]:
+        """Return the learned plays of one track: passage, references, when learned."""
+        with self._db.transaction() as db:
+            db.row_factory = _dict_row
+            return list(
+                db.execute(
+                    "SELECT r.passage_id, COUNT(*) AS references_count,"
+                    " MIN(r.passage_offset_seconds) AS first_offset,"
+                    " MAX(r.passage_offset_seconds) AS last_offset, MIN(r.created_at) AS learned_at,"
+                    " (SELECT p.started_at FROM plays p WHERE p.passage_id = r.passage_id)"
+                    " AS started_at"
+                    " FROM reference_windows r WHERE r.track_id=? GROUP BY r.passage_id"
+                    " ORDER BY learned_at DESC",
+                    (track_id,),
+                ).fetchall()
+            )
+
+    def records(self) -> list[dict[str, Any]]:
+        """
+        Return the collection's records with, per track, whether it has been learned.
+
+        A record track counts as learned when a learned track (or one of its aliases) has the
+        same title and a shared artist, or when a play of it on this record was confirmed.
+        """
+        with self._db.transaction() as db:
+            releases = db.execute(
+                "SELECT release_id, title, artist, year, cover_url, tracks_fetched_at"
+                " FROM discogs_releases ORDER BY artist, title"
+            ).fetchall()
+            record_tracks = db.execute(
+                "SELECT release_id, position, side, artist, title, duration_seconds"
+                " FROM discogs_tracks ORDER BY release_id, track_index"
+            ).fetchall()
+            learned_rows = db.execute("SELECT id, track_key, metadata_json FROM tracks").fetchall()
+            played = db.execute(
+                "SELECT release_id, position, COUNT(*), MAX(started_at) FROM plays"
+                " WHERE release_id IS NOT NULL GROUP BY release_id, position"
+            ).fetchall()
+        learned = _learned_by_title(learned_rows)
+        plays = {(int(r[0]), str(r[1])): (int(r[2]), float(r[3])) for r in played}
+        per_release: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for release_id, position, side, artist, title, duration in record_tracks:
+            times, last = plays.get((int(release_id), str(position)), (0, None))
+            per_release[int(release_id)].append(
+                {
+                    "position": position,
+                    "side": side,
+                    "artist": artist,
+                    "title": title,
+                    "duration_seconds": duration,
+                    "learned_track_id": _find_learned(learned, artist, title),
+                    "times_played": times,
+                    "last_played": last,
+                }
+            )
+        return [
+            {
+                "release_id": int(release_id),
+                "title": title,
+                "artist": artist,
+                "year": year,
+                "cover_url": cover,
+                "tracklist_fetched_at": fetched,
+                "tracks": per_release.get(int(release_id), []),
+            }
+            for release_id, title, artist, year, cover, fetched in releases
+        ]
+
+
+def _dict_row(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
+    return {column[0]: value for column, value in zip(cursor.description, row, strict=True)}
+
+
+def _learned_by_title(rows: list[Any]) -> dict[str, list[tuple[str, int]]]:
+    """Map title keys to (artist key, track id) of learned tracks, aliases included."""
+    by_title: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for track_id, key, metadata_json in rows:
+        keys = [str(key), *json.loads(str(metadata_json)).get(ALIASES, [])]
+        for one in keys:
+            artist, _, title = one.partition("\x1f")
+            by_title[title].append((artist, int(track_id)))
+    return by_title
+
+
+def _find_learned(learned: dict[str, list[tuple[str, int]]], artist: str, title: str) -> int | None:
+    """Return the id of the learned track a record track is, or None."""
+    various = artist_key(artist) in {"", "various"}
+    for learned_artist, track_id in learned.get(title_key(title), []):
+        if various or same_artist(learned_artist, artist):
+            return track_id
+    return None
+
+
+class PlayLog:
+    """Write the engine's play reports in order, in the background."""
+
+    def __init__(
+        self,
+        store: HistoryStore,
+        run_blocking: Callable[..., Awaitable[Any]],
+        logger: Any,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        """Write through store, off the event loop with run_blocking."""
+        self._store = store
+        self._run_blocking = run_blocking
+        self._logger = logger
+        self._clock = clock
+        self._queue: asyncio.Queue[PlayRecord | PlayUpdate] = asyncio.Queue()
+        self._task: asyncio.Task[None] | None = None
+        self._pruned_on: int | None = None
+
+    def report(self, event: PlayRecord | PlayUpdate) -> None:
+        """Queue a play or an update (called from the engine, returns at once)."""
+        self._queue.put_nowait(event)
+        if self._task is None or self._task.done():
+            self._task = asyncio.get_running_loop().create_task(self._drain())
+
+    async def _drain(self) -> None:
+        while not self._queue.empty():
+            event = self._queue.get_nowait()
+            try:
+                if isinstance(event, PlayRecord):
+                    await self._run_blocking(self._store.add, event)
+                    await self._prune_daily()
+                else:
+                    await self._run_blocking(self._store.update, event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._logger.exception("Could not store a play in the history")
+
+    async def _prune_daily(self) -> None:
+        day = int(self._clock() // DAY_SECONDS)
+        if day != self._pruned_on:
+            self._pruned_on = day
+            await self._run_blocking(self._store.prune, self._clock())
+
+    async def close(self) -> None:
+        """Write what is still queued."""
+        if self._task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task

@@ -60,6 +60,14 @@ from .fingerprints import (
     sample_stats,
     stream_holes,
 )
+from .history import (
+    MIN_UNKNOWN_SECONDS,
+    OUTCOME_CONFIRMED,
+    OUTCOME_NOT_CONFIRMED,
+    OUTCOME_PREDICTED,
+    PlayRecord,
+    PlayUpdate,
+)
 from .noise_floor import NoiseFloor
 from .recognition import NoMatch, RecognitionError, hit_timecode
 from .speed_calibration import SpeedCalibration, edge_speeds, wall_clock
@@ -1152,6 +1160,11 @@ class Passage:
     intro_seconds: float = 0.0  # quiet audio just before it opened after a gap (a quiet intro)
     # a predicted passage's sample for the recognition service, sent only if its length misfits
     verify_sample: tuple[float, bytes] | None = None
+    # for the play history (history.py): when it began, how it was recognized, what MA showed
+    started_wall: float = 0.0
+    via: str | None = None
+    outcome: str | None = None
+    shown: dict[str, Any] | None = None
 
     @property
     def short_id(self) -> str:
@@ -1207,6 +1220,11 @@ def _track_length(metadata: dict[str, Any], hit: dict[str, Any] | None = None) -
     return (hit or {}).get("duration_seconds") or metadata.get("duration_seconds")
 
 
+def _text(value: Any) -> str | None:
+    """Return a non-empty string value, else None."""
+    return value if isinstance(value, str) and value else None
+
+
 def _positive(value: Any) -> TypeGuard[float]:
     """Return whether value is a usable positive number (a duration)."""
     return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
@@ -1231,7 +1249,7 @@ class RecognitionEngine:
     - spawn: start a background task
     """
 
-    def __init__(  # noqa: PLR0913 - injected dependencies keep the engine testable
+    def __init__(  # noqa: PLR0913, PLR0915 - injected dependencies keep the engine testable
         self,
         *,
         fmt: PcmFormat,
@@ -1259,6 +1277,7 @@ class RecognitionEngine:
         noise_floor: NoiseFloor | None = None,
         save_noise_floor: Callable[[NoiseFloor], Awaitable[None]] | None = None,
         records: RecordSource | None = None,
+        play_log: Callable[[PlayRecord | PlayUpdate], None] | None = None,
     ) -> None:
         """
         Create the engine; the stream starts inside a passage.
@@ -1301,7 +1320,9 @@ class RecognitionEngine:
         self.background: set[asyncio.Task[None]] = set()
         self.frame_seconds = frame_seconds
         self._timed = timed
-        self._publish = publish
+        self._publish_to_ma = publish
+        self._last_report: dict[str, Any] | None = None
+        self._play_log = play_log
         self._spawn = spawn
         self._run_blocking = run_blocking
         self._hole_cache: tuple[bytes, tuple[int, float]] | None = None
@@ -1386,6 +1407,7 @@ class RecognitionEngine:
             and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
         ):
             waiting, self._awaiting_neighbour = self._awaiting_neighbour, None
+            self._play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
             self.logger.info(
                 "RECORD CONTEXT: the side ended after %s %s: it stays unconfirmed; nothing learned",
                 waiting.track.position,
@@ -1429,6 +1451,8 @@ class RecognitionEngine:
 
     def close(self) -> None:
         """Stop the stream and cancel in-flight work."""
+        if self.passage is not None:
+            self._log_play(self.passage)
         self._commit_pending_length()
         self.stopped = True
         self.passage = None
@@ -1445,6 +1469,7 @@ class RecognitionEngine:
             next_local_at=min(EARLY_LOOKUP_FIRST_SECONDS, float(SAMPLE_SECONDS)),
             next_audd_at=self.first_attempt_seconds,
             record_epoch=self._record_epoch,
+            started_wall=self._clock(),
         )
         self.passage = passage
         self.logger.info(
@@ -1479,6 +1504,7 @@ class RecognitionEngine:
         self._next_prediction = None
         if (waiting := self._awaiting_neighbour) is not None and waiting.passage is not passage:
             self._awaiting_neighbour = None
+            self._play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
             self.logger.info(
                 "RECORD CONTEXT: %s %s not confirmed: the next passage was not recognized as the "
                 "track after it; nothing learned (passage %s)",
@@ -1487,6 +1513,7 @@ class RecognitionEngine:
                 waiting.passage.short_id,
             )
         self._record_context_at_gap(passage, level, chunk_seconds)
+        self._log_play(passage)
         self._release(passage)
         self._commit_pending_length()
         self.last_close_at = self.stream_seconds
@@ -2782,6 +2809,7 @@ class RecognitionEngine:
         passage.track_id = track_id
         passage.metadata = metadata
         passage.identified_locally = via == "local"
+        passage.via, passage.outcome = via, None
         passage.confirmer.reset()
         passage.next_learn_at = passage.seconds + LEARN_INTERVAL_SECONDS
         passage.identified_at = passage.seconds
@@ -2807,6 +2835,7 @@ class RecognitionEngine:
             passage.evidence.clear()  # not needed once identified
         if self._publish(self._report(passage, metadata)):
             self.shown_passage_id = passage.id
+            passage.shown = self._last_report
             self.logger.info("Reported stream metadata: %s", describe(metadata))
             if self._records is not None:
                 self._in_background(self._attach_record(passage, predicted))
@@ -2814,6 +2843,60 @@ class RecognitionEngine:
             # MA declined: the source has metadata of its own, or the session is gone.
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
             self.stopped = True
+
+    def _publish(self, report: dict[str, Any]) -> bool:
+        """Report metadata to MA; remember it for the play history."""
+        self._last_report = report
+        return self._publish_to_ma(report)
+
+    def _log_play(self, passage: Passage) -> None:
+        """Report a closed passage to the play history (short unrecognized ones are left out)."""
+        if self._play_log is None:
+            return
+        if passage.via is None and passage.seconds < MIN_UNKNOWN_SECONDS:
+            return
+        shown = passage.shown or passage.metadata or {}
+        record = passage.record_tracks[0] if len(passage.record_tracks) == 1 else None
+        if passage.prediction is not None:
+            record = passage.prediction
+        details: dict[str, Any] = {
+            "passage": passage.short_id,
+            "service": self.service_name,
+            "song_start_exact": passage.song_start_exact,
+            "after_gap": passage.after_gap,
+        }
+        if passage.song_start_at is not None and passage.track_end_at is not None:
+            details["length_seconds"] = round(passage.track_end_at - passage.song_start_at, 1)
+        if passage.metadata and passage.metadata.get("artist") != shown.get("artist"):
+            details["service_name"] = describe(passage.metadata)
+        if len(passage.record_tracks) > 1:
+            details["records"] = [f"{t.position} {t.release_title}" for t in passage.record_tracks]
+        self._play_log(
+            PlayRecord(
+                passage_id=passage.id,
+                started_at=passage.started_wall,
+                seconds=round(passage.seconds, 1),
+                track_id=passage.track_id,
+                artist=_text(shown.get("artist")),
+                title=_text(shown.get("title")),
+                album=_text(shown.get("album")),
+                artwork=_text(shown.get("artwork")),
+                release_id=record.release_id if record is not None else None,
+                position=record.position if record is not None else None,
+                via=passage.via,
+                outcome=passage.outcome,
+                identified_after=round(passage.identified_at, 1)
+                if passage.track_id is not None
+                else None,
+                requests=passage.audd_attempts,
+                details=details,
+            )
+        )
+
+    def _play_outcome(self, passage_id: str, **changes: Any) -> None:
+        """Report a later change to a play in the history (e.g. a prediction's outcome)."""
+        if self._play_log is not None:
+            self._play_log(PlayUpdate(passage_id, changes))
 
     def _clear_stale_track(self, passage: Passage) -> None:
         """Stop showing an earlier passage's track once this passage is clearly something else."""
@@ -3207,6 +3290,11 @@ class RecognitionEngine:
             self.stopped = True
             return
         self.shown_passage_id = passage.id
+        passage.shown, passage.via, passage.outcome = (
+            self._last_report,
+            "Discogs",
+            OUTCOME_PREDICTED,
+        )
         self.logger.info(
             "RECORD CONTEXT: predicted %s %s - %s on %s (passage %s; not confirmed yet, no AudD)",
             track.position,
@@ -3278,6 +3366,7 @@ class RecognitionEngine:
                 self.logger.info("Music Assistant declined our metadata; recognition stopped")
                 self.stopped = True
                 return
+            passage.shown = self._last_report
             self.logger.info(
                 "Reported the record's names: %s %s - %s (%s)",
                 shown.position,
@@ -3438,6 +3527,18 @@ class RecognitionEngine:
         )
         windows, holes = kept
         track_id = await self._run_blocking(self._db.upsert_track, hit)
+        self._play_outcome(
+            passage.id,
+            outcome=OUTCOME_NOT_CONFIRMED,
+            via=str(hit.get("service") or self.service_name),
+            track_id=track_id,
+            artist=hit.get("artist"),
+            title=hit.get("title"),
+            album=hit.get("album"),
+            artwork=hit.get("artwork"),
+            release_id=None,
+            position=None,
+        )
         windows = [(end, hashes) for end, hashes in windows if self._storable(passage, hashes)]
         results = []
         if windows:
@@ -3525,6 +3626,7 @@ class RecognitionEngine:
         if not windows:
             return
         await records.keep_unconfirmed(predicted, UnconfirmedPlay(song_end, threshold, windows))
+        self._play_outcome(passage.id, outcome=OUTCOME_NOT_CONFIRMED)
         self.logger.info(
             "RECORD CONTEXT: %s %s not confirmed; nothing learned. This play (%.0fs) is kept: the "
             "record's name is followed if it plays again like this (passage %s)",
@@ -3547,6 +3649,7 @@ class RecognitionEngine:
             and c.side == track.side
             for c in candidates
         ):
+            self._play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
             self.logger.info(
                 "RECORD CONTEXT: %s %s not confirmed: the next track is not the one after it on "
                 "the record; nothing learned (passage %s)",
@@ -3620,6 +3723,7 @@ class RecognitionEngine:
                 float(LEARN_INTERVAL_SECONDS),
                 MIN_UNIQUE_COVERAGE_SECONDS,
             )
+            self._play_outcome(passage.id, outcome=OUTCOME_CONFIRMED, track_id=track_id)
             self.logger.info(
                 "RECORD CONTEXT: confirmed %s %s - %s (ended at %.0fs); learned %d "
                 "references as track %d (passage %s)",

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DB_FILENAME = "fingerprints.sqlite3"
 _QUERY_BATCH = 500
 
@@ -57,6 +57,31 @@ CREATE TABLE IF NOT EXISTS landmarks (
 CREATE INDEX IF NOT EXISTS idx_landmarks_hash ON landmarks(fingerprint_hash);
 CREATE INDEX IF NOT EXISTS idx_reference_track ON reference_windows(track_id);
 CREATE INDEX IF NOT EXISTS idx_reference_passage ON reference_windows(passage_id);
+"""
+
+_HISTORY_SCHEMA = """
+-- What was played (see history.py), one row per passage, for the provider's page. Kept a year.
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY,
+    passage_id TEXT NOT NULL UNIQUE,
+    started_at REAL NOT NULL,  -- unix time
+    seconds REAL NOT NULL,  -- how long the passage played
+    track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+    artist TEXT,
+    title TEXT,
+    album TEXT,
+    artwork TEXT,
+    release_id INTEGER,  -- the Discogs release it was matched to, if one
+    position TEXT,  -- its position on that release (A1, B6, ...)
+    via TEXT,  -- how it was recognized: local, Shazam, AudD, Discogs, ...; NULL = not recognized
+    outcome TEXT,  -- a Discogs prediction's outcome: predicted, confirmed, not confirmed
+    identified_after REAL,  -- passage seconds until it was recognized
+    requests INTEGER NOT NULL DEFAULT 0,  -- samples sent to a recognition service
+    source TEXT,  -- the audio source's name
+    details_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_plays_started ON plays(started_at);
+CREATE INDEX IF NOT EXISTS idx_plays_track ON plays(track_id);
 """
 
 _DISCOGS_SCHEMA = """
@@ -131,10 +156,20 @@ def _v2_to_v3(db: sqlite3.Connection) -> None:
         db.execute(statement)
 
 
+def _v3_to_v4(db: sqlite3.Connection) -> None:
+    """v4 (Vinyl Recognizer 0.1): what was played, for the provider's page."""
+    for statement in _statements(_HISTORY_SCHEMA):
+        db.execute(statement)
+
+
 # Each entry upgrades a database from that version to the next one. All steps a database needs
 # run in one transaction when it is opened: a step that fails leaves the file as it was. Never
 # change a released step; add a new one (and raise SCHEMA_VERSION) instead.
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {1: _v1_to_v2, 2: _v2_to_v3}
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    1: _v1_to_v2,
+    2: _v2_to_v3,
+    3: _v3_to_v4,
+}
 
 
 @dataclass(frozen=True)
@@ -365,7 +400,7 @@ class FingerprintDatabase:
             db.execute("BEGIN IMMEDIATE")
             try:
                 if version == 0:
-                    for statement in _statements(_SCHEMA + _DISCOGS_SCHEMA):
+                    for statement in _statements(_SCHEMA + _DISCOGS_SCHEMA + _HISTORY_SCHEMA):
                         db.execute(statement)
                 else:
                     for step in range(version, SCHEMA_VERSION):
@@ -922,6 +957,82 @@ class FingerprintDatabase:
             ):
                 digest.update(repr(row).encode())
         return digest.hexdigest()[:32]
+
+    def rename_track(self, track_id: int, artist: str, title: str) -> int | None:
+        """
+        Give a track another artist and title; the old name becomes an alias.
+
+        Returns None when renamed, or the id of another track that already has that name (merge
+        those instead). Raises KeyError for an unknown track.
+        """
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT track_key, metadata_json FROM tracks WHERE id=?", (track_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(track_id)
+            old_key, metadata = str(row[0]), json.loads(str(row[1]))
+            renamed = {**metadata, "artist": artist, "title": title}
+            new_key = track_key(renamed)
+            other = db.execute(
+                "SELECT id FROM tracks WHERE track_key=? AND id<>?", (new_key, track_id)
+            ).fetchone()
+            if other is not None:
+                return int(other[0])
+            aliases = set(metadata.get(ALIASES, [])) | ({old_key} - {new_key})
+            aliases.discard(new_key)
+            if aliases:
+                renamed[ALIASES] = sorted(aliases)
+            else:
+                renamed.pop(ALIASES, None)
+            db.execute(
+                "UPDATE tracks SET track_key=?, metadata_json=?, updated_at=CURRENT_TIMESTAMP "
+                "WHERE id=?",
+                (new_key, _dump(renamed), track_id),
+            )
+            db.execute(
+                "UPDATE plays SET artist=?, title=? WHERE track_id=?", (artist, title, track_id)
+            )
+        return None
+
+    def forget_track(self, track_id: int) -> int:
+        """
+        Delete a track with all its learned fingerprints; return the references deleted.
+
+        Its plays stay in the history, without the link to the track.
+        """
+        with self._transaction() as db:
+            refs = db.execute(
+                "SELECT COUNT(*) FROM reference_windows WHERE track_id=?", (track_id,)
+            ).fetchone()[0]
+            db.execute("DELETE FROM tracks WHERE id=?", (track_id,))
+        return int(refs)
+
+    def forget_passage(self, passage_id: str) -> int:
+        """Delete what one play taught (its references and stored song start); return the count."""
+        with self._transaction() as db:
+            tracks = [
+                int(row[0])
+                for row in db.execute(
+                    "SELECT DISTINCT track_id FROM reference_windows WHERE passage_id=?",
+                    (passage_id,),
+                )
+            ]
+            deleted = db.execute(
+                "DELETE FROM reference_windows WHERE passage_id=?", (passage_id,)
+            ).rowcount
+            for track_id in tracks:
+                row = db.execute(
+                    "SELECT metadata_json FROM tracks WHERE id=?", (track_id,)
+                ).fetchone()
+                metadata = json.loads(str(row[0]))
+                starts = dict(metadata.get(SONG_STARTS) or {})
+                if starts.pop(passage_id, None) is not None:
+                    metadata[SONG_STARTS] = starts
+                    db.execute(
+                        "UPDATE tracks SET metadata_json=? WHERE id=?", (_dump(metadata), track_id)
+                    )
+        return int(deleted)
 
     def stats(self) -> DatabaseStats:
         """Return row counts."""

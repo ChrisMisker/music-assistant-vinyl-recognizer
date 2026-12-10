@@ -154,6 +154,7 @@ class Harness:
     noise_floor: NoiseFloor | None = None
     noise_floor_saves: list[list[float]] = field(default_factory=list)
     records: Any = None  # a RecordSource (record context), see test_record_context.py
+    plays: list[Any] = field(default_factory=list)  # play history reports (history.py)
     engine: RecognitionEngine = field(init=False)
 
     def build(self, logger: logging.Logger) -> Harness:
@@ -179,6 +180,7 @@ class Harness:
             noise_floor=self.noise_floor,
             save_noise_floor=self._save_noise_floor,
             records=self.records,
+            play_log=self.plays.append,
         )
         return self
 
