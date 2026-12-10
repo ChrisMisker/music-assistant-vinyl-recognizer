@@ -210,6 +210,9 @@ POSITION_CHECKED = "position_checked"
 LENGTH_CHECKED = "length_checked"
 # AudD lengths that a play of this track ran past (another edit): never stored again
 SHORT_DURATIONS = "short_durations"
+# the record track a learned track is (a Discogs release id and its position, e.g. "C1")
+DISCOGS_RELEASE_ID = "discogs_release_id"
+DISCOGS_POSITION = "discogs_position"
 
 
 def _normalize(text: str) -> str:
@@ -742,6 +745,15 @@ class FingerprintDatabase:
                 (_dump(metadata), track_id),
             )
             return result
+
+    def link_record_track(self, track_id: int, release_id: int, position: str) -> None:
+        """Remember which track of a record this learned track is (found after it played)."""
+
+        def change(metadata: dict[str, Any]) -> None:
+            metadata[DISCOGS_RELEASE_ID] = release_id
+            metadata[DISCOGS_POSITION] = position
+
+        self._update_metadata(track_id, change)
 
     def mark_position_checked(self, track_id: int) -> None:
         """Remember that AudD was asked once for this track's position (whatever it answered)."""

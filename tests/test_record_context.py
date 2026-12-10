@@ -59,6 +59,22 @@ class FakeRecords:
             return exact
         return [t for t in tracks if similar_title(t.title, title)]
 
+    async def preceding(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track before on the same side."""
+        before = [
+            t
+            for t in self.tracks
+            if t.release_id == track.release_id and t.track_index == track.track_index - 1
+        ]
+        return before[0] if before and before[0].side == track.side else None
+
+    async def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
+        """Return the track at a position."""
+        return next(
+            (t for t in self.tracks if t.release_id == release_id and t.position == position),
+            None,
+        )
+
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side."""
         after = [t for t in self.tracks if t.track_index == track.track_index + 1]
@@ -486,3 +502,77 @@ async def test_a_service_naming_the_prediction_differently_confirms_it(make_harn
     await h.quiet(GAP)
     await h.play(3, 10)
     assert ("Song 3", True) in _titles(h)
+
+
+def _updates(h: Any, passage_id: str) -> dict[str, Any]:
+    from vinyl_recognizer.history import PlayUpdate  # noqa: PLC0415 - only these tests
+
+    changes: dict[str, Any] = {}
+    for event in h.plays:
+        if isinstance(event, PlayUpdate) and event.passage_id == passage_id:
+            changes.update(event.changes)
+    return changes
+
+
+async def test_the_next_track_places_the_one_before_it_afterwards(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    # the service's "Song 1" is not found by name (another act on the record), so no record
+    # is known while it plays; A2 then shows that it was A1
+    record = [replace(SIDE_A[0], artist="Other Act", title="The Song 1 (Live)"), *SIDE_A[1:]]
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, records=FakeRecords(record))
+    await h.play(1, 60)
+    first = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    changes = _updates(h, first)
+    assert (changes.get("release_id"), changes.get("position")) == (7, "A1")
+    assert changes.get("title") == "The Song 1 (Live)"
+    track_id = next(t for t, p in h.references() if p == first)
+    assert (h.db.track_metadata(track_id) or {}).get("discogs_position") == "A1"
+    assert any(
+        "was A1 The Song 1 (Live) on The Record after all" in r.getMessage() for r in caplog.records
+    )
+
+
+async def test_an_unknown_track_between_two_known_ones_is_learned(make_harness: Any) -> None:
+    # side C of "I Write The Songs" (2026-12-10): C1 named as a karaoke version (not matched),
+    # C2 unknown to the service, C3 recognized: C1 is placed and C2 learned, afterwards
+    record = [
+        replace(SIDE_A[0], artist="Other Act", title="The Song 1 (Live)"),
+        replace(SIDE_A[1], duration_seconds=None),
+        SIDE_A[2],
+    ]
+    h = make_harness(audd_known={1, 3}, durations={1: 60.0, 3: 30.0}, records=FakeRecords(record))
+    await h.play(1, 60)
+    first = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(2, 70)
+    unknown = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(3, 30)
+    assert _updates(h, first).get("position") == "A1"
+    changes = _updates(h, unknown)
+    assert (changes.get("position"), changes.get("title"), changes.get("via")) == (
+        "A2",
+        "Song 2",
+        "Discogs",
+    )
+    learned = {track for track, p in h.references() if p == unknown}
+    assert len(learned) == 1
+    assert (h.db.track_metadata(learned.pop()) or {}).get("title") == "Song 2"
+
+
+async def test_an_unknown_track_after_an_unplaced_one_is_not_learned(make_harness: Any) -> None:
+    # the track before the unknown one is not the record's: nothing is learned between them
+    record = [replace(SIDE_A[0], title="Something Else"), *SIDE_A[1:]]
+    h = make_harness(audd_known={1, 3}, durations={1: 90.0, 3: 30.0}, records=FakeRecords(record))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 70)
+    unknown = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(3, 30)
+    assert _updates(h, unknown) == {}
+    assert not any(p == unknown for _, p in h.references())

@@ -392,6 +392,19 @@ class CollectionStore:
             return following[0]
         return None
 
+    def previous_on_side(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track before this one on the same side; None at the start of a side."""
+        if not track.side:
+            return None
+        before = [t for t in self.tracklist(track.release_id) if t.track_index < track.track_index]
+        if before and before[-1].side == track.side:
+            return before[-1]
+        return None
+
+    def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
+        """Return the track at this position of a cached release, if any."""
+        return next((t for t in self.tracklist(release_id) if t.position == position), None)
+
     def unconfirmed_play(self, track: CollectionTrack) -> UnconfirmedPlay | None:
         """Return the kept unconfirmed play of this track, if any."""
         with self._db.transaction() as db:
@@ -548,6 +561,14 @@ class RecordSource(Protocol):
         """Return the tracks of one record with this title, whoever the artist is."""
         ...
 
+    async def preceding(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track before this one on the same side, None at the start of a side."""
+        ...
+
+    async def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
+        """Return the track at this position of a record (a remembered link), if any."""
+        ...
+
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
         ...
@@ -585,6 +606,20 @@ class RecordLookup:
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side, None at the end of a side."""
         result: CollectionTrack | None = await self._run_blocking(self._store.next_on_side, track)
+        return result
+
+    async def preceding(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track before this one on the same side, None at the start of a side."""
+        result: CollectionTrack | None = await self._run_blocking(
+            self._store.previous_on_side, track
+        )
+        return result
+
+    async def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
+        """Return the track at this position of a record (a remembered link), if any."""
+        result: CollectionTrack | None = await self._run_blocking(
+            self._store.track_at, release_id, position
+        )
         return result
 
     async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:

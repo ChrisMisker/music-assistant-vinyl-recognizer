@@ -29,16 +29,18 @@ import asyncio
 import logging
 import threading
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from . import speed_calibration as calibration_rules
-from .collection import UnconfirmedPlay
+from .collection import UnconfirmedPlay, similar_title
 from .database import (
     ALIASES,
+    DISCOGS_POSITION,
+    DISCOGS_RELEASE_ID,
     DURATION_SOURCE,
     LENGTH_CHECKED,
     POSITION_CHECKED,
@@ -236,6 +238,13 @@ MAX_PREDICTED_WINDOWS = 100
 # 2026-12-10); that next passage is not predicted, so it is recognized independently. Only a
 # passage of at least this length (not a fragment) waits for its neighbour.
 NEIGHBOUR_MIN_SECONDS = 60.0
+# The next track also confirms the ones before it, afterwards (user, 2026-12-10, "I Write The
+# Songs" side C: Shazam named C1 as a karaoke version and knew no C2). When a passage is found on
+# one record at position k, the passages before it (real gaps, same side, no other passage between)
+# are looked at, at most this many: an identified one that was not matched to the record becomes
+# k-1 when its title is similar (or it was on several records, one of them this one); an
+# unidentified one (>= NEIGHBOUR_MIN_SECONDS) between k and an identified k-2 is learned as k-1.
+RECENT_PLAYS_LOOKED_BACK = 2
 # metadata flag of a reported prediction (kept internally and in the logs, never shown)
 PREDICTED = "predicted"
 # A predicted play whose length does not fit the record's (user, 2026-12-10, after Percy Sledge B6:
@@ -1078,6 +1087,20 @@ class _AwaitingNeighbour:
     threshold: float
 
 
+@dataclass(frozen=True)
+class _RecentPlay:
+    """A passage closed by a real gap, kept to be confirmed by the tracks after it."""
+
+    passage: Passage
+    kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]] | None  # unidentified only
+    song_end: float
+    threshold: float
+
+
+def _same_record_track(a: CollectionTrack, b: CollectionTrack) -> bool:
+    return a.release_id == b.release_id and a.track_index == b.track_index
+
+
 class _ServiceNamed(logging.LoggerAdapter):  # type: ignore[type-arg]
     """
     Name the recognition service in log messages.
@@ -1347,6 +1370,7 @@ class RecognitionEngine:
         self._record_release: int | None = None  # the record identified last (a tie breaker)
         # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
         self._awaiting_neighbour: _AwaitingNeighbour | None = None
+        self._recent_plays: deque[_RecentPlay] = deque(maxlen=RECENT_PLAYS_LOOKED_BACK)
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
@@ -1405,6 +1429,12 @@ class RecognitionEngine:
 
     def _drop_prediction_at_side_end(self) -> None:
         """In a long silence the side has ended: the next side waits for a recognition."""
+        if (
+            self._recent_plays
+            and self.gap.in_gap
+            and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
+        ):
+            self._recent_plays.clear()  # the next side does not confirm this one
         if (
             self._awaiting_neighbour is not None
             and self.gap.in_gap
@@ -1705,6 +1735,7 @@ class RecognitionEngine:
         )
         self.soft_boundaries += 1
         self._record_epoch += 1
+        self._recent_plays.clear()  # no real gap: not looked back across
         self._next_prediction = None
         following = self._open_passage("no gap after the expected end of the previous track")
         if self._records is not None and (passage.prediction or passage.record_tracks):
@@ -3158,8 +3189,10 @@ class RecognitionEngine:
     def _record_context_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
         """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
         if self._records is None or level <= DROPOUT_DBFS:
+            self._recent_plays.clear()
             return  # digital zeros: the source stopped, not the end of a track
         song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
+        self._remember_recent(passage, song_end + passage.intro_seconds)
         if (predicted := passage.prediction) is not None and not passage.identified:
             song_end += passage.intro_seconds  # the song began in the quiet before the passage
             expected = self._played_length(predicted)
@@ -3367,6 +3400,14 @@ class RecognitionEngine:
             candidates = await records.candidates(
                 str(metadata.get("artist") or ""), str(metadata.get("title") or "")
             )
+            linked = metadata.get(DISCOGS_RELEASE_ID), metadata.get(DISCOGS_POSITION)
+            if (
+                not candidates
+                and isinstance(linked[0], int)
+                and isinstance(linked[1], str)
+                and (track := await records.track_at(linked[0], linked[1])) is not None
+            ):
+                candidates = [track]  # found on the record after an earlier play (see below)
             if not self._is_current(passage):
                 return
             preferred = [predicted.release_id] if predicted is not None else []
@@ -3401,6 +3442,9 @@ class RecognitionEngine:
             if len({track.release_id for track in candidates}) != 1:
                 return  # the length at the end decides which record plays
             self._record_release = candidates[0].release_id
+            await self._confirm_backwards(records, candidates[0], passage.short_id)
+            if not self._is_current(passage):
+                return
             shown = await records.for_display(candidates[0])
             if (
                 shown is None
@@ -3690,6 +3734,117 @@ class RecognitionEngine:
             song_end,
             passage.short_id,
         )
+
+    def _remember_recent(self, passage: Passage, song_end: float) -> None:
+        """Keep a passage closed by a real gap for _confirm_backwards (an unknown one's windows)."""
+        kept = None
+        if (
+            passage.prediction is None
+            and not passage.identified
+            and passage.early_windows
+            and song_end >= NEIGHBOUR_MIN_SECONDS
+        ):
+            kept = (passage.early_windows, passage.early_holes)
+            passage.early_windows, passage.early_holes = [], {}
+        self._recent_plays.append(_RecentPlay(passage, kept, song_end, self.gap.silence_dbfs))
+
+    async def _confirm_backwards(
+        self, records: RecordSource, track: CollectionTrack, source_id: str
+    ) -> None:
+        """
+        Find the passages before this record track on the record, afterwards (RECENT_PLAYS_...).
+
+        Walks back over the kept plays, newest first; each must be the track before the last.
+        """
+        recent, expected = list(self._recent_plays), track
+        self._recent_plays.clear()
+        unknown: tuple[_RecentPlay, CollectionTrack] | None = None
+        for play in reversed(recent):
+            previous = await records.preceding(expected)
+            if previous is None:
+                return
+            passage = play.passage
+            if passage.prediction is not None:
+                if _same_record_track(passage.prediction, previous) and unknown is not None:
+                    await self._learn_between(*unknown, source_id)
+                return  # a prediction is confirmed (or not) by its own rules
+            if passage.identified:
+                if not await self._attach_afterwards(records, passage, previous, source_id):
+                    return
+                if unknown is not None:
+                    await self._learn_between(*unknown, source_id)
+                    unknown = None
+            elif play.kept is not None and unknown is None:
+                unknown = (play, previous)
+            else:
+                return
+            expected = previous
+
+    async def _attach_afterwards(
+        self,
+        records: RecordSource,
+        passage: Passage,
+        previous: CollectionTrack,
+        source_id: str,
+    ) -> bool:
+        """Match an identified closed passage to the record track before the next; True if so."""
+        metadata = passage.metadata or {}
+        tracks = passage.record_tracks
+        if any(_same_record_track(t, previous) for t in tracks):
+            if len({t.release_id for t in tracks}) == 1:
+                return True  # already on this record
+        elif tracks or not similar_title(str(metadata.get("title") or ""), previous.title):
+            return False
+        passage.record_tracks = (previous,)
+        if passage.track_id is not None:
+            await self._run_blocking(
+                self._db.link_record_track, passage.track_id, previous.release_id, previous.position
+            )
+        changes: dict[str, Any] = {"release_id": previous.release_id, "position": previous.position}
+        if (shown := await records.for_display(previous)) is not None:
+            names = self._display(metadata, shown)
+            changes.update({key: names.get(key) for key in ("artist", "title", "album", "artwork")})
+        self._play_outcome(passage.id, **changes)
+        self.logger.info(
+            "RECORD CONTEXT: %s was %s %s on %s after all: the next track is the one after it "
+            "(passage %s, found from passage %s)",
+            describe(metadata),
+            previous.position,
+            previous.title,
+            previous.release_title,
+            passage.short_id,
+            source_id,
+        )
+        return True
+
+    async def _learn_between(
+        self, play: _RecentPlay, track: CollectionTrack, source_id: str
+    ) -> None:
+        """Learn an unidentified passage between the tracks before and after it on the record."""
+        assert play.kept is not None  # only unidentified plays with windows wait here
+        self.logger.info(
+            "RECORD CONTEXT: unidentified passage %s lies between %s and the track after it: it "
+            "is %s %s (found from passage %s)",
+            play.passage.short_id,
+            "the track before it",
+            track.position,
+            track.title,
+            source_id,
+        )
+        await self._learn_prediction(
+            play.passage,
+            track,
+            kept=play.kept,
+            song_end=play.song_end,
+            threshold=play.threshold,
+            epoch=None,
+        )
+        changes: dict[str, Any] = {"release_id": track.release_id, "position": track.position}
+        if self._records is not None and (shown := await self._records.for_display(track)):
+            names = self._display({}, shown)
+            changes.update({key: names.get(key) for key in ("artist", "title", "album", "artwork")})
+            changes["via"] = "Discogs"
+        self._play_outcome(play.passage.id, **changes)
 
     def _confirm_by_neighbour(self, candidates: list[CollectionTrack]) -> None:
         """Learn the waiting predicted passage if this track is the one after it on the record."""
