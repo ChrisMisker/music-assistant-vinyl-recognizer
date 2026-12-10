@@ -201,16 +201,56 @@ async function show(name) {
 
 // ---------------------------------------------------------------- played
 
+// the Played tab updates itself: a new play or another track playing now is shown within seconds
+const REFRESH_MS = 10000;
+let historyKey = "";
+let historyExtended = false;  // earlier plays were loaded: keep the list, update "playing now" only
+let nowBox = null;
+
+function keyOf(data) {
+  return JSON.stringify([data.plays.map((p) => [p.passage_id, p.outcome, p.title, p.learned]).slice(0, 5),
+    data.now_playing]);
+}
+
+function nowPlaying(data) {
+  const box = el("div");
+  for (const now of data.now_playing) {
+    box.append(el("div", { class: "now" },
+      el("div", { class: "meta" }, `Playing now on ${now.source || "a source"}`),
+      el("div", { class: "name" },
+        now.title ? `${now.artist} – ${now.title}` : now.listening ? "Listening…" : "Silence")));
+  }
+  return box;
+}
+
+setInterval(async () => {
+  if (tab !== "history" || document.visibilityState !== "visible") return;
+  if (document.getElementById("rename").open) return;
+  let data;
+  try { data = await api("api/history"); } catch (err) { return; }
+  if (tab !== "history" || keyOf(data) === historyKey) return;
+  if (historyExtended) {
+    historyKey = keyOf(data);
+    const box = nowPlaying(data);
+    if (nowBox) nowBox.replaceWith(box);
+    nowBox = box;
+  } else {
+    renderHistory(data);
+  }
+}, REFRESH_MS);
+
 async function showHistory() {
-  const data = await api("api/history");
+  renderHistory(await api("api/history"));
+}
+
+function renderHistory(data) {
   canEdit = data.can_edit;
   discogsOn = data.discogs;
+  historyKey = keyOf(data);
+  historyExtended = false;
   main.replaceChildren();
-  for (const now of data.now_playing) {
-    main.append(el("div", { class: "now" },
-      el("div", { class: "meta" }, `Playing now on ${now.source || "a source"}`),
-      el("div", { class: "name" }, now.title ? `${now.artist} – ${now.title}` : "Listening…")));
-  }
+  nowBox = nowPlaying(data);
+  main.append(nowBox);
   if (!data.plays.length) {
     main.append(el("p", { class: "empty" },
       "Nothing played yet. Play a record: every track appears here once it has ended."));
@@ -235,6 +275,7 @@ function appendPlays(list, plays, lastDay) {
     const before = plays[plays.length - 1].started_at;
     const more = el("button", { class: "small more", onclick: async () => {
       more.remove();
+      historyExtended = true;
       try {
         const data = await api(`api/history?before=${before}`);
         appendPlays(list, data.plays, current);
