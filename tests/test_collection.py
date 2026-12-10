@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from vinyl_recognizer.collection import (
     CollectionStore,
+    UnconfirmedPlay,
     refresh_for_display,
     same_artist,
     sync_collection,
@@ -193,3 +194,17 @@ def test_clear_forgets_everything(db_path: Path) -> None:
     store.clear()
     assert store.counts() == (0, 0)
     assert store.state() == {}
+
+
+def test_an_unconfirmed_play_is_kept_apart_from_the_sync_state(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    track = store.tracklist(1)[2]
+    assert store.unconfirmed_play(track) is None
+    play = UnconfirmedPlay(170.0, -45.0, [(24.0, {"0123456789abcdef0000": [3, 9]})])
+    store.keep_unconfirmed_play(track, play)
+    assert store.unconfirmed_play(track) == play
+    assert store.unconfirmed_play(store.tracklist(1)[1]) is None
+    assert set(store.state()) == {"username", "synced_on"}  # the sync never reads it
+    store.keep_unconfirmed_play(track, None)
+    assert store.unconfirmed_play(track) is None

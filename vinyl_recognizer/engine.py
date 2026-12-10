@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from . import speed_calibration as calibration_rules
 from .audd_client import AudDError, AudDNoMatch, parse_timecode
+from .collection import UnconfirmedPlay
 from .database import (
     ALIASES,
     DURATION_SOURCE,
@@ -229,6 +230,24 @@ MAX_PREDICTED_WINDOWS = 100
 NEIGHBOUR_MIN_SECONDS = 60.0
 # metadata flag of a reported prediction (kept internally and in the logs, never shown)
 PREDICTED = "predicted"
+# A predicted play whose length does not fit the record's (user, 2026-12-10, after Percy Sledge B6:
+# 170 s played, 186 s on Discogs) is not learned on the prediction alone:
+# 1. one 12 s sample of it (the window ending at AUDD_FIRST_ATTEMPT_SECONDS, past most intros) is
+#    sent to the recognition service once, at its end: a hit on the predicted track confirms it,
+#    a hit on another track learns that one (the prediction was wrong, e.g. a skipped track);
+# 2. without an answer (no token, no match, an error) the play is kept (its length and the 1/16
+#    fingerprints of its first UNCONFIRMED_KEPT_WINDOWS windows). When the track is predicted
+#    again, ends within OBSERVED_LENGTH_TOLERANCE_SECONDS of that length and shares at least
+#    UNCONFIRMED_SAME_AUDIO_VOTES time-consistent hashes with it, the record's name is followed:
+#    the same place on the record (after a recognized or confirmed track), the same length and the
+#    same music twice. The length is then adopted as this record's (two observations).
+UNCONFIRMED_KEPT_WINDOWS = 20  # ~2 minutes
+UNCONFIRMED_DENSITY_DIVISOR = DENSITY_DIVISOR  # kept at 1/16 (fast-start windows are 1/4)
+# Time-consistent shared hashes between two whole plays (bins of this width, two adjacent bins).
+# Within one passage genuine clusters reached 6-21 after 18-24 s and accidental ones <= 3 over whole
+# passages (docs/measurements/2026-11-18-time-consistent.md); two whole plays share far more.
+UNCONFIRMED_SAME_AUDIO_VOTES = 12
+UNCONFIRMED_SHIFT_BIN_SECONDS = 0.3
 
 # AudD cadence per unknown passage. The first attempt waits for 24 s of audio: in real vinyl
 # tests AudD missed the first 12 s (intro) of every track (6/6) and matched 30-42 s, while
@@ -610,6 +629,40 @@ def other_tracks(rows: list[MatchRow], exclude: int, limit: int) -> list[int]:
     """Return the tracks with the most shared-hash rows in a lookup, apart from exclude."""
     counts = Counter(row.track_id for row in rows if row.track_id != exclude)
     return [track_id for track_id, _ in counts.most_common(limit)]
+
+
+def same_audio_votes(
+    first: list[tuple[float, Fingerprints]],
+    second: list[tuple[float, Fingerprints]],
+    window_seconds: float,
+    frame_seconds: float,
+) -> int:
+    """
+    Return how many distinct hashes two plays share at one time shift (the same music).
+
+    Each list holds (window end, fingerprints) in its own passage's time. A hash's time is its
+    window's start plus its position; overlapping windows repeat a hash at the same time, so a
+    hash counts once per shift. Shifts are binned (UNCONFIRMED_SHIFT_BIN_SECONDS) and the best
+    two adjacent bins count together.
+    """
+    times: dict[str, set[float]] = {}
+    for end, hashes in first:
+        for fingerprint_hash, positions in hashes.items():
+            times.setdefault(fingerprint_hash, set()).update(
+                end - window_seconds + position * frame_seconds for position in positions
+            )
+    bins: dict[int, set[str]] = {}
+    for end, hashes in second:
+        for fingerprint_hash, positions in hashes.items():
+            for earlier in times.get(fingerprint_hash, ()):
+                for position in positions:
+                    shift = earlier - (end - window_seconds + position * frame_seconds)
+                    bins.setdefault(round(shift / UNCONFIRMED_SHIFT_BIN_SECONDS), set()).add(
+                        fingerprint_hash
+                    )
+    return max(
+        (len(hashes | bins.get(index + 1, set())) for index, hashes in bins.items()), default=0
+    )
 
 
 def evidence_release(evidence: TimelineEvidence, windows: list[tuple[float, Fingerprints]]) -> None:
@@ -1075,6 +1128,8 @@ class Passage:
     prediction: CollectionTrack | None = None
     record_epoch: int = 0  # the engine's record epoch when the passage opened
     intro_seconds: float = 0.0  # quiet audio just before it opened after a gap (a quiet intro)
+    # a predicted passage's sample for the recognition service, sent only if its length misfits
+    verify_sample: tuple[float, bytes] | None = None
 
     @property
     def short_id(self) -> str:
@@ -1263,7 +1318,7 @@ class RecognitionEngine:
         elif event is GapEvent.RESUME:
             self._resume(level)
         elif (passage := self.passage) is not None and self._past_track_end(passage):
-            self._end_at_track_end(passage)
+            self._at_track_end(passage)
         if self.passage is None:
             if (
                 self.pending_length is not None
@@ -1544,6 +1599,36 @@ class RecognitionEngine:
             and passage.seconds >= passage.track_end_at + TRACK_END_GUARD_SECONDS
         )
 
+    def _at_track_end(self, passage: Passage) -> None:
+        """
+        Close an identified passage at its track's end (soft boundary); not a predicted one.
+
+        A predicted passage's end comes from the record's nominal length, which can be wrong
+        (2026-12-10): a soft boundary there would predict, and learn, the next track inside this
+        one. It plays on instead; well past that length the prediction is dropped and the
+        passage is recognized as any unknown one (AudD allowed).
+        """
+        if passage.prediction is None or passage.identified:
+            self._end_at_track_end(passage)
+            return
+        assert passage.track_end_at is not None  # checked by _past_track_end
+        if passage.seconds < passage.track_end_at + RECORD_LENGTH_TOLERANCE_SECONDS:
+            return
+        predicted, passage.prediction = passage.prediction, None
+        passage.record_tracks = ()
+        passage.verify_sample = None
+        passage.track_end_at = None
+        passage.next_audd_at = min(passage.next_audd_at, passage.seconds)
+        self.logger.info(
+            "RECORD CONTEXT: predicted %s %s - %s is still playing after %.0fs, longer than on "
+            "the record: prediction dropped, recognizing it (passage %s)",
+            predicted.position,
+            predicted.artist,
+            predicted.title,
+            passage.seconds,
+            passage.short_id,
+        )
+
     def _end_at_track_end(self, passage: Passage) -> None:
         """Soft boundary: the track should have ended, but no gap came (a gapless record)."""
         self.passage = None  # in-flight tasks for it now discard their results
@@ -1637,6 +1722,7 @@ class RecognitionEngine:
             full = len(pcm) >= self.window_bytes  # an early lookup has less audio
             window_start = window_end - len(pcm) / self.fmt.bytes_per_second
             kept = MAX_PREDICTED_WINDOWS if passage.prediction else MAX_EARLY_WINDOWS
+            self._keep_verify_sample(passage, pcm, window_end, full=full)
             if full and len(passage.early_windows) < kept:
                 passage.early_windows.append((window_end, query))
                 passage.early_holes[window_end] = await self._holes(pcm)
@@ -1675,6 +1761,17 @@ class RecognitionEngine:
             raise
         except Exception:
             self.logger.exception("Recognition failed (passage %s)", passage.short_id)
+
+    @staticmethod
+    def _keep_verify_sample(passage: Passage, pcm: bytes, window_end: float, *, full: bool) -> None:
+        """Keep a predicted passage's first full window past the intro, for a misfit length."""
+        if (
+            full
+            and passage.prediction is not None
+            and passage.verify_sample is None
+            and window_end >= AUDD_FIRST_ATTEMPT_SECONDS
+        ):
+            passage.verify_sample = (window_end, bytes(pcm))
 
     async def _other_phases(
         self, passage: Passage, pcm: bytes, window_end: float, local: LocalLookup
@@ -2634,6 +2731,7 @@ class RecognitionEngine:
                 self._commit_pending_length()
         if (predicted := passage.prediction) is not None:
             passage.prediction = None
+            passage.verify_sample = None
             passage.track_end_at = None  # the predicted track's end, not this one's
             self.logger.info(
                 "RECORD CONTEXT: %s %s - %s was predicted; %s identified %s (passage %s)",
@@ -2923,14 +3021,28 @@ class RecognitionEngine:
                 )
             else:
                 self.logger.info(
-                    "RECORD CONTEXT: predicted %s %s - %s not confirmed: the passage ended after "
-                    "%.0fs, its length on the record is %s; nothing learned (passage %s)",
+                    "RECORD CONTEXT: predicted %s %s - %s ended after %.0fs, its length on the "
+                    "record is %s: not confirmed by its length (passage %s)",
                     predicted.position,
                     predicted.artist,
                     predicted.title,
                     song_end,
                     f"{expected:.0f}s" if expected is not None else "unknown",
                     passage.short_id,
+                )
+                windows, passage.early_windows = passage.early_windows, []
+                holes, passage.early_holes = passage.early_holes, {}
+                sample, passage.verify_sample = passage.verify_sample, None
+                self._in_background(
+                    self._confirm_otherwise(
+                        passage,
+                        predicted,
+                        kept=(windows, holes),
+                        song_end=song_end,
+                        threshold=self.gap.silence_dbfs,
+                        epoch=self._record_epoch,
+                        sample=sample,
+                    )
                 )
             return
         if not passage.identified or not passage.record_tracks or passage.song_start_at is None:
@@ -3141,6 +3253,250 @@ class RecognitionEngine:
         except Exception:
             self.logger.exception("Record context failed (passage %s)", passage.short_id)
 
+    async def _confirm_otherwise(  # noqa: PLR0913 - one closed passage's whole state
+        self,
+        passage: Passage,
+        predicted: CollectionTrack,
+        *,
+        kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]],
+        song_end: float,
+        threshold: float,
+        epoch: int,
+        sample: tuple[float, bytes] | None,
+    ) -> None:
+        """
+        Confirm a predicted play that ended at another length: ask once, else compare plays.
+
+        See UNCONFIRMED_SAME_AUDIO_VOTES for the rules (user, 2026-12-10).
+        """
+        records = self._records
+        if records is None:
+            return
+        try:
+            hit = await self._ask_once(passage, predicted, sample)
+            if hit is not None:
+                await self._learn_what_was_heard(
+                    passage,
+                    predicted,
+                    hit,
+                    kept=kept,
+                    song_end=song_end,
+                    threshold=threshold,
+                    epoch=epoch,
+                )
+                return
+            await self._compare_with_last_play(
+                passage, predicted, kept=kept, song_end=song_end, threshold=threshold, epoch=epoch
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception(
+                "Could not confirm the predicted track (passage %s)", passage.short_id
+            )
+
+    async def _ask_once(
+        self, passage: Passage, predicted: CollectionTrack, sample: tuple[float, bytes] | None
+    ) -> dict[str, Any] | None:
+        """Send a closed predicted passage's sample to AudD once; return a hit or None."""
+        if self._audd is None or sample is None:
+            return None
+        if self.stream_seconds < self.audd_blocked_until:
+            self.logger.info(
+                "RECORD CONTEXT: AudD is in error backoff: %s %s not asked (passage %s)",
+                predicted.position,
+                predicted.title,
+                passage.short_id,
+            )
+            return None
+        window_end, pcm = sample
+        speed = self._attempt_speed(1)
+        passage.audd_attempts += 1
+        self.last_audd_at = self.stream_seconds
+        self.logger.info(
+            "RECORD CONTEXT: asking AudD once whether %s %s played (sample %.0f-%.0fs at "
+            "%+.1f%%, passage %s)",
+            predicted.position,
+            predicted.title,
+            window_end - SAMPLE_SECONDS,
+            window_end,
+            speed,
+            passage.short_id,
+        )
+        wav = await self._run_blocking(pcm_to_wav, pcm, self.fmt, speed)
+        try:
+            result = await self._audd(wav)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - any failure is an AudD failure, never fatal
+            reason = str(err) if isinstance(err, AudDError) else type(err).__name__
+            self._register_audd_failure(reason)
+            await self._keep_sample(wav, pcm, passage, window_end, f"error: {reason}", speed=speed)
+            return None
+        self.audd_backoff_seconds = 0
+        self.audd_blocked_until = 0.0
+        if result is None or isinstance(result, AudDNoMatch):
+            reason = result.reason if isinstance(result, AudDNoMatch) else "no result"
+            self.logger.info(
+                "RECORD CONTEXT: AudD: no match (%s) for %s %s (passage %s)",
+                reason,
+                predicted.position,
+                predicted.title,
+                passage.short_id,
+            )
+            await self._keep_sample(
+                wav, pcm, passage, window_end, f"no match: {reason}", speed=speed
+            )
+            return None
+        await self._keep_sample(
+            wav, pcm, passage, window_end, f"hit: {describe(result)}", speed=speed
+        )
+        return result
+
+    async def _learn_what_was_heard(  # noqa: PLR0913 - one closed passage's whole state
+        self,
+        passage: Passage,
+        predicted: CollectionTrack,
+        hit: dict[str, Any],
+        *,
+        kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]],
+        song_end: float,
+        threshold: float,
+        epoch: int,
+    ) -> None:
+        """Learn a closed predicted passage as what AudD heard: the predicted track or another."""
+        records = self._records
+        assert records is not None  # checked by the caller
+        title = str(hit.get("title") or "")
+        on_record = [
+            track
+            for track in await records.candidates(str(hit.get("artist") or ""), title)
+            if track.release_id == predicted.release_id
+        ] or await records.on_record(predicted.release_id, title)
+        heard = next(
+            (t for t in on_record if t.track_index == predicted.track_index),
+            on_record[0] if on_record else None,
+        )
+        if heard is not None:
+            self.logger.info(
+                "RECORD CONTEXT: AudD heard %s; %s %s - %s on the record (passage %s)",
+                describe(hit),
+                heard.position,
+                heard.artist,
+                heard.title,
+                passage.short_id,
+            )
+            await records.keep_unconfirmed(predicted, None)
+            await self._learn_prediction(
+                passage, heard, kept=kept, song_end=song_end, threshold=threshold, epoch=epoch
+            )
+            return
+        # not on this record: the prediction was wrong; learn it under AudD's name
+        self.logger.info(
+            "RECORD CONTEXT: AudD heard %s, not %s %s on this record (passage %s)",
+            describe(hit),
+            predicted.position,
+            predicted.title,
+            passage.short_id,
+        )
+        windows, holes = kept
+        track_id = await self._run_blocking(self._db.upsert_track, hit)
+        windows = [(end, hashes) for end, hashes in windows if self._storable(passage, hashes)]
+        results = []
+        if windows:
+            results = await self._run_blocking(
+                self._db.add_references,
+                track_id,
+                passage.id,
+                [(max(0.0, end - SAMPLE_SECONDS), hashes) for end, hashes in windows],
+                [holes.get(end) for end, _ in windows],
+            )
+        await self._run_blocking(
+            self._db.prune_track,
+            track_id,
+            passage.id,
+            MAX_PLAYS_PER_TRACK,
+            float(LEARN_INTERVAL_SECONDS),
+            MIN_UNIQUE_COVERAGE_SECONDS,
+        )
+        self.logger.info(
+            "Learned %d references of %s as track %d (passage %s)",
+            sum(1 for ref, _ in results if ref),
+            describe(hit),
+            track_id,
+            passage.short_id,
+        )
+
+    async def _compare_with_last_play(  # noqa: PLR0913 - one closed passage's whole state
+        self,
+        passage: Passage,
+        predicted: CollectionTrack,
+        *,
+        kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]],
+        song_end: float,
+        threshold: float,
+        epoch: int,
+    ) -> None:
+        """Follow the record's name when this play matches the last unconfirmed one; else keep it."""
+        records = self._records
+        assert records is not None  # checked by the caller
+        windows = [
+            (end, density_subset(hashes, UNCONFIRMED_DENSITY_DIVISOR))
+            for end, hashes in kept[0][:UNCONFIRMED_KEPT_WINDOWS]
+        ]
+        last = await records.unconfirmed(predicted)
+        if last is not None and abs(last.played_seconds - song_end) <= (
+            OBSERVED_LENGTH_TOLERANCE_SECONDS
+        ):
+            votes = await self._run_blocking(
+                same_audio_votes,
+                last.windows,
+                windows,
+                float(SAMPLE_SECONDS),
+                self.frame_seconds,
+            )
+            if votes >= UNCONFIRMED_SAME_AUDIO_VOTES:
+                self.logger.info(
+                    "RECORD CONTEXT: %s %s played again at the same place, length (%.0fs, last "
+                    "time %.0fs) and music (%d shared hashes): following the record (passage %s)",
+                    predicted.position,
+                    predicted.title,
+                    song_end,
+                    last.played_seconds,
+                    votes,
+                    passage.short_id,
+                )
+                await records.keep_unconfirmed(predicted, None)
+                await self._learn_prediction(
+                    passage,
+                    predicted,
+                    kept=kept,
+                    song_end=song_end,
+                    threshold=threshold,
+                    epoch=epoch,
+                    earlier_length=(last.played_seconds, last.threshold),
+                )
+                return
+            self.logger.info(
+                "RECORD CONTEXT: %s %s ended at the same length as last time but shares only %d "
+                "hashes with it (passage %s)",
+                predicted.position,
+                predicted.title,
+                votes,
+                passage.short_id,
+            )
+        if not windows:
+            return
+        await records.keep_unconfirmed(predicted, UnconfirmedPlay(song_end, threshold, windows))
+        self.logger.info(
+            "RECORD CONTEXT: %s %s not confirmed; nothing learned. This play (%.0fs) is kept: the "
+            "record's name is followed if it plays again like this (passage %s)",
+            predicted.position,
+            predicted.title,
+            song_end,
+            passage.short_id,
+        )
+
     def _confirm_by_neighbour(self, candidates: list[CollectionTrack]) -> None:
         """Learn the waiting predicted passage if this track is the one after it on the record."""
         waiting = self._awaiting_neighbour
@@ -3182,12 +3538,14 @@ class RecognitionEngine:
         song_end: float,
         threshold: float,
         epoch: int | None,
+        earlier_length: tuple[float, float] | None = None,
     ) -> None:
         """
         Learn a predicted passage under its name: confirmed by its end or by its neighbour.
 
         epoch: predict what follows it (its end confirmed it just now); None: its neighbour
-        confirmed it, which is already playing.
+        confirmed it, which is already playing. earlier_length: (seconds, threshold) of an
+        earlier unconfirmed play of it, observed too.
         """
         windows, holes = kept
         try:
@@ -3214,6 +3572,8 @@ class RecognitionEngine:
             await self._run_blocking(
                 self._db.set_song_start, track_id, passage.id, -passage.intro_seconds
             )
+            if earlier_length is not None:
+                await self._observe_length(track_id, *earlier_length)
             await self._observe_length(track_id, song_end, threshold)
             await self._run_blocking(
                 self._db.prune_track,

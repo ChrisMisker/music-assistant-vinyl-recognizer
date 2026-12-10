@@ -28,6 +28,9 @@ STATE_SYNCED_ON = "synced_on"  # local date (YYYY-MM-DD) of the last complete sy
 # hours older than Discogs' own pages. The collection list (used, not shown) is read once a day;
 # a release is fetched again right before its names/cover are shown when its copy is older.
 DISPLAY_MAX_AGE_HOURS = 6.0
+# A predicted play whose length did not fit (and that no recognition service confirmed) is kept
+# under this state key prefix until the track plays again: see UnconfirmedPlay.
+_UNCONFIRMED_PREFIX = "unconfirmed:"
 
 # separators between credited artists: "A & B", "A feat. B", "A, B", "A and B", "A x B"
 _ARTIST_SPLIT = re.compile(r"\s*(?:&|,|\+|/|\b(?:and|feat|featuring|ft|with|vs|x)\b\.?)\s*")
@@ -48,6 +51,50 @@ class CollectionTrack:
     artist: str
     title: str
     duration_seconds: float | None
+
+
+@dataclass(frozen=True)
+class UnconfirmedPlay:
+    """
+    A predicted play of a collection track that could not be confirmed (user, 2026-12-10).
+
+    Its length did not fit the record's and no recognition service confirmed it. If the track is
+    predicted again at the same place on the record, ends at the same length and sounds the same
+    (these fingerprints), the record's name is followed after all. Our own fingerprints of our
+    own audio, kept locally.
+    """
+
+    played_seconds: float
+    threshold: float  # silence threshold of the gap that ended it
+    windows: list[tuple[float, dict[str, list[int]]]]  # (window end, 1/16 fingerprints)
+
+    def to_json(self) -> str:
+        """Return the play as JSON."""
+        return json.dumps(
+            {
+                "played": self.played_seconds,
+                "threshold": self.threshold,
+                "windows": [[end, hashes] for end, hashes in self.windows],
+            },
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> UnconfirmedPlay | None:
+        """Return the play stored as JSON, or None if it cannot be read."""
+        try:
+            data = json.loads(text)
+            return cls(
+                float(data["played"]),
+                float(data["threshold"]),
+                [(float(end), dict(hashes)) for end, hashes in data["windows"]],
+            )
+        except ValueError, TypeError, KeyError:
+            return None
+
+
+def _unconfirmed_key(track: CollectionTrack) -> str:
+    return f"{_UNCONFIRMED_PREFIX}{track.release_id}:{track.track_index}"
 
 
 @dataclass(frozen=True)
@@ -90,7 +137,13 @@ class CollectionStore:
     def state(self) -> dict[str, str]:
         """Return the sync state (username, date of the last complete sync)."""
         with self._db.transaction() as db:
-            return {str(k): str(v) for k, v in db.execute("SELECT key, value FROM discogs_state")}
+            return {
+                str(k): str(v)
+                for k, v in db.execute(
+                    "SELECT key, value FROM discogs_state WHERE key NOT LIKE ?",
+                    (f"{_UNCONFIRMED_PREFIX}%",),
+                )
+            }
 
     def set_state(self, **values: str) -> None:
         """Store sync state values."""
@@ -274,6 +327,26 @@ class CollectionStore:
             return following[0]
         return None
 
+    def unconfirmed_play(self, track: CollectionTrack) -> UnconfirmedPlay | None:
+        """Return the kept unconfirmed play of this track, if any."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT value FROM discogs_state WHERE key=?", (_unconfirmed_key(track),)
+            ).fetchone()
+        return None if row is None else UnconfirmedPlay.from_json(str(row[0]))
+
+    def keep_unconfirmed_play(self, track: CollectionTrack, play: UnconfirmedPlay | None) -> None:
+        """Keep this unconfirmed play of the track (replacing an older one); None forgets it."""
+        with self._db.transaction() as db:
+            if play is None:
+                db.execute("DELETE FROM discogs_state WHERE key=?", (_unconfirmed_key(track),))
+            else:
+                db.execute(
+                    "INSERT INTO discogs_state(key, value) VALUES(?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (_unconfirmed_key(track), play.to_json()),
+                )
+
     def counts(self) -> tuple[int, int]:
         """Return (releases, tracks) cached."""
         with self._db.transaction() as db:
@@ -379,6 +452,14 @@ class RecordSource(Protocol):
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
         ...
 
+    async def unconfirmed(self, track: CollectionTrack) -> UnconfirmedPlay | None:
+        """Return the kept unconfirmed play of this track, if any."""
+        ...
+
+    async def keep_unconfirmed(self, track: CollectionTrack, play: UnconfirmedPlay | None) -> None:
+        """Keep an unconfirmed play of this track (None: forget it)."""
+        ...
+
 
 class RecordLookup:
     """The collection store and the Discogs client behind the engine's record context."""
@@ -422,3 +503,12 @@ class RecordLookup:
             self._store.tracklist, track.release_id
         )
         return next((t for t in tracks if t.track_index == track.track_index), None)
+
+    async def unconfirmed(self, track: CollectionTrack) -> UnconfirmedPlay | None:
+        """Return the kept unconfirmed play of this track, if any."""
+        play: UnconfirmedPlay | None = await self._run_blocking(self._store.unconfirmed_play, track)
+        return play
+
+    async def keep_unconfirmed(self, track: CollectionTrack, play: UnconfirmedPlay | None) -> None:
+        """Keep an unconfirmed play of this track (None: forget it)."""
+        await self._run_blocking(self._store.keep_unconfirmed_play, track, play)

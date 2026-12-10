@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from vinyl_recognizer.collection import CollectionTrack
-from vinyl_recognizer.engine import PREDICTED
+import vinyl_recognizer.engine as eng
+from vinyl_recognizer.collection import CollectionTrack, UnconfirmedPlay
+from vinyl_recognizer.engine import PREDICTED, same_audio_votes
 
 if TYPE_CHECKING:
     import pytest
@@ -44,6 +45,7 @@ class FakeRecords:
         self.tracks = tracks
         self.showable = showable
         self.shown: list[str] = []
+        self.kept: dict[tuple[int, int], UnconfirmedPlay] = {}
 
     async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
         """Match on the exact title and artist (the fake names are unique)."""
@@ -62,6 +64,17 @@ class FakeRecords:
         """Return the track, or None when Discogs is unreachable."""
         self.shown.append(track.title)
         return track if self.showable else None
+
+    async def unconfirmed(self, track: CollectionTrack) -> UnconfirmedPlay | None:
+        """Return the kept unconfirmed play."""
+        return self.kept.get((track.release_id, track.track_index))
+
+    async def keep_unconfirmed(self, track: CollectionTrack, play: UnconfirmedPlay | None) -> None:
+        """Keep (or forget) an unconfirmed play."""
+        if play is None:
+            self.kept.pop((track.release_id, track.track_index), None)
+        else:
+            self.kept[track.release_id, track.track_index] = play
 
 
 def _titles(h: Any) -> list[tuple[str, bool]]:
@@ -263,3 +276,134 @@ async def test_a_quiet_intro_counts_as_the_start_of_a_predicted_song(make_harnes
 def test_discogs_lengths_ignore_the_audd_speed_calibration(make_harness: Any) -> None:
     engine = make_harness(audd_speed_percent=-3.0, records=FakeRecords(RECORD)).engine
     assert engine._played_length(RECORD[0]) == 60.0  # not 60 x 0.97
+
+
+def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+async def test_a_misfit_length_is_confirmed_by_one_audd_request(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Percy Sledge B6 (2026-12-10): 170 s played, 186 s on Discogs. AudD settles it once."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 24)  # 16 s shorter than its 40 s on the record
+    second = h.engine.passage.id
+    assert 2 not in _songs_sent_to_audd(h)  # not while it plays: it was predicted
+    await h.quiet(GAP)
+    assert len(h.audd_calls) == 2  # song 1, then the one check of song 2
+    assert {c // 1000 for c in h.audd_calls[-1] if c} == {2}
+    assert second in [p for _, p in h.references()]
+    assert any("RECORD CONTEXT: confirmed A2" in m for m in _messages(caplog))
+    await h.play(3, 1)
+    assert _titles(h)[-1] == ("Song 3", True)  # the chain goes on
+
+
+async def test_audd_hearing_another_track_learns_that_one(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 5}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(5, 24)  # predicted song 2, but song 5 (not on this record) plays
+    passage = h.engine.passage.id
+    await h.quiet(GAP)
+    learned = {track for track, p in h.references() if p == passage}
+    assert len(learned) == 1
+    assert h.db.track_metadata(learned.pop())["title"] == "Song 5"
+    assert not any("RECORD CONTEXT: confirmed A2" in m for m in _messages(caplog))
+
+
+async def test_without_an_answer_a_second_play_alike_follows_the_record(
+    make_harness: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No recognition answer: the same place, length and music twice follows Discogs' name."""
+    monkeypatch.setattr(eng, "UNCONFIRMED_DENSITY_DIVISOR", 1)  # one fake hash per second
+    caplog.set_level(logging.INFO)
+    records = FakeRecords(RECORD)
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=records)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 22)
+    first = h.engine.passage.id
+    await h.quiet(GAP)
+    assert first not in [p for _, p in h.references()]
+    assert (7, 1) in records.kept
+    await h.quiet(SIDE_END)
+    await h.play(1, 60)  # known locally now
+    await h.quiet(GAP)
+    await h.play(2, 23)  # predicted again, ends 1 s later
+    second = h.engine.passage.id
+    await h.quiet(GAP)
+    assert second in [p for _, p in h.references()]
+    assert first not in [p for _, p in h.references()]  # the first play was never stored
+    assert not records.kept
+    assert any("following the record" in m for m in _messages(caplog))
+    assert any("observed length" in m and "adopted" in m for m in _messages(caplog))
+
+
+async def test_a_second_play_of_another_length_is_not_followed(
+    make_harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(eng, "UNCONFIRMED_DENSITY_DIVISOR", 1)
+    records = FakeRecords(RECORD)
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=records)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 24)
+    await h.quiet(GAP + SIDE_END)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 18)  # 6 s shorter than last time: not the same play
+    second = h.engine.passage.id
+    await h.quiet(GAP)
+    assert second not in [p for _, p in h.references()]
+    assert records.kept[7, 1].played_seconds == 18  # the newest play is kept instead
+
+
+async def test_a_second_play_of_other_music_is_not_followed(
+    make_harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(eng, "UNCONFIRMED_DENSITY_DIVISOR", 1)
+    records = FakeRecords(RECORD)
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=records)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 22)
+    await h.quiet(GAP + SIDE_END)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(6, 22)  # same length, other music
+    second = h.engine.passage.id
+    await h.quiet(GAP)
+    assert second not in [p for _, p in h.references()]
+
+
+async def test_a_prediction_playing_well_past_its_length_is_recognized_instead(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No soft boundary at a nominal length: the next track must not be learned inside this one."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 70)  # 30 s longer than its 40 s on the record
+    passage = h.engine.passage.id
+    assert 2 in _songs_sent_to_audd(h)  # asked once the prediction was dropped
+    assert ("Song 3", True) not in _titles(h)
+    assert h.engine.passage.identified
+    await h.quiet(GAP)
+    assert {p for _, p in h.references()} >= {passage}
+    assert not any("confirmed A3" in m for m in _messages(caplog))
+
+
+def test_same_audio_votes_counts_one_shift() -> None:
+    first = [(24.0, {"a": [0], "b": [3], "c": [6]}), (30.0, {"c": [0], "d": [5]})]
+    # the same music 2 s later in the second play; "x" is unrelated
+    second = [(26.0, {"a": [0], "b": [3], "c": [6], "x": [1]}), (32.0, {"d": [5]})]
+    assert same_audio_votes(first, second, 12.0, 1.0) == 4
+    assert same_audio_votes(first, [(26.0, {"x": [0]})], 12.0, 1.0) == 0
