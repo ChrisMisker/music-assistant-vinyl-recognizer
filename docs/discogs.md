@@ -12,8 +12,9 @@ collection to show **your own records**: free, and optional.
   and its album title, year and cover.
 - **The next track, at once.** Once a track on a side is known, the provider knows which track
   comes next. When the track ends where the record says it should, the next one is shown as soon as
-  it starts, without asking any service. A track that is recognized locally as something else
-  always wins.
+  it starts. With Shazam on, Shazam hears it once to check (a skipped track or another pressing's
+  order is then corrected while it plays); with AudD alone, its length on the record confirms it.
+  A track that is recognized locally as something else always wins.
 - **Lengths of your pressing.** Discogs often lists each track's length on that record, which
   helps to see where a track ends on records without silence between tracks.
 
@@ -36,10 +37,10 @@ Records that are not in your collection are shown with the service's names, as w
 - **Nothing about what you play is sent to Discogs.** The token is used only to read your own
   collection.
 - The copy lives in the provider's database on your server. Removing the token deletes it.
-- A track shown from your collection is confirmed by its length or by a recognition. If it ends
-  at a clearly different length, one sample is sent to Shazam (or AudD) to check it; when no
-  service can answer, the fingerprints of that play are kept (a few tens of KB) until the same
-  record plays again, to compare.
+- A track shown from your collection is checked once by Shazam (with Shazam on), else confirmed
+  by its length. If it ends at a clearly different length, one sample is sent to Shazam (or AudD);
+  when no service can answer, the fingerprints of that play are kept (a few tens of KB) until the
+  same record plays again, to compare.
 
 ## Limits
 

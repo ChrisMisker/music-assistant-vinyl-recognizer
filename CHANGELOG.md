@@ -19,7 +19,8 @@ Music Assistant, and remembers them.
 - **Discogs (optional): your own records.** With a Discogs personal access token, the provider
   reads your collection once a day and shows the names and cover of your pressing. When a track
   ends where the record says, the next track on the side is shown as soon as it starts, without
-  asking any service. If it ends at another length, one sample confirms it.
+  waiting for a service. With Shazam on, Shazam hears it once to check it (a skipped track is
+  corrected while it plays); with AudD alone, its length on the record confirms it.
 - **Its own page in Music Assistant:** what was played and how it was recognized (kept for a
   year), the learned tracks (rename or forget one), and with Discogs your records with the tracks
   learned so far.

@@ -132,9 +132,10 @@ What is **sent**, and to whom:
 - **Discogs** (only with a token): your **collection** is read once a day, and the tracklist of
   each record once. Before a record's names and cover are shown, Discogs is asked again if the
   copy is older than 6 hours (Discogs' rule). Nothing about what you play is sent to Discogs.
-- **Record context** (with Discogs): when the next track on the side is shown from your
-  collection, no service is asked for it. If that track then ends at another length than the
-  record says, **one** sample of it is sent to Shazam (or AudD) to confirm it.
+- **Record context** (with Discogs): the next track on the side is shown from your collection
+  at once. With Shazam on, **one** Shazam fingerprint of it is sent to check it (no audio), so a
+  wrong guess is corrected and nothing is learned under a wrong name; with AudD alone, AudD gets a
+  sample only when the track ends at another length than the record says.
 - Known tracks are recognized locally and **not sent anywhere**. A known track whose length or
   position in the song isn't stored yet is sampled once to learn it (sent to Shazam, or to AudD
   as above).

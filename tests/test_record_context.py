@@ -407,3 +407,56 @@ def test_same_audio_votes_counts_one_shift() -> None:
     second = [(26.0, {"a": [0], "b": [3], "c": [6], "x": [1]}), (32.0, {"d": [5]})]
     assert same_audio_votes(first, second, 12.0, 1.0) == 4
     assert same_audio_votes(first, [(26.0, {"x": [0]})], 12.0, 1.0) == 0
+
+
+async def test_with_check_predictions_the_service_hears_a_prediction_once(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    titles = _titles(h)
+    assert titles.index(("Song 2", True)) < titles.index(("Song 2", False))  # shown, then heard
+    assert sum(1 for call in h.audd_calls if {c // 1000 for c in call if c} == {2}) == 1
+    assert any("checking predicted A2" in r.getMessage() for r in caplog.records)
+    assert any(
+        "A2 Artist 2 - Song 2 was predicted; AudD identified" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+async def test_a_wrong_prediction_is_corrected_by_the_check(make_harness: Any) -> None:
+    h = make_harness(
+        audd_known={1, 3}, durations={1: 60.0}, records=FakeRecords(RECORD), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(3, 30)  # the needle skipped A2: A3 plays, A2 is predicted
+    passage = h.engine.passage.id
+    assert ("Song 2", True) in _titles(h)
+    assert _titles(h)[-1][0] == "Song 3"  # corrected while it plays
+    await h.quiet(GAP)
+    learned = {track for track, p in h.references() if p == passage}
+    assert len(learned) == 1
+    (track,) = learned
+    assert (h.db.track_metadata(track) or {}).get("title") == "Song 3"
+
+
+async def test_without_an_answer_the_length_still_confirms_a_checked_prediction(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    assert sum(1 for call in h.audd_calls if {c // 1000 for c in call if c} == {2}) == 1
+    assert any("its length decides at the gap" in r.getMessage() for r in caplog.records)
+    assert any("RECORD CONTEXT: confirmed A2" in r.getMessage() for r in caplog.records)

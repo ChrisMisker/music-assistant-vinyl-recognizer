@@ -816,6 +816,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             save_noise_floor=lambda floor: self._store_noise_floor(calibration_key, floor),
             records=self._records,
             play_log=lambda event: self._log_play(session_id, event),
+            # Shazam is free: every track predicted from the record is heard once (2026-12-10)
+            check_predictions=self._use_shazam(),
         )
         self._source_names[session_id] = await self._source_name(streamdetails)
         watch_only = await asyncio.to_thread((self._storage_dir() / WATCH_ONLY_FLAG).exists)

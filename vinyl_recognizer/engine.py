@@ -1160,6 +1160,7 @@ class Passage:
     intro_seconds: float = 0.0  # quiet audio just before it opened after a gap (a quiet intro)
     # a predicted passage's sample for the recognition service, sent only if its length misfits
     verify_sample: tuple[float, bytes] | None = None
+    prediction_checked: bool = False  # the service was asked once about the prediction
     # for the play history (history.py): when it began, how it was recognized, what MA showed
     started_wall: float = 0.0
     via: str | None = None
@@ -1278,6 +1279,7 @@ class RecognitionEngine:
         save_noise_floor: Callable[[NoiseFloor], Awaitable[None]] | None = None,
         records: RecordSource | None = None,
         play_log: Callable[[PlayRecord | PlayUpdate], None] | None = None,
+        check_predictions: bool = False,
     ) -> None:
         """
         Create the engine; the stream starts inside a passage.
@@ -1323,6 +1325,8 @@ class RecognitionEngine:
         self._publish_to_ma = publish
         self._last_report: dict[str, Any] | None = None
         self._play_log = play_log
+        # ask the service once about every predicted track (a free service: Shazam)
+        self.check_predictions = check_predictions
         self._spawn = spawn
         self._run_blocking = run_blocking
         self._hole_cache: tuple[bytes, tuple[int, float]] | None = None
@@ -1809,9 +1813,7 @@ class RecognitionEngine:
             if not full:
                 return  # AudD and the placeholder wait for the first full window
             if passage.prediction is not None:
-                self.logger.debug(
-                    "AudD skipped (passage %s): predicted from the record", passage.short_id
-                )
+                await self._check_prediction(passage, pcm, query, window_end)
             elif not await self._postpone_audd(passage):
                 await self._recognize_with_audd(passage, pcm, query, window_end)
             if self._is_current(passage) and not passage.identified:
@@ -1820,6 +1822,49 @@ class RecognitionEngine:
             raise
         except Exception:
             self.logger.exception("Recognition failed (passage %s)", passage.short_id)
+
+    async def _check_prediction(
+        self, passage: Passage, pcm: bytes, query: Fingerprints, window_end: float
+    ) -> None:
+        """
+        Ask the service once whether a predicted track plays (check_predictions, e.g. Shazam).
+
+        A play confirmed by its length alone is learned under the record's name, and later local
+        hits only show it is the same audio again: a wrong first prediction (a skipped track,
+        another pressing's order) would stay (user, 2026-12-10). So with a free service every
+        prediction is heard once: a hit identifies the passage as usual (another track replaces
+        the prediction at once); no answer leaves the length rule at the gap. A local candidate
+        still postpones the check, as for any unknown track.
+        """
+        if (
+            not self.check_predictions
+            or passage.prediction_checked
+            or self._audd_wait_reason(passage) is not None
+        ):
+            self.logger.debug(
+                "AudD skipped (passage %s): predicted from the record", passage.short_id
+            )
+            return
+        if await self._postpone_audd(passage):
+            return
+        passage.prediction_checked = True
+        predicted = passage.prediction
+        assert predicted is not None  # checked by the caller
+        self.logger.info(
+            "RECORD CONTEXT: checking predicted %s %s once with AudD (passage %s)",
+            predicted.position,
+            predicted.title,
+            passage.short_id,
+        )
+        await self._recognize_with_audd(passage, pcm, query, window_end)
+        if self._is_current(passage) and passage.prediction is not None:
+            self.logger.info(
+                "RECORD CONTEXT: AudD did not name %s %s; its length decides at the gap "
+                "(passage %s)",
+                predicted.position,
+                predicted.title,
+                passage.short_id,
+            )
 
     @staticmethod
     def _keep_verify_sample(passage: Passage, pcm: bytes, window_end: float, *, full: bool) -> None:
