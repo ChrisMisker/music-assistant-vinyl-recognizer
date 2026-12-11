@@ -173,7 +173,12 @@ async function api(path, options = {}) {
   let data = null;
   try { data = await response.json(); } catch (err) { data = null; }
   if (response.status === 410) throw new Error("This page has expired: open it again from Music Assistant.");
-  if (!response.ok) throw new Error((data && data.error) || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const err = new Error((data && data.error) || `Request failed (${response.status})`);
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -468,10 +473,21 @@ function rename(track) {
       });
       show("tracks");
     } catch (err) {
-      window.alert(err.message);
+      if (err.status === 409 && err.data && err.data.id) {
+        const name = `${fields.namedItem("artist").value} – ${fields.namedItem("title").value}`;
+        await offerMerge(track.id, `“${track.artist} – ${track.title}”`, err.data.id, name, () => show("tracks"));
+      } else window.alert(err.message);
     }
   };
   dialog.showModal();
+}
+
+// the same recording learned under two names: move this one's fingerprints and plays to the other
+async function offerMerge(trackId, label, into, name, done) {
+  if (!window.confirm(`“${name}” is already a learned track. Merge ${label} into it? ` +
+    "Its fingerprints and plays move there; its old name keeps leading to it.")) { done(); return; }
+  try { await postJson(`api/tracks/${trackId}/merge`, { into }); done(); }
+  catch (err) { window.alert(err.message); }
 }
 
 async function linkDialog(what, path, linked, done) {
@@ -506,7 +522,14 @@ async function linkDialog(what, path, linked, done) {
     if (dialog.returnValue === "cancel" || !dialog.returnValue) return;
     try {
       if (dialog.returnValue === "unlink") await postJson(path, { release_id: null });
-      else await postJson(path, { release_id: Number(recordSelect.value), position: positionSelect.value });
+      else {
+        const linked = await postJson(path, { release_id: Number(recordSelect.value), position: positionSelect.value });
+        if (linked && linked.merge_with && linked.linked) {
+          await offerMerge(linked.linked, "this track", linked.merge_with,
+            `${linked.artist} – ${linked.title}`, done);
+          return;
+        }
+      }
       done();
     } catch (err) { window.alert(err.message); }
   };

@@ -58,7 +58,7 @@ MAX_REFRESHES_PER_PAGE = 10
 MAX_NAME_LENGTH = 300
 
 _TRACK = re.compile(r"api/tracks/(\d+)")
-_TRACK_ACTION = re.compile(r"api/tracks/(\d+)/(rename|forget)")
+_TRACK_ACTION = re.compile(r"api/tracks/(\d+)/(rename|forget|merge)")
 _RECORD = re.compile(r"api/records/(-?\d+)")
 _RECORD_ACTION = re.compile(r"api/records/(-?\d+)/(refresh|edit|delete)")
 _PLAY_FORGET = re.compile(r"api/plays/([0-9a-f]{32})/forget")
@@ -158,6 +158,11 @@ class PageApi:
         data = _json(body)
         if data is None:
             return PageResponse(400, {"error": "Send JSON with artist and title."})
+        if action == "merge":
+            return await self._merge(track_id, data.get("into"))
+        return await self._rename(track_id, data)
+
+    async def _rename(self, track_id: int, data: dict[str, Any]) -> PageResponse:
         artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
         title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
         if not artist or not title:
@@ -171,6 +176,35 @@ class PageApi:
                 409, {"error": "Another learned track already has that name.", "id": taken}
             )
         return PageResponse(200, {"renamed": track_id, "artist": artist, "title": title})
+
+    async def _take_record_names(self, track_id: int, names: dict[str, Any]) -> int | None:
+        """
+        Give a linked track the record's names; return another track that has them already.
+
+        2026-12-11: a track Shazam had misnamed kept its wrong name after linking. The old name
+        stays an alias.
+        """
+        if not names.get("artist"):
+            return None  # a various-artists record without a track artist: keep the name
+        taken: int | None = await self._run_blocking(
+            self._db.rename_track, track_id, names["artist"], names["title"]
+        )
+        return taken
+
+    async def _merge(self, track_id: int, into: Any) -> PageResponse:
+        """Merge a learned track into another (the same recording learned under two names)."""
+        if not isinstance(into, int) or into == track_id:
+            return PageResponse(400, {"error": "Choose another learned track to merge into."})
+        try:
+            moved = await self._run_blocking(self._db.merge_tracks, into, track_id)
+        except KeyError:
+            return PageResponse(404, {"error": "That track no longer exists."})
+        kept = await self._run_blocking(self._db.track_metadata, into) or {}
+        names = {key: kept[key] for key in ("artist", "title") if kept.get(key)}
+        await self._run_blocking(
+            lambda: self._history.relabel(track_id=into, passage_id=None, changes=names)
+        )
+        return PageResponse(200, {"merged": track_id, "into": into, "references": moved})
 
     async def _record_action(
         self, release_id: int, action: str, data: dict[str, Any]
@@ -187,7 +221,7 @@ class PageApi:
         assert self._collection is not None  # the provider always passes one
         return self._collection
 
-    async def _link(  # noqa: C901, PLR0911 - one guard per wrong request
+    async def _link(  # noqa: C901, PLR0911, PLR0912 - one guard per wrong request
         self, kind: str, key: str, data: dict[str, Any]
     ) -> PageResponse:
         """Link a learned track (all its plays), or one play, to a record track; or unlink."""
@@ -228,6 +262,11 @@ class PageApi:
             changed = await self._run_blocking(
                 lambda: self._history.relabel(track_id=track_id, passage_id=None, changes=names)
             )
+            if (taken := await self._take_record_names(track_id, names)) is not None:
+                # that name is learned already: the page offers to merge the two
+                return PageResponse(
+                    200, {"linked": track_id, "plays": changed, "merge_with": taken, **names}
+                )
         else:
             changed = await self._run_blocking(
                 lambda: self._history.relabel(track_id=None, passage_id=passage_id, changes=names)

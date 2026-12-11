@@ -287,6 +287,9 @@ async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path
     assert (plays["a" * 32]["title"], plays["a" * 32]["position"]) == ("Opening", "A1")
     assert plays["b" * 32]["title"] == "Openin'"  # another play, not of this learned track
     assert (db.track_metadata(track) or {}).get("discogs_position") == "A1"
+    # the learned track takes the record's names (a misnamed track, 2026-12-11)
+    renamed = db.track_metadata(track) or {}
+    assert (renamed["artist"], renamed["title"]) == ("The Band Next Door", "Opening")
     (record,) = (await _get(api, "api/records"))["records"]
     assert record["learned_count"] == 1
     one = await _post(
@@ -301,3 +304,43 @@ async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path
     assert missing.status == 404
     assert (await _post(api, f"api/tracks/{track}/link", {"release_id": None})).status == 200
     assert "discogs_position" not in (db.track_metadata(track) or {})
+
+
+async def test_a_name_that_is_learned_already_can_be_merged(db_path: Path) -> None:
+    # Shazam named A1 "Dice - Sauvez nos âmes"; it is already learned as Percy Sledge (2026-12-11)
+    api, db = _api(db_path)
+    release_id = (await _post(api, "api/records/own", OWN)).payload["release_id"]
+    right = db.upsert_track({"artist": "The Band Next Door", "title": "Opening"})
+    wrong = db.upsert_track({"artist": "Dice", "title": "Sauvez nos âmes"})
+    history = HistoryStore(db)
+    history.add(
+        PlayRecord(
+            passage_id="c" * 32,
+            started_at=NOW - 60,
+            seconds=170.0,
+            track_id=wrong,
+            artist="Dice",
+            title="Sauvez nos âmes",
+            via="Shazam",
+        )
+    )
+    renamed = await _post(
+        api, f"api/tracks/{wrong}/rename", {"artist": "The Band Next Door", "title": "Opening"}
+    )
+    assert renamed.status == 409
+    assert renamed.payload["id"] == right
+    linked = await _post(
+        api, f"api/tracks/{wrong}/link", {"release_id": release_id, "position": "A1"}
+    )
+    assert linked.payload["merge_with"] == right
+    merged = await _post(api, f"api/tracks/{wrong}/merge", {"into": right})
+    assert merged.status == 200, merged.payload
+    assert db.track_metadata(wrong) is None
+    assert "dice\x1fsauvez nos âmes" in (db.track_metadata(right) or {}).get("aliases", [])
+    (play,) = (await _get(api, "api/history", before=str(NOW)))["plays"]
+    assert (play["track_id"], play["artist"], play["title"]) == (
+        right,
+        "The Band Next Door",
+        "Opening",
+    )
+    assert (await _post(api, f"api/tracks/{right}/merge", {"into": right})).status == 400

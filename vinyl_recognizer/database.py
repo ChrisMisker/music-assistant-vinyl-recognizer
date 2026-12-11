@@ -326,6 +326,8 @@ def _merge_rows(db: sqlite3.Connection, keep_id: int, drop_id: int) -> int:
     moved = db.execute(
         "UPDATE reference_windows SET track_id=? WHERE track_id=?", (keep_id, drop_id)
     ).rowcount
+    # the play history follows (else ON DELETE SET NULL would cut its plays loose)
+    db.execute("UPDATE plays SET track_id=? WHERE track_id=?", (keep_id, drop_id))
     db.execute("DELETE FROM tracks WHERE id=?", (drop_id,))
     db.execute(
         "UPDATE tracks SET metadata_json=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
