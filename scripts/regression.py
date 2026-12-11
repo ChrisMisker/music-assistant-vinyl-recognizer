@@ -510,7 +510,7 @@ def main() -> None:
     previous = (
         sorted(
             p
-            for p in runs.glob("*.json")
+            for p in runs.glob("[0-9]*.json")  # runs only (truth-corrections.json lives here)
             if "-fs" not in p.stem
             and "-set-" not in p.stem
             and ("-discogs" in p.stem) == (args.collection is not None)
