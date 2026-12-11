@@ -1,7 +1,7 @@
 {
   "manifest": {
     "name": "Vinyl Recognizer",
-    "description": "Jouw platen, herkend en onthouden. Zet een plaat op en zie wat er speelt: titel, artiest, album, de hoes van jouw eigen persing en waar je in het nummer bent. Een plaat die je eerder draaide, wordt in seconden op je eigen server herkend, zonder iemand iets te vragen. Met je Discogs-collectie, of platen die je zelf invoert, staat het volgende nummer er zodra het begint. Nieuwe nummers worden herkend door Shazam (gratis, onofficiële API), of door AudD als je dat liever hebt (betaald); de lengtes komen uit de openbare catalogus van Apple en uit stiltedetectie."
+    "description": "Jouw platen, herkend en onthouden. Zet een plaat op je platenspeler en zie wat er speelt: titel, artiest, album, de hoes van jouw eigen persing en waar je in het nummer bent. Een plaat die je eerder draaide, wordt in seconden op je eigen server herkend, zonder iemand iets te vragen. Met je Discogs-collectie, of platen die je zelf invoert, staat het volgende nummer er zodra het begint. Werkt meteen: geen account, niets in te vullen. Nieuwe nummers worden herkend door Shazam (gratis, onofficiële API), of door AudD als je dat liever hebt (betaald); de lengtes komen uit de openbare catalogus van Apple en uit stiltedetectie."
   },
   "config_entries": {
     "use_shazam": {
