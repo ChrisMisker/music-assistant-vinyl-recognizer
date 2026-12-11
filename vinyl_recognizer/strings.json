@@ -1,7 +1,7 @@
 {
   "manifest": {
     "name": "Vinyl Recognizer",
-    "description": "Your records, recognized and remembered. Recognizes the records you play on your turntable and shows title, artist, album, artwork and the track's length and position. Every track it identifies is learned locally, so the next time it is recognized on your own server, without sending anything. New tracks are identified by Shazam (free, unofficial API; only a fingerprint of a short sample is sent, and the track's length is looked up in Apple's public catalogue) and/or AudD (a paid service; a short audio sample is sent). Optionally your Discogs collection supplies the names and covers of your own records."
+    "description": "Your records, recognized and remembered. Free, fast vinyl recognition: a record you have played before is recognized on your own server in seconds, and with your records known the next track shows the moment it starts. Shows title, artist, album, the cover of your pressing, the track's length and position. New tracks are identified by Shazam (free, unofficial API; only a fingerprint of a short sample is sent, and the track's length is looked up in Apple's public catalogue) and/or AudD (a paid service; a short audio sample is sent); every identified track is learned locally, so next time nothing is sent. Optionally your Discogs collection supplies the names and covers of your own records; records can also be entered by hand."
   },
   "config_entries": {
     "use_shazam": {
