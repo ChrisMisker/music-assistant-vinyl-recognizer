@@ -15,7 +15,7 @@ Music Assistant, and remembers them.
   With Shazam off, AudD identifies all new music, with an automatic speed calibration for your
   turntable.
 - **Local fingerprints.** Every identified track is learned on your own server; the next time it
-  is recognized locally, usually within 4 to 20 seconds, without asking any service.
+  is recognized locally, often within 8 seconds, without asking any service.
 - **Discogs (optional): your own records.** With a Discogs personal access token, the provider
   reads your collection once a day and shows the names and cover of your pressing. When a track
   ends where the record says, the next track on the side is shown as soon as it starts, without

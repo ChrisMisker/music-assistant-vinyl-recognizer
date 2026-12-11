@@ -16,12 +16,17 @@ record it is recognized **on your own server**, without asking any online servic
 
 ## Why this recognizer
 
+- **Fast, often instant.** A record you have played before is recognized on your own server in
+  seconds: half the time within 8 seconds, 9 times out of 10 within 18. With your records known
+  (from Discogs, or entered on the provider's page), the next track on the side is shown **the
+  moment it starts**: the provider already knows what comes next and checks it while it plays. A
+  recognition service is only asked about music it has never heard.
 - **Free by default, nothing to fill in.** New music is identified by **Shazam**, without an
   account. **AudD** (paid, official API) can be used next to Shazam or instead of it, and
   **Discogs** (free) as your record shelf; both are optional.
 - **It remembers your records.** Every identified track is learned with the provider's own
-  fingerprints. Next time it is recognized locally, usually within 4 to 20 seconds, with no request
-  to any service, also when the service is down or refuses.
+  fingerprints. Next time it is recognized locally, with no request to any service, also when the
+  service is down or refuses.
 - **Much better with your Discogs collection (optional, free).** A recognition service knows the
   recording, not your record. With a Discogs token the provider knows what is on your shelf, and
   that makes a real difference:
@@ -62,7 +67,7 @@ record it is recognized **on your own server**, without asking any online servic
 
 **What to expect:** the first time you play a record, usually up to half a minute per track
 before the title shows; longer when Shazam is turning requests away for a while (it does that
-now and then). After that, tracks are recognized locally, often within 4 to 20 seconds. More in
+now and then). After that, tracks are recognized locally, often within 8 seconds and nearly always within 20. More in
 [What to expect and tips](docs/what-to-expect.md).
 
 ## Requirements
