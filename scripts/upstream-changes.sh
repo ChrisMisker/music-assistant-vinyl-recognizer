@@ -94,6 +94,9 @@ echo "== Watched discussions (comments, upvotes, last activity)"
 # owner/repo#number of discussions we opened or follow
 WATCHED_DISCUSSIONS=(
   "esphome/feature-requests#3973"  # usb_audio microphone input gain (USB turntable input clips at +10 dB)
+  "music-assistant/support#5435"  # music recognition in core: AudD or own fingerprints? (read every new comment)
+  "music-assistant/support#7294"  # live inputs: show the song, recognition (same setup as ours)
+  "music-assistant/support#7164"  # MA as home for all listening statistics (our plays in the statistics)
 )
 for item in "${WATCHED_DISCUSSIONS[@]}"; do
   repo="${item%#*}" number="${item##*#}"
