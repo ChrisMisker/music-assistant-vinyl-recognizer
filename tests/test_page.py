@@ -373,3 +373,39 @@ async def test_without_discogs_my_records_links_to_the_settings(db_path: Path) -
     )
     data = await _get(api, "api/records")
     assert (data["discogs"], data["settings_url"]) == (False, "/#/settings/editprovider/vinyl--x")
+
+
+async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path: Path) -> None:
+    # Percy Sledge, 2026-12-11: A1 had a service cover, A2 the Discogs cover it was learned with
+    api, db = _api(db_path)
+    no_cover = {key: value for key, value in OWN.items() if key != "cover_url"}
+    release_id = (await _post(api, "api/records/own", no_cover)).payload["release_id"]
+    history = HistoryStore(db)
+    for passage, position, artwork in (
+        ("a" * 32, "A1", "https://example.invalid/service.jpg"),
+        ("b" * 32, "A2", "https://i.discogs.com/x/R-1.jpeg"),
+        ("c" * 32, None, "https://i.discogs.com/x/R-2.jpeg"),
+    ):
+        history.add(
+            PlayRecord(
+                passage_id=passage,
+                started_at=NOW - 60,
+                seconds=170.0,
+                artist="The Band Next Door",
+                title=position or "Elsewhere",
+                artwork=artwork,
+                release_id=release_id if position else None,
+                position=position,
+                via="local",
+            )
+        )
+
+    async def artworks() -> dict[str, str | None]:
+        plays = (await _get(api, "api/history", before=str(NOW)))["plays"]
+        return {p["passage_id"][0]: p["artwork"] for p in plays}
+
+    # no cover on the record: the service's cover stays, a Discogs image is never shown
+    assert await artworks() == {"a": "https://example.invalid/service.jpg", "b": None, "c": None}
+    edited = await _post(api, f"api/records/{release_id}/edit", OWN)  # the user adds a cover
+    assert edited.status == 200, edited.payload
+    assert await artworks() == {"a": OWN["cover_url"], "b": OWN["cover_url"], "c": None}

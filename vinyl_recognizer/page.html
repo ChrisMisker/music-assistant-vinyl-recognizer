@@ -682,7 +682,10 @@ function recordRow(record) {
       el("div", { class: "grow" },
         el("div", { class: "name" }, `${record.artist} – ${record.title}`),
         el("div", { class: "meta" }, parts.join(" · "), record.own ? el("span", { class: "badge" }, "your own") : ""),
-        el("div", { class: "details" }, record.own ? "entered here" : `Discogs release ${record.release_id}`))),
+        el("div", { class: "details" }, record.own ? "entered here" : `Discogs release ${record.release_id}`),
+        record.own && !record.cover_url && canEdit
+          ? el("div", { class: "meta" }, "No cover yet: open the record and choose Edit to add one, for all its tracks.")
+          : "")),
     tracks);
 }
 

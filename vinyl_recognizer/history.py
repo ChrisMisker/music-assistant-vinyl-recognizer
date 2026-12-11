@@ -120,6 +120,19 @@ class HistoryStore:
                 ).rowcount
             )
 
+    def covers(self, release_ids: set[int]) -> dict[int, str]:
+        """Return the cover of each of these records that has one."""
+        if not release_ids:
+            return {}
+        marks = ",".join("?" * len(release_ids))
+        with self._db.transaction() as db:
+            rows = db.execute(
+                f"SELECT release_id, cover_url FROM discogs_releases"  # noqa: S608 - only marks
+                f" WHERE release_id IN ({marks}) AND cover_url IS NOT NULL AND cover_url <> ''",
+                sorted(release_ids),
+            ).fetchall()
+        return {int(release_id): str(cover) for release_id, cover in rows}
+
     def play_track(self, passage_id: str) -> int | bool | None:
         """Return a play's learned track id (None: none), False when the play is not there."""
         with self._db.transaction() as db:

@@ -17,6 +17,7 @@ from collections import Counter
 from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
+from urllib.parse import urlparse
 
 from .audd_client import is_placeholder_artwork
 from .fingerprints import Fingerprints, QueryMatch, score_reference, voting_moments
@@ -372,7 +373,29 @@ def _is_empty(field_name: str, value: Any) -> bool:
     return value in (None, "")
 
 
+def is_discogs_image(url: Any) -> bool:
+    """
+    Return whether an artwork URL is an image served by Discogs.
+
+    Discogs' API terms: their content is shown only from a copy at most 6 hours old. A learned
+    track outlives that copy (and the record may leave the collection), so it never keeps one;
+    the page and the record context take the cover from the fresh copy instead (2026-12-11).
+    """
+    if not isinstance(url, str):
+        return False
+    host = (urlparse(url.strip()).hostname or "").lower()
+    return host == "discogs.com" or host.endswith(".discogs.com")
+
+
+def _without_discogs_image(metadata: dict[str, Any]) -> dict[str, Any]:
+    if is_discogs_image(metadata.get("artwork")):
+        return {key: value for key, value in metadata.items() if key != "artwork"}
+    return metadata
+
+
 def _dump(metadata: dict[str, Any]) -> str:
+    """Return a track's metadata as stored: never with a Discogs image (see is_discogs_image)."""
+    metadata = _without_discogs_image(metadata)
     return json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -450,8 +473,10 @@ class FingerprintDatabase:
                     continue  # merged into an older track earlier in this loop
                 old_key, metadata = str(row[0]), json.loads(str(row[1]))
                 changed = False
-                if metadata.get("artwork") and is_placeholder_artwork(metadata["artwork"]):
-                    # an older version stored Deezer's empty "no cover" image as artwork
+                artwork = metadata.get("artwork")
+                if artwork and (is_placeholder_artwork(artwork) or is_discogs_image(artwork)):
+                    # an older version stored Deezer's empty "no cover" image as artwork, or
+                    # (learned from a record before 2026-12-11) Discogs' cover: never kept now
                     metadata["artwork"] = None
                     changed = True
                 new_key = track_key(metadata)
@@ -487,6 +512,7 @@ class FingerprintDatabase:
         album on every hit, so the values stored first are kept and a new result only fills
         fields that are still empty (e.g. artwork or ISRC that an earlier result lacked).
         """
+        metadata = _without_discogs_image(metadata)  # else every hit would "fill" it again
         key = track_key(metadata)
         with self._transaction() as db:
             row = db.execute(

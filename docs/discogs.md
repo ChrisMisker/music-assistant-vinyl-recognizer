@@ -49,7 +49,8 @@ Records that are not in your collection are shown with the service's names, as w
 - Your **collection** is read once a day (a few requests per 100 records), and the tracklist of
   each record once. Records you no longer own are removed from the copy.
 - Before a record's names and cover are shown, Discogs is asked again when the copy is older than
-  6 hours, as Discogs' terms require.
+  6 hours, as Discogs' terms require. Learned tracks never keep Discogs' cover: it is always shown
+  from the record's current copy (a record you remove from your collection loses it).
 - **Nothing about what you play is sent to Discogs.** The token is used only to read your own
   collection.
 - The copy lives in the provider's database on your server. Removing the token deletes it
@@ -68,7 +69,8 @@ address, and the tracklist, one line per track: position, title and optionally t
 `A1 Sudden Stop 2:45`; on a compilation `A2 Paul Williams - I Won't Last A Day Without You 4:30`.
 These records are used exactly like Discogs ones (names, the next track, placing tracks), are
 stored only in the provider's database, and are never sent anywhere. Edit or delete them on the
-same page.
+same page. A record's cover is shown for all its tracks, also for plays from before you added it;
+without one, each track shows the recognition service's cover, if any.
 
 ## Limits
 

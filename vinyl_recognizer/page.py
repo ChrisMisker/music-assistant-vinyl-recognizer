@@ -40,6 +40,7 @@ from .collection import (
     refresh_for_display,
     sync_collection,
 )
+from .database import is_discogs_image
 from .discogs import DiscogsError
 
 if TYPE_CHECKING:
@@ -351,9 +352,18 @@ class PageApi:
         limit = max(1, min(limit, MAX_HISTORY_PAGE_SIZE))
         plays = await self._run_blocking(self._history.recent, limit, before)
         fresh = await self._fresh_releases({p["release_id"] for p in plays if p["release_id"]})
+        covers = await self._run_blocking(self._history.covers, fresh)
         for play in plays:
             if play["release_id"] and play["release_id"] not in fresh:
                 _show_service_names(play)
+            elif play["release_id"] in covers:
+                # the record's cover as it is now: one cover for all its tracks, also when the
+                # user gives an own record a cover later (2026-12-11)
+                play["artwork"] = covers[play["release_id"]]
+            if is_discogs_image(play["artwork"]) and (
+                play["release_id"] not in fresh or is_own(play["release_id"])
+            ):
+                play["artwork"] = None  # Discogs' content only from a fresh copy of that record
         return {
             "plays": plays,
             "now_playing": self._now_playing(),
@@ -388,6 +398,8 @@ class PageApi:
         )
         now = self._clock()
         for track in tracks:
+            if is_discogs_image(track["artwork"]):
+                track["artwork"] = None  # never stored since 2026-12-11; an old copy is not shown
             records = track.pop("records") if showable else []
             for record in records:
                 fetched = _unix(record.pop("tracklist_fetched_at"))

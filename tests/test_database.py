@@ -370,6 +370,28 @@ def test_reopen_clears_stored_placeholder_artwork(db_path: Path) -> None:
     assert stored["artwork"] is None
 
 
+DISCOGS_COVER = "https://i.discogs.com/abc/R-279.jpeg"
+
+
+def test_a_discogs_cover_is_never_kept_in_a_learned_track(db_path: Path) -> None:
+    """Discogs' content only from a copy at most 6 h old: a learned track outlives it."""
+    import json  # noqa: PLC0415
+
+    db = FingerprintDatabase(db_path)
+    track = db.upsert_track({**META, "album": "Best Of", "artwork": DISCOGS_COVER})
+    stored = db.track_metadata(track) or {}
+    assert "artwork" not in stored
+    assert stored["album"] == "Best Of"  # text from Discogs is data, kept
+    db.upsert_track({**META, "artwork": "https://art/real.jpg"})  # a service's cover is kept
+    assert (db.track_metadata(track) or {})["artwork"] == "https://art/real.jpg"
+    with sqlite3.connect(db_path) as conn:  # as learned before 2026-12-11
+        conn.execute(
+            "UPDATE tracks SET metadata_json=? WHERE id=?",
+            (json.dumps({**META, "artwork": DISCOGS_COVER}), track),
+        )
+    assert (FingerprintDatabase(db_path).track_metadata(track) or {}).get("artwork") is None
+
+
 def test_merge_tracks_moves_references_and_keeps_an_alias(db_path: Path) -> None:
     """One recording named in two ways becomes one track; the other name keeps landing on it."""
     db = FingerprintDatabase(db_path)
