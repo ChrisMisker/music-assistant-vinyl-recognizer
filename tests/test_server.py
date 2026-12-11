@@ -27,7 +27,12 @@ async def test_provider_sets_up_without_token(mass: MusicAssistant) -> None:
     assert isinstance(provider, AudioAnalysisProvider)
     assert MediaType.AUDIO_SOURCE in provider.media_types
     entries = await provider.get_config_entries()
-    assert {entry.key for entry in entries} >= {"audd_api_token", "all_audio_sources"}
+    assert {entry.key for entry in entries} >= {
+        "use_shazam",
+        "audd_api_token",
+        "discogs_token",
+        "audio_sources",
+    }
 
 
 async def test_removing_the_provider_deletes_its_database(mass: MusicAssistant) -> None:
