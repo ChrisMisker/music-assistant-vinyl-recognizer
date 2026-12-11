@@ -264,8 +264,12 @@ async def test_discogs_never_removes_own_records(db_path: Path) -> None:
 
 async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path) -> None:
     api, db = _api(db_path)
-    release_id = (await _post(api, "api/records/own", OWN)).payload["release_id"]
-    track = db.upsert_track({"artist": "Karaoke Inc", "title": "Openin'"})
+    no_cover = {key: value for key, value in OWN.items() if key != "cover_url"}
+    release_id = (await _post(api, "api/records/own", no_cover)).payload["release_id"]
+    cover = "https://example.invalid/karaoke.jpg"
+    track = db.upsert_track(
+        {"artist": "Karaoke Inc", "title": "Openin'", "album": "Hits", "artwork": cover}
+    )
     history = HistoryStore(db)
     for passage, track_id in (("a" * 32, track), ("b" * 32, None)):
         history.add(
@@ -276,6 +280,8 @@ async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path
                 track_id=track_id,
                 artist="Karaoke Inc",
                 title="Openin'",
+                album="Hits",
+                artwork=cover,
                 via="Shazam",
             )
         )
@@ -290,6 +296,10 @@ async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path
     # the learned track takes the record's names (a misnamed track, 2026-12-11)
     renamed = db.track_metadata(track) or {}
     assert (renamed["artist"], renamed["title"]) == ("The Band Next Door", "Opening")
+    # another artist: the service's cover was of the wrong recording (Dice on Percy, 2026-12-11)
+    assert "artwork" not in renamed
+    assert "album" not in renamed
+    assert (plays["a" * 32]["artwork"], plays["a" * 32]["album"]) == (None, "Live At Home")
     (record,) = (await _get(api, "api/records"))["records"]
     assert record["learned_count"] == 1
     one = await _post(
@@ -311,7 +321,8 @@ async def test_a_name_that_is_learned_already_can_be_merged(db_path: Path) -> No
     api, db = _api(db_path)
     release_id = (await _post(api, "api/records/own", OWN)).payload["release_id"]
     right = db.upsert_track({"artist": "The Band Next Door", "title": "Opening"})
-    wrong = db.upsert_track({"artist": "Dice", "title": "Sauvez nos âmes"})
+    dice = "https://example.invalid/dice.jpg"
+    wrong = db.upsert_track({"artist": "Dice", "title": "Sauvez nos âmes", "artwork": dice})
     history = HistoryStore(db)
     history.add(
         PlayRecord(
@@ -321,6 +332,7 @@ async def test_a_name_that_is_learned_already_can_be_merged(db_path: Path) -> No
             track_id=wrong,
             artist="Dice",
             title="Sauvez nos âmes",
+            artwork=dice,
             via="Shazam",
         )
     )
@@ -337,10 +349,27 @@ async def test_a_name_that_is_learned_already_can_be_merged(db_path: Path) -> No
     assert merged.status == 200, merged.payload
     assert db.track_metadata(wrong) is None
     assert "dice\x1fsauvez nos âmes" in (db.track_metadata(right) or {}).get("aliases", [])
+    assert "artwork" not in (db.track_metadata(right) or {})  # never Dice's cover
     (play,) = (await _get(api, "api/history", before=str(NOW)))["plays"]
+    assert play["artwork"] == OWN["cover_url"]  # the record's own cover
     assert (play["track_id"], play["artist"], play["title"]) == (
         right,
         "The Band Next Door",
         "Opening",
     )
     assert (await _post(api, f"api/tracks/{right}/merge", {"into": right})).status == 400
+
+
+async def test_without_discogs_my_records_links_to_the_settings(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    api = PageApi(
+        db,
+        HistoryStore(db),
+        CollectionStore(db),
+        None,
+        asyncio.to_thread,
+        list,
+        settings_url="/#/settings/editprovider/vinyl--x",
+    )
+    data = await _get(api, "api/records")
+    assert (data["discogs"], data["settings_url"]) == (False, "/#/settings/editprovider/vinyl--x")

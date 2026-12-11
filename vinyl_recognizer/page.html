@@ -46,8 +46,8 @@
     color: var(--muted); margin-top: 3px; white-space: pre-wrap; word-break: break-word; }
   body.show-details .details { display: block; }
   .actions { display: flex; gap: 6px; flex: none; }
-  button.small { font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
-    border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  button.small, a.button.small { font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--fg); text-decoration: none; }
   button.small.danger { color: var(--bad); }
   .now { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
     margin-bottom: 8px; }
@@ -589,6 +589,11 @@ async function showRecords() {
         } catch (err) { window.alert(err.message); refresh.disabled = false; refresh.textContent = "Refresh from Discogs"; }
       } }, "Refresh from Discogs");
     toolbar.append(refresh);
+  }
+  if (canEdit && !data.discogs && data.settings_url) {
+    // the page opens in a tab of its own on the server's address, where MA's settings live
+    toolbar.append(el("a", { class: "button small", href: data.settings_url, target: "_blank", rel: "noopener",
+      title: "Add a Discogs personal access token in the provider's settings" }, "Connect Discogs"));
   }
   if (canEdit) toolbar.append(el("button", { class: "small", onclick: () => recordDialog(null) }, "Add a record"));
   main.append(toolbar);

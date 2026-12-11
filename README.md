@@ -115,7 +115,8 @@ lists:
   much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps
   reaching it; if the right name is learned already, the two are merged), or **forget** it: the next play asks a recognition service again. A single play can
   be forgotten from *Played*. **Link** a track (or a single play) to a track on one of your records
-  when it was not placed on the right one; a linked track takes the record's names. Only users who may change provider settings can do this.
+  when it was not placed on the right one; a linked track takes the record's names (and its cover:
+  a cover that came with a wrong artist is dropped). Only users who may change provider settings can do this.
 - **My records:** your Discogs collection, and per record which tracks have been learned. **Refresh
   from Discogs** reads your collection now (otherwise once a day); *Refresh tracklist* re-reads one
   record. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,

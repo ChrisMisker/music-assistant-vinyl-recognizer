@@ -315,8 +315,10 @@ def _merge_rows(db: sqlite3.Connection, keep_id: int, drop_id: int) -> int:
     keep_key, kept = rows[keep_id]
     drop_key, dropped = rows[drop_id]
     merged = {**kept}
+    # another artist: the dropped track's cover and album were of the wrong recording
+    stale = {"artwork", "album"} if _other_artist(dropped, str(kept.get("artist") or "")) else set()
     for field_name, value in dropped.items():
-        if field_name == ALIASES:
+        if field_name == ALIASES or field_name in stale:
             continue
         if value not in (None, "") and _is_empty(field_name, merged.get(field_name)):
             merged[field_name] = value
@@ -327,6 +329,12 @@ def _merge_rows(db: sqlite3.Connection, keep_id: int, drop_id: int) -> int:
         "UPDATE reference_windows SET track_id=? WHERE track_id=?", (keep_id, drop_id)
     ).rowcount
     # the play history follows (else ON DELETE SET NULL would cut its plays loose)
+    for key in sorted(stale):  # a play that shows the record's own cover or album keeps it
+        if dropped.get(key):
+            db.execute(
+                f"UPDATE plays SET {key}=? WHERE track_id=? AND {key}=?",  # noqa: S608 - fixed columns
+                (kept.get(key), drop_id, dropped[key]),
+            )
     db.execute("UPDATE plays SET track_id=? WHERE track_id=?", (keep_id, drop_id))
     db.execute("DELETE FROM tracks WHERE id=?", (drop_id,))
     db.execute(
@@ -1002,6 +1010,12 @@ class FingerprintDatabase:
             ).fetchone()
             if other is not None:
                 return int(other[0])
+            stale = _other_artist(metadata, artist)
+            if stale:
+                # another artist: the service's cover and album were of the wrong recording
+                # (2026-12-11: Dice's cover stayed on Percy Sledge after linking)
+                for key in ("artwork", "album"):
+                    renamed.pop(key, None)
             aliases = set(metadata.get(ALIASES, [])) | ({old_key} - {new_key})
             aliases.discard(new_key)
             if aliases:
@@ -1016,6 +1030,13 @@ class FingerprintDatabase:
             db.execute(
                 "UPDATE plays SET artist=?, title=? WHERE track_id=?", (artist, title, track_id)
             )
+            if stale:  # a play that shows the record's own cover or album keeps it
+                for key in ("artwork", "album"):
+                    if metadata.get(key):
+                        db.execute(
+                            f"UPDATE plays SET {key}=NULL WHERE track_id=? AND {key}=?",  # noqa: S608 - fixed columns
+                            (track_id, metadata[key]),
+                        )
         return None
 
     def forget_track(self, track_id: int) -> int:
@@ -1091,3 +1112,9 @@ def open_database(path: Path) -> tuple[FingerprintDatabase, Path | None]:
         if source.exists():
             source.replace(backup.with_name(backup.name + suffix))
     return FingerprintDatabase(path), backup
+
+
+def _other_artist(metadata: dict[str, Any], artist: str) -> bool:
+    """Return whether a rename gives a track another artist (not just another spelling)."""
+    old = metadata.get("artist")
+    return bool(old) and artist_key(str(old)) != artist_key(artist)

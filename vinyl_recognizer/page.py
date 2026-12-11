@@ -87,6 +87,7 @@ class PageApi:
         run_blocking: Callable[..., Awaitable[Any]],
         now_playing: Callable[[], list[dict[str, Any]]],
         clock: Callable[[], float] = time.time,
+        settings_url: str | None = None,
     ) -> None:
         """Serve from these stores; Discogs (client and collection) is optional."""
         self._db = db
@@ -96,6 +97,7 @@ class PageApi:
         self._run_blocking = run_blocking
         self._now_playing = now_playing
         self._clock = clock
+        self._settings_url = settings_url  # the provider's settings in MA (Discogs token)
         self._html: str | None = None
 
     async def handle(
@@ -419,7 +421,12 @@ class PageApi:
             record["last_played"] = max(
                 (t["last_played"] for t in tracks if t["last_played"]), default=None
             )
-        return {"discogs": discogs, "unavailable": discogs and not showable, "records": records}
+        return {
+            "discogs": discogs,
+            "unavailable": discogs and not showable,
+            "records": records,
+            "settings_url": self._settings_url,
+        }
 
     async def _record(self, release_id: int) -> PageResponse:
         if self._collection is None:

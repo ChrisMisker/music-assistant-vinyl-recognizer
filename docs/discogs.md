@@ -37,6 +37,8 @@ Records that are not in your collection are shown with the service's names, as w
 1. Log in at [discogs.com](https://www.discogs.com/), open **Settings → Developers** and choose
    **Generate new token**.
 2. Paste the token in the provider's settings under *Discogs personal access token (optional)*.
+   (Without a token, *My records* on the provider's page has a **Connect Discogs** button that
+   opens those settings.)
 3. The collection is read when the provider starts. Make sure the records you play are in your
    Discogs collection (the exact pressing works best: its tracklist and lengths are used).
 4. Added a record on Discogs just now? On the provider's page, *My records* → **Refresh from
