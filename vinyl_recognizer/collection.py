@@ -697,14 +697,19 @@ async def sync_collection(  # noqa: PLR0913 - the sync and its context
     if force:
         state = {k: v for k, v in state.items() if k != STATE_SYNCED_ON}
     if username is None and state.get(STATE_SYNCED_ON) == today and state.get(STATE_USERNAME):
-        return SyncResult(skipped=True)  # own account, done today: not even an identity request
+        # own account, done today: not even an identity request (own records added to Discogs
+        # since are merged all the same: at a restart, not only tomorrow)
+        return SyncResult(
+            skipped=True, merged=tuple(await run_blocking(store.merge_own_duplicates))
+        )
     try:
         name = username or await client.username()
         if state.get(STATE_USERNAME) not in {None, name}:
             await run_blocking(store.clear)  # another account: its collection starts over
             state = {}
         if state.get(STATE_SYNCED_ON) == today:
-            return SyncResult(skipped=True)
+            merged = await run_blocking(store.merge_own_duplicates)
+            return SyncResult(skipped=True, merged=tuple(merged))
         items = [item async for item in client.collection(name)]
     except DiscogsError as err:
         return SyncResult(skipped=False, error=str(err))
