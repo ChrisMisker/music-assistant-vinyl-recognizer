@@ -3,7 +3,7 @@
   "domain": "vinyl_recognizer",
   "stage": "beta",
   "name": "Vinyl Recognizer",
-  "description": "Your records, recognized and remembered. Put on a record and see what's playing: title, artist, album, the cover of your own pressing, and where you are in the song. A record you have played before is recognized on your own server in seconds, without asking anyone. With your Discogs collection, or records you enter yourself, the next track appears the moment it starts. Free: new tracks are identified by Shazam (unofficial API), or by AudD if you prefer (paid); track lengths come from Apple's public catalogue.",
+  "description": "Your records, recognized and remembered. Put on a record and see what's playing: title, artist, album, the cover of your own pressing, and where you are in the song. A record you have played before is recognized on your own server in seconds, without asking anyone. With your Discogs collection, or records you enter yourself, the next track appears the moment it starts. New tracks are identified by Shazam (free, unofficial API), or by AudD if you prefer (paid); track lengths come from Apple's public catalogue and silence detection.",
   "codeowners": [
     "@ChrisMisker"
   ],
