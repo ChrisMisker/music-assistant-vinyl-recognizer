@@ -1099,6 +1099,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                         releases,
                         tracks,
                     )
+                for name in result.merged:
+                    self.logger.info(
+                        "Your own record %s is in your Discogs collection now: merged into it",
+                        name,
+                    )
             await asyncio.sleep(DISCOGS_CHECK_SECONDS)
 
     async def unload(self, is_removed: bool = False) -> None:  # noqa: FBT001, FBT002 - MA API

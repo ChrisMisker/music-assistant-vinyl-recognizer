@@ -246,3 +246,87 @@ def test_similar_titles_within_a_record() -> None:
         ("Moonshadow", "Mammy Blue"),
     ]:
         assert not similar_title(a, b), (a, b)
+
+
+def _percy(release_id: int, *titles: str) -> DiscogsRelease:
+    return DiscogsRelease(
+        release_id=release_id,
+        title="The Best Of Percy Sledge",
+        artist="Percy Sledge",
+        year=1969,
+        formats=("Vinyl", "LP"),
+        cover_url=None,
+        tracks=tuple(
+            DiscogsTrack(f"A{n}", "A", "Percy Sledge", title, None)
+            for n, title in enumerate(titles, 1)
+        ),
+    )
+
+
+def test_an_own_record_added_to_discogs_later_is_merged_into_it(db_path: Path) -> None:
+    # 2026-12-11: the user entered Percy Sledge, then added the same LP to Discogs
+    from vinyl_recognizer.history import HistoryStore, PlayRecord  # noqa: PLC0415
+
+    db = FingerprintDatabase(db_path)
+    store = CollectionStore(db)
+    own = store.save_own_record(
+        None,
+        "The Best of Percy Sledge",
+        "Percy Sledge",
+        None,
+        None,
+        [
+            ("A1", "Percy Sledge", "When A Man Loves A Woman", None),
+            ("A2", "Percy Sledge", "Out Of Left Field", None),
+        ],
+    )
+    track = db.upsert_track({"artist": "Percy Sledge", "title": "When A Man Loves A Woman"})
+    db.link_record_track(track, own, "A1")
+    HistoryStore(db).add(
+        PlayRecord(
+            passage_id="p",
+            started_at=1.0,
+            seconds=160.0,
+            track_id=track,
+            release_id=own,
+            position="A1",
+        )
+    )
+    store.save_tracklist_of_new(
+        _percy(27922848, "When A Man Loves A Woman", "Out Of Left Field", "Warm And Tender Love")
+    )
+    assert store.own_duplicates() == [(own, 27922848, True)]
+    assert store.merge_own_duplicates() == ["Percy Sledge - The Best of Percy Sledge"]
+    assert store.own_duplicates() == []
+    assert (db.track_metadata(track) or {})["discogs_release_id"] == 27922848
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT release_id, position FROM plays").fetchall() == [
+            (27922848, "A1")
+        ]
+        assert conn.execute(
+            "SELECT COUNT(*) FROM discogs_releases WHERE release_id < 0"
+        ).fetchone() == (0,)
+
+
+def test_an_own_record_with_another_tracklist_is_merged_only_by_hand(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    store = CollectionStore(db)
+    own = store.save_own_record(
+        None,
+        "The Best Of Percy Sledge",
+        "Percy Sledge",
+        None,
+        None,
+        [
+            ("A1", "Percy Sledge", "When A Man Loves A Woman", None),
+            ("B9", "Percy Sledge", "Bonus", None),
+        ],
+    )
+    bonus = db.upsert_track({"artist": "Percy Sledge", "title": "Bonus"})
+    db.link_record_track(bonus, own, "B9")
+    store.save_tracklist_of_new(_percy(5, "When A Man Loves A Woman"))
+    assert store.own_duplicates() == [(own, 5, False)]
+    assert store.merge_own_duplicates() == []
+    assert store.merge_own_record(own, 5)
+    assert "discogs_release_id" not in (db.track_metadata(bonus) or {})  # no B9 on Discogs
+    assert not store.merge_own_record(own, 5)  # gone

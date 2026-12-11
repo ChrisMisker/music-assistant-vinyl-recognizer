@@ -409,3 +409,23 @@ async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path
     edited = await _post(api, f"api/records/{release_id}/edit", OWN)  # the user adds a cover
     assert edited.status == 200, edited.payload
     assert await artworks() == {"a": OWN["cover_url"], "b": OWN["cover_url"], "c": None}
+
+
+async def test_an_own_record_on_discogs_too_is_merged_or_offered(db_path: Path) -> None:
+    api, _ = _api(db_path, FakeDiscogs())
+    same = {
+        "title": "Best Of",
+        "artist": "Percy Sledge",
+        "tracklist": "A1 When A Man Loves A Woman",
+    }
+    assert (await _post(api, "api/records/own", same)).status == 200
+    refreshed = await _post(api, "api/records/refresh")
+    assert refreshed.payload["merged"] == ["Percy Sledge - Best Of"]
+    assert [r["release_id"] for r in (await _get(api, "api/records"))["records"]] == [7]
+    other = (await _post(api, "api/records/own", {**same, "tracklist": "A1 Another Song"})).payload
+    records = {r["release_id"]: r for r in (await _get(api, "api/records"))["records"]}
+    assert records[other["release_id"]]["also_on_discogs"] == 7
+    merged = await _post(api, f"api/records/{other['release_id']}/merge", {"into": 7})
+    assert merged.status == 200, merged.payload
+    assert [r["release_id"] for r in (await _get(api, "api/records"))["records"]] == [7]
+    assert (await _post(api, "api/records/7/merge", {"into": 7})).status == 404

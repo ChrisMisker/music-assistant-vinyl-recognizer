@@ -233,9 +233,10 @@ function postJson(path, data) {
   return api(path, { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data || {}) });
 }
-function confirmAndPost(question, path, done) {
+function confirmAndPost(question, path, done, body = null) {
   if (!window.confirm(question)) return;
-  api(path, { method: "POST" }).then(done).catch((err) => window.alert(err.message));
+  const sent = body ? postJson(path, body) : api(path, { method: "POST" });
+  sent.then(done).catch((err) => window.alert(err.message));
 }
 
 async function show(name) {
@@ -584,7 +585,9 @@ async function showRecords() {
         try {
           const done = await postJson("api/records/refresh");
           window.alert(`Discogs: ${done.records} records (${done.added} new, ${done.removed} removed), ` +
-            `${done.tracklists} tracklists read.`);
+            `${done.tracklists} tracklists read.` + (done.merged.length
+              ? `\n\nYour own record${done.merged.length > 1 ? "s" : ""} ${done.merged.join(", ")} ` +
+                `${done.merged.length > 1 ? "are" : "is"} in your Discogs collection now: merged into it.` : ""));
           show("records");
         } catch (err) { window.alert(err.message); refresh.disabled = false; refresh.textContent = "Refresh from Discogs"; }
       } }, "Refresh from Discogs");
@@ -683,9 +686,16 @@ function recordRow(record) {
         el("div", { class: "name" }, `${record.artist} – ${record.title}`),
         el("div", { class: "meta" }, parts.join(" · "), record.own ? el("span", { class: "badge" }, "your own") : ""),
         el("div", { class: "details" }, record.own ? "entered here" : `Discogs release ${record.release_id}`),
-        record.own && !record.cover_url && canEdit
-          ? el("div", { class: "meta" }, "No cover yet: open the record and choose Edit to add one, for all its tracks.")
-          : "")),
+        record.also_on_discogs
+          ? el("div", { class: "meta" }, "Also in your Discogs collection, with another tracklist. ",
+              canEdit ? el("button", { class: "small", onclick: (event) => { event.stopPropagation(); confirmAndPost(
+                `Use the Discogs record instead of your own “${record.artist} – ${record.title}”? ` +
+                "Linked tracks and plays move to it where it has the same position; your own record is deleted.",
+                `api/records/${record.release_id}/merge`, () => show("records"), { into: record.also_on_discogs }); } },
+                "Use the Discogs record") : "")
+          : record.own && !record.cover_url && canEdit
+            ? el("div", { class: "meta" }, "No cover yet: open the record and choose Edit to add one, for all its tracks.")
+            : "")),
     tracks);
 }
 

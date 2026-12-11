@@ -72,6 +72,11 @@ stored only in the provider's database, and are never sent anywhere. Edit or del
 same page. A record's cover is shown for all its tracks, also for plays from before you added it;
 without one, each track shows the recognition service's cover, if any.
 
+Added the same record to your Discogs collection later? When the collection is read (daily, or
+with **Refresh from Discogs**) your own record is merged into the Discogs one when artist, title
+and tracklist match: linked tracks and plays move to it. When the tracklists differ, *My records*
+shows "Also in your Discogs collection" with a button to use the Discogs record instead.
+
 ## Limits
 
 - A record whose Discogs entry has no track lengths still gets its names and cover, but the next

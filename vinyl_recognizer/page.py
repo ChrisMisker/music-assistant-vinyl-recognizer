@@ -61,7 +61,7 @@ MAX_NAME_LENGTH = 300
 _TRACK = re.compile(r"api/tracks/(\d+)")
 _TRACK_ACTION = re.compile(r"api/tracks/(\d+)/(rename|forget|merge)")
 _RECORD = re.compile(r"api/records/(-?\d+)")
-_RECORD_ACTION = re.compile(r"api/records/(-?\d+)/(refresh|edit|delete)")
+_RECORD_ACTION = re.compile(r"api/records/(-?\d+)/(refresh|edit|delete|merge)")
 _PLAY_FORGET = re.compile(r"api/plays/([0-9a-f]{32})/forget")
 _LINK = re.compile(r"api/(tracks|plays)/(\d+|[0-9a-f]{32})/link")
 MAX_URL_LENGTH = 2000
@@ -216,6 +216,13 @@ class PageApi:
             return await self._refresh_record(release_id)
         if action == "edit":
             return await self._save_own(release_id, data)
+        if action == "merge":  # an own record replaced by the same record on Discogs
+            into = data.get("into")
+            if not isinstance(into, int) or not await self._run_blocking(
+                self._collection_store().merge_own_record, release_id, into
+            ):
+                return PageResponse(404, {"error": "Choose your own record and a Discogs one."})
+            return PageResponse(200, {"merged": release_id, "into": into})
         if await self._run_blocking(self._collection_store().delete_own_record, release_id):
             return PageResponse(200, {"deleted": release_id})
         return PageResponse(404, {"error": "Only your own records can be deleted."})
@@ -296,6 +303,7 @@ class PageApi:
                 "added": result.added,
                 "removed": result.removed,
                 "tracklists": result.tracklists,
+                "merged": list(result.merged),
             },
         )
 
@@ -425,7 +433,16 @@ class PageApi:
             for r in await self._run_blocking(self._history.records)
             if r["own"] or showable  # Discogs content only from a fresh list
         ]
+        # an own record also on Discogs whose tracklist differs (an equal one is merged at sync)
+        also = {
+            own: other
+            for own, other, _ in reversed(
+                await self._run_blocking(self._collection_store().own_duplicates)
+            )
+        }
         for record in records:
+            if showable and record["release_id"] in also:
+                record["also_on_discogs"] = also[record["release_id"]]
             tracks = record.pop("tracks")
             record["track_count"] = len(tracks)
             record["learned_count"] = sum(1 for t in tracks if t["learned_track_id"])

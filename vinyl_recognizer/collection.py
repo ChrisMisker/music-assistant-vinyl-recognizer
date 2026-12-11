@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from .database import artist_key, title_key
+from .database import DISCOGS_POSITION, DISCOGS_RELEASE_ID, artist_key, title_key
 from .discogs import CollectionItem, DiscogsClient, DiscogsError, DiscogsRelease
 
 if TYPE_CHECKING:
@@ -158,6 +158,7 @@ class SyncResult:
     removed: int = 0
     tracklists: int = 0  # fetched in this sync
     error: str | None = None  # the sync stopped early (retried at the next start or day)
+    merged: tuple[str, ...] = ()  # own records replaced by the same record on Discogs
 
 
 def _artists(key: str) -> set[str]:
@@ -563,6 +564,110 @@ class CollectionStore:
                 ).rowcount
             )
 
+    def own_duplicates(self) -> list[tuple[int, int, bool]]:
+        """
+        Return own records that are also in the Discogs collection: (own id, Discogs id, same).
+
+        Same artist and title (normalized); same = every own track's position has the same
+        title on the Discogs record (its tracklist read), so it can be merged without asking.
+        """
+        with self._db.transaction() as db:
+            releases = db.execute(
+                "SELECT release_id, artist, title, tracks_fetched_at FROM discogs_releases"
+            ).fetchall()
+            tracks = db.execute(
+                "SELECT release_id, position, title_key FROM discogs_tracks"
+            ).fetchall()
+        tracklists: dict[int, dict[str, str]] = {}
+        for release_id, position, key in tracks:
+            tracklists.setdefault(int(release_id), {})[str(position).upper()] = str(key)
+        discogs: dict[tuple[str, str], list[tuple[int, bool]]] = {}
+        for release_id, artist, title, fetched in releases:
+            if not is_own(int(release_id)):
+                key = (artist_key(str(artist)), title_key(str(title)))
+                discogs.setdefault(key, []).append((int(release_id), fetched is not None))
+        found = []
+        for release_id, artist, title, _ in releases:
+            if not is_own(int(release_id)):
+                continue
+            own = tracklists.get(int(release_id), {})
+            for other, read in discogs.get((artist_key(str(artist)), title_key(str(title))), []):
+                theirs = tracklists.get(other, {})
+                same = read and bool(own) and all(theirs.get(p) == k for p, k in own.items())
+                found.append((int(release_id), other, same))
+        # a record that fits one of several Discogs copies merges into that one
+        return sorted(found, key=lambda item: (item[0], not item[2], item[1]))
+
+    def merge_own_record(self, own_id: int, discogs_id: int) -> bool:
+        """
+        Replace an own record by the same record on Discogs; False when either is missing.
+
+        Learned tracks linked to it and its plays move to the Discogs record where that has the
+        position; elsewhere the link is dropped (the names stay). 2026-12-11: the user added
+        a record to Discogs that they had entered themselves first.
+        """
+        if not is_own(own_id) or is_own(discogs_id):
+            return False
+        with self._db.transaction() as db:
+            if not db.execute(
+                "SELECT COUNT(*) = 2 FROM discogs_releases WHERE release_id IN (?, ?)",
+                (own_id, discogs_id),
+            ).fetchone()[0]:
+                return False
+            positions = {
+                str(row[0]).upper()
+                for row in db.execute(
+                    "SELECT position FROM discogs_tracks WHERE release_id=?", (discogs_id,)
+                )
+            }
+            linked = db.execute(
+                "SELECT id, metadata_json FROM tracks WHERE json_extract(metadata_json, ?) = ?",
+                (f"$.{DISCOGS_RELEASE_ID}", own_id),
+            ).fetchall()
+            for track_id, metadata_json in linked:
+                metadata = json.loads(str(metadata_json))
+                if str(metadata.get(DISCOGS_POSITION) or "").upper() in positions:
+                    metadata[DISCOGS_RELEASE_ID] = discogs_id
+                else:
+                    metadata.pop(DISCOGS_RELEASE_ID, None)
+                    metadata.pop(DISCOGS_POSITION, None)
+                db.execute(
+                    "UPDATE tracks SET metadata_json=? WHERE id=?",
+                    (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")), track_id),
+                )
+            for (position,) in db.execute(
+                "SELECT DISTINCT position FROM plays WHERE release_id=?", (own_id,)
+            ).fetchall():
+                moved = str(position or "").upper() in positions
+                db.execute(
+                    "UPDATE plays SET release_id=?, position=? WHERE release_id=? AND position IS ?",
+                    (discogs_id if moved else None, position if moved else None, own_id, position),
+                )
+            db.execute(
+                "DELETE FROM discogs_state WHERE key LIKE ?", (f"{_UNCONFIRMED_PREFIX}{own_id}:%",)
+            )
+            db.execute("DELETE FROM discogs_tracks WHERE release_id=?", (own_id,))
+            db.execute("DELETE FROM discogs_releases WHERE release_id=?", (own_id,))
+        return True
+
+    def merge_own_duplicates(self) -> list[str]:
+        """Merge every own record whose tracklist matches a Discogs record's; return their names."""
+        merged = []
+        names = {
+            int(r[0]): f"{r[1]} - {r[2]}"
+            for r in self._db_rows("SELECT release_id, artist, title FROM discogs_releases")
+        }
+        done: set[int] = set()
+        for own_id, discogs_id, same in self.own_duplicates():
+            if same and own_id not in done and self.merge_own_record(own_id, discogs_id):
+                done.add(own_id)
+                merged.append(names.get(own_id, str(own_id)))
+        return merged
+
+    def _db_rows(self, sql: str) -> list[Any]:
+        with self._db.transaction() as db:
+            return list(db.execute(sql).fetchall())
+
     def counts(self) -> tuple[int, int]:
         """Return (releases, tracks) cached."""
         with self._db.transaction() as db:
@@ -622,6 +727,7 @@ async def sync_collection(  # noqa: PLR0913 - the sync and its context
         fetched += 1
     if error is None:
         await run_blocking(store.set_state, **{STATE_SYNCED_ON: today})
+    merged = await run_blocking(store.merge_own_duplicates)
     return SyncResult(
         skipped=False,
         releases=len(items),
@@ -629,6 +735,7 @@ async def sync_collection(  # noqa: PLR0913 - the sync and its context
         removed=removed,
         tracklists=fetched,
         error=error,
+        merged=tuple(merged),
     )
 
 
