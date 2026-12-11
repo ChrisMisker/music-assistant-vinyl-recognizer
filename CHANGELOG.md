@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-11)
 
-First release of **Vinyl Recognizer**: recognizes the records you play on a live audio source in
-Music Assistant, and remembers them.
+First release of **Vinyl Recognizer** (beta): recognizes the records you play on a live audio source
+in Music Assistant, and remembers them. Requires Music Assistant 2.11 or later (until 2.11.0 is
+out: the 2.11 beta or Nightly).
 
 - **Shazam, free and on by default.** New music is identified by Shazam, without an account or
   key. Only a Shazam fingerprint of a 12-second sample is sent, no audio; the track's length is
