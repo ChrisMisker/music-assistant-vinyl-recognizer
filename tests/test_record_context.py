@@ -88,7 +88,11 @@ class FakeRecords:
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side."""
-        after = [t for t in self.tracks if t.track_index == track.track_index + 1]
+        after = [
+            t
+            for t in self.tracks
+            if t.release_id == track.release_id and t.track_index == track.track_index + 1
+        ]
         return after[0] if after and after[0].side == track.side else None
 
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
@@ -701,3 +705,26 @@ async def test_a_long_pause_after_a_track_that_is_not_the_last_keeps_waiting_for
     assert second not in [p for _, p in h.references()]
     await h.play(3, 40)
     assert second in [p for _, p in h.references()]
+
+
+async def test_the_order_played_tells_two_records_with_the_same_tracks_apart(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Jim Croce, 2026-12-11: B1, B2, B3 of one record are F1, E2, F3 of another
+    caplog.set_level(logging.INFO)
+    other = [
+        replace(_track(0, "C1", 1, 60.0), release_id=8, release_title="The Best Of"),
+        replace(_track(1, "C2", 6, 45.0), release_id=8, release_title="The Best Of"),
+        replace(_track(2, "D1", 2, 40.0), release_id=8, release_title="The Best Of"),
+        replace(_track(3, "D2", 7, 35.0), release_id=8, release_title="The Best Of"),
+    ]
+    h = make_harness(
+        audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, records=FakeRecords([*RECORD, *other])
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)  # on both records; after song 1 only on record 7
+    assert any("follows Song 1 only on The Record" in r.getMessage() for r in caplog.records)
+    await h.quiet(GAP)
+    await h.play(3, 1)
+    assert _titles(h)[-1] == ("Song 3", True)  # predicted from record 7

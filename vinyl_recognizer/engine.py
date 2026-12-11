@@ -1379,6 +1379,8 @@ class RecognitionEngine:
         self._record_epoch = 0
         self._next_prediction: CollectionTrack | None = None
         self._record_release: int | None = None  # the record identified last (a tie breaker)
+        # the record tracks the passage before the current one could be (an order tie breaker)
+        self._previous_record_tracks: tuple[CollectionTrack, ...] = ()
         # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
         self._awaiting_neighbour: _AwaitingNeighbour | None = None
         self._last_track_checked: _AwaitingNeighbour | None = None  # checked at the shorter silence
@@ -1447,6 +1449,8 @@ class RecognitionEngine:
         """In a long silence the side has ended: the next side waits for a recognition."""
         if self._recent_plays and self.gap.in_gap and self._side_ended():
             self._recent_plays.clear()  # the next side does not confirm this one
+        if self._previous_record_tracks and self.gap.in_gap and self._side_ended():
+            self._previous_record_tracks = ()  # the next side does not follow this one
         if (
             (waiting := self._awaiting_neighbour) is not None
             and waiting is not self._last_track_checked
@@ -3209,7 +3213,9 @@ class RecognitionEngine:
         """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
         if self._records is None or level <= DROPOUT_DBFS:
             self._recent_plays.clear()
+            self._previous_record_tracks = ()
             return  # digital zeros: the source stopped, not the end of a track
+        self._previous_record_tracks = passage.record_tracks
         song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
         self._remember_recent(passage, song_end + passage.intro_seconds)
         if (predicted := passage.prediction) is not None and not passage.identified:
@@ -3445,6 +3451,9 @@ class RecognitionEngine:
                         break
                 if not self._is_current(passage):
                     return
+            candidates = await self._in_play_order(records, candidates, passage.short_id)
+            if not self._is_current(passage):
+                return
             passage.record_tracks = tuple(candidates)
             self._confirm_by_neighbour(candidates)
             if not candidates:
@@ -3496,6 +3505,34 @@ class RecognitionEngine:
             raise
         except Exception:
             self.logger.exception("Record context failed (passage %s)", passage.short_id)
+
+    async def _in_play_order(
+        self, records: RecordSource, candidates: list[CollectionTrack], source_id: str
+    ) -> list[CollectionTrack]:
+        """
+        Of a track on several records, keep those where it follows the previous passage's track.
+
+        2026-12-11, Jim Croce: B1, B2, B3 of one record are also F1, E2, F3 of another; the
+        order played tells them apart, so the next track can be predicted.
+        """
+        previous = self._previous_record_tracks
+        if not previous or len({track.release_id for track in candidates}) < 2:
+            return candidates
+        nexts = set()
+        for track in previous:
+            if (following := await records.following(track)) is not None:
+                nexts.add((following.release_id, following.position))
+        in_order = [t for t in candidates if (t.release_id, t.position) in nexts]
+        if not in_order or len(in_order) == len(candidates):
+            return candidates
+        self.logger.info(
+            "RECORD CONTEXT: %s follows %s only on %s: that record plays (passage %s)",
+            in_order[0].title,
+            previous[0].title,
+            ", ".join(f"{t.release_title} [{t.release_id}]" for t in in_order),
+            source_id,
+        )
+        return in_order
 
     async def _confirm_otherwise(  # noqa: PLR0913 - one closed passage's whole state
         self,
