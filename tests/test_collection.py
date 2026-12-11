@@ -195,6 +195,18 @@ def test_refresh_for_display_after_six_hours(db_path: Path) -> None:
     assert not asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
 
 
+def test_a_record_removed_from_the_collection_is_never_fetched_again(db_path: Path) -> None:
+    # a play of it is still in the history (2026-12-11: the Played page failed on a foreign key)
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1)])
+    _sync(client, store, "2026-12-10")
+    client.items = []
+    _sync(client, store, "2026-12-11")
+    client.requests.clear()
+    assert not asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
+    assert client.requests == []
+
+
 def test_clear_forgets_everything(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
     _sync(FakeClient([_item(1)]), store, "2026-12-10")

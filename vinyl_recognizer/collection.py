@@ -680,6 +680,10 @@ async def refresh_for_display(
     """
     if is_own(release_id):
         return True  # the user's own record: no Discogs content
+    if not await run_blocking(store.has_release, release_id):
+        # no longer in the collection (removed on Discogs; its copy is gone): never fetch it again,
+        # it is not the user's record any more (2026-12-11: the Played page failed on such a play)
+        return False
     age = await run_blocking(store.tracklist_age_hours, release_id)
     if age is not None and age < max_age_hours:
         return True
