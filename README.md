@@ -168,7 +168,9 @@ What is **stored**, only on your Music Assistant server (in the provider's data 
   you play (never uploaded or shared), the names it learned, and with Discogs a copy of your
   collection's releases and tracklists (deleted when you remove the Discogs token, and records
   you no longer own are removed). When a track shown from your collection could not be confirmed,
-  the fingerprints of that one play are kept until it plays again.
+  the fingerprints of that one play are kept until it plays again. Records you enter yourself on
+  the provider's page are stored here too and never sent anywhere (one you later add to Discogs is
+  merged into the Discogs copy).
 - In the same database, **what you played**: per track or stretch of music, when it played, on
   which input, what was shown and how it was recognized. It is kept for **one year** and shown
   only on the provider's page.
