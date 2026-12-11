@@ -41,6 +41,7 @@ recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (S
 | `Speed calibration: checking … on …, a track AudD knows` / `… the speed is fine` | The check: AudD still names a known track at the learned speed. |
 | `Speed calibration: no song at any speed` | Probably a record AudD doesn't know; after two such tries calibration waits a day. |
 | `No recognition service (Shazam off, no AudD API token)` | Only local recognition is possible. |
+| `Shazam asked us to wait (HTTP 429, try 1 of 6) …` / `Shazam answered after 2 tries` | Shazam asked for a pause; the same request is sent again a little later. Now and then is normal; many of them mean another app on your network asks Shazam often too (Shazam limits per internet connection). |
 | `Shazam failed: Shazam refused the request …; backing off …` | Shazam turned samples away for a while (it does that per internet connection); the provider tries again later and recognizes known tracks locally meanwhile. |
 
 If nothing is recognized, check that the source allows audio analysis (in recent Music Assistant

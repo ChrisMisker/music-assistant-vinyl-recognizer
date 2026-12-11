@@ -684,7 +684,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if not self._use_shazam():
             return audd, "AudD"
         if self._shazam is None:
-            self._shazam = ShazamClient(self.mass.http_session)
+            self._shazam = ShazamClient(self.mass.http_session, logger=self.logger)
         if audd is None:
             return self._shazam.recognize, "Shazam"
         return FallbackRecognizer(self._shazam.recognize, audd, self.logger), "Shazam + AudD"

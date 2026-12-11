@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import wave
 from typing import Any, Self
 
@@ -125,10 +126,14 @@ def _client(session: _Session, *, apple_lengths: bool = True) -> tuple[ShazamCli
     return ShazamClient(session, apple_lengths=apple_lengths, sleep=sleep), pauses  # type: ignore[arg-type]
 
 
-def test_a_429_repeats_the_same_request_then_answers() -> None:
+def test_a_429_repeats_the_same_request_then_answers(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
     session = _Session([(429, None), (429, None), (200, ANSWER)], apple={"results": []})
     client, pauses = _client(session)
     hit = asyncio.run(client.recognize(_wav()))
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("Shazam asked us to wait (HTTP 429" in m for m in messages) == 2
+    assert "Shazam answered after 3 tries" in messages
     assert isinstance(hit, dict)
     assert pauses == list(RETRY_DELAYS_SECONDS[:2])
     assert len({url for url, _ in session.sent}) == 1  # the same URL ...

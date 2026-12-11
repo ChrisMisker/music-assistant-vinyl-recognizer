@@ -21,6 +21,7 @@ time. The provider says so in its settings and documentation.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import uuid
 from typing import Any
@@ -149,9 +150,12 @@ class ShazamClient:
         *,
         apple_lengths: bool = True,
         sleep: Any = asyncio.sleep,
+        logger: logging.Logger | None = None,
     ) -> None:
         """Use a shared aiohttp session; sleep is injectable for tests."""
         self._session = session
+        # each 429 is logged: Shazam limits per IP, and a slowed-down home shows here
+        self._logger = logger or logging.getLogger(__name__)
         self._apple_lengths = apple_lengths
         self._sleep = sleep
         self._lengths: dict[str, float | None] = {}  # Apple id -> length (None: Apple has none)
@@ -206,6 +210,8 @@ class ShazamClient:
                 ) as response:
                     status = response.status
                     if status == 200:
+                        if tries > 1:
+                            self._logger.info("Shazam answered after %d tries", tries)
                         try:
                             return await response.json(content_type=None)
                         except ValueError as err:
@@ -221,7 +227,14 @@ class ShazamClient:
                     else f"Shazam HTTP {status}"
                 )
                 raise RecognitionError(msg)
-            await self._sleep(RETRY_DELAYS_SECONDS[tries - 1])
+            pause = RETRY_DELAYS_SECONDS[tries - 1]
+            self._logger.info(
+                "Shazam asked us to wait (HTTP 429, try %d of %d): same request again in %.0fs",
+                tries,
+                len(RETRY_DELAYS_SECONDS) + 1,
+                pause,
+            )
+            await self._sleep(pause)
 
     async def apple_length(self, apple_id: Any) -> float | None:
         """Return a recording's length from Apple's public catalogue (once per id), or None."""
