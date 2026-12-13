@@ -2,6 +2,7 @@
 # Deploy the local working tree to the Music Assistant Nightly add-on on Home Assistant.
 #
 #   scripts/deploy-to-ma.sh [--skip-checks] [--skip-perf] [--restart] [--logs]
+#   scripts/deploy-to-ma.sh --remove [--logs]   # back to the Marketplace version
 #
 # 1. run local tests + ruff (unless --skip-checks)
 # 2. copy the source to $REMOTE_SRC on the HA host
@@ -14,23 +15,42 @@
 #
 # Never touches the fingerprint database, MA core, other providers, or GitHub.
 # NOTE: the provider lives in the container's site-packages, so an add-on update or
-# container re-creation removes it. Just run this script again afterwards.
+# container re-creation (also an HA restart) removes it. A plain container restart keeps it.
+#
+# Marketplace (2026-12-13): with Vinyl Recognizer installed from the Marketplace too, the copy
+# deployed here wins: MA registers the server's own providers first and then does not load a
+# community provider of the same name ("Not loading community provider vinyl_recognizer"; checked
+# in the server's community_catalog/controller.py _gate_installed). The Marketplace copy in
+# /data/community_providers stays installed and untouched, with the same settings and database,
+# and loads again once the deployed copy is gone: --remove (or an add-on update / HA restart).
 
 source "$(dirname "$0")/_common.sh"
 
-SKIP_CHECKS=0 SKIP_PERF=0 RESTART=0 LOGS=0
+SKIP_CHECKS=0 SKIP_PERF=0 RESTART=0 LOGS=0 REMOVE=0
 for arg in "$@"; do
   case "$arg" in
+    --remove) REMOVE=1 ;;
     --skip-checks) SKIP_CHECKS=1 ;;
     --skip-perf) SKIP_PERF=1 ;;
     --restart) RESTART=1 ;;
     --logs) LOGS=1 ;;
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
     *) die "unknown option: $arg" ;;
   esac
 done
 
 cd "$REPO_ROOT"
+
+if [[ $REMOVE == 1 ]]; then
+  resolve_container
+  resolve_runtime
+  [[ "$PROVIDER_DEST" == */music_assistant/providers/$PACKAGE ]] || die "refusing dest $PROVIDER_DEST"
+  log "Removing the deployed copy from $MA_CONTAINER, then restarting (the Marketplace copy loads)"
+  remote "$DOCKER exec '$MA_CONTAINER' rm -rf '$PROVIDER_DEST' && $DOCKER restart '$MA_CONTAINER'" >/dev/null
+  [[ $LOGS == 1 ]] && exec "$(dirname "$0")/logs.sh" --follow
+  log "Done."
+  exit 0
+fi
 
 if [[ $SKIP_CHECKS == 0 ]]; then
   log "Local checks (pytest, ruff, mypy, codespell; same as CI minus the server tests)"
@@ -38,7 +58,7 @@ if [[ $SKIP_CHECKS == 0 ]]; then
   uv run --quiet ruff check .
   uv run --quiet ruff format --check .
   scripts/typecheck-with-ma-sources.sh | tail -1   # mypy as CI runs it (MA sources, no install)
-  uv run --quiet codespell
+  uv run --quiet codespell $(git ls-files)   # tracked files, as CI (local notes are not checked)
 fi
 
 VERSION="$(grep -m1 '^VERSION' "$PACKAGE/provider.py" | cut -d'"' -f2)"
@@ -91,6 +111,10 @@ fi
 if [[ $RESTART == 1 ]]; then
   log "Restarting $MA_CONTAINER"
   remote "$DOCKER restart '$MA_CONTAINER'" >/dev/null
+  if remote "$DOCKER exec '$MA_CONTAINER' test -d /data/community_providers/$PACKAGE"; then
+    log "The Marketplace copy stays installed but does not load while this copy is deployed;"
+    log "scripts/deploy-to-ma.sh --remove goes back to it."
+  fi
 else
   log "Not restarted. Run with --restart (or restart the add-on) to load the new code."
 fi
