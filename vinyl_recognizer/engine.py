@@ -256,6 +256,12 @@ NEIGHBOUR_MIN_SECONDS = 60.0
 # k-1 when its title is similar (or it was on several records, one of them this one); an
 # unidentified one (>= NEIGHBOUR_MIN_SECONDS) between k and an identified k-2 is learned as k-1.
 RECENT_PLAYS_LOOKED_BACK = 2
+# A track that opens a side (the stream started, or audio resumed after a side end's silence, and
+# the song started within this many seconds of it) on several records is shown from the one where
+# it is the first track of a side (user, 2026-12-13, Jim Croce: Operator, B1 on The Definitive
+# Croce that played, was shown from the record played most, where it is A2). Only shown: the play
+# order or the length still decides, as for the record played most.
+SIDE_START_MAX_INTO_SONG_SECONDS = 15.0
 # metadata flag of a reported prediction (kept internally and in the logs, never shown)
 PREDICTED = "predicted"
 # A predicted play whose length does not fit the record's (user, 2026-12-10, after Percy Sledge B6:
@@ -1164,6 +1170,7 @@ class Passage:
     song_start_exact: bool = False  # song_start_at from an AudD timecode or a stored song start
     follows: ClosedPlay | None = None  # the identified play this passage followed without a gap
     after_gap: bool = False  # opened by audio resuming after a real gap
+    opens_side: bool = False  # opened by the stream starting or after a side end's silence
     opened_at: float = 0.0  # stream seconds when the passage opened
     settled: bool = False  # song start stored and the previous play corrected
     position_lookups_left: int = 0  # deciding the song start later (see LATER_POSITION_*)
@@ -1388,7 +1395,7 @@ class RecognitionEngine:
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
-        self._open_passage("stream started")
+        self._open_passage("stream started").opens_side = True
 
     # ---------------------------------------------------------------- stream input
 
@@ -1430,6 +1437,10 @@ class RecognitionEngine:
         """Open a passage after a real gap; show the track the record predicts, if any."""
         resumed = self._open_passage(f"audio resumed at {level:.1f} dBFS")
         resumed.after_gap = True
+        resumed.opens_side = (
+            resumed.opened_at - self.last_close_at
+            >= RECORD_SIDE_END_SILENCE_SECONDS + self.gap.settings.min_gap_seconds
+        )
         resumed.intro_seconds = self.gap.intro_seconds
         if resumed.intro_seconds:
             self.logger.info(
@@ -3477,7 +3488,7 @@ class RecognitionEngine:
             else:
                 # only shown: the records stay open for the play order and the length at the end
                 # (no prediction, no link, nothing in the play history from a guess)
-                chosen = await self._most_played(records, candidates, track, passage.short_id)
+                chosen = await self._shown_of_several(records, candidates, track, passage)
             if chosen is None or not self._is_current(passage):
                 return
             shown = await records.for_display(chosen)
@@ -3542,27 +3553,40 @@ class RecognitionEngine:
         )
         return in_order
 
-    async def _most_played(
+    async def _shown_of_several(
         self,
         records: RecordSource,
         candidates: list[CollectionTrack],
         linked: CollectionTrack | None,
-        source_id: str,
+        passage: Passage,
     ) -> CollectionTrack | None:
         """
-        Of a track still on several records, return the one to show: the record played most.
+        Of a track still on several records, return the one to show, or None.
 
-        Used when neither the play order nor the record in context decided (user, 2026-12-12:
-        the record played most is most likely the one on the turntable). On a tie (or without
-        plays) the linked record; else None: nothing is shown from a record.
+        Used when neither the play order nor the record in context decided. A track that opens a
+        side: the record where it is the first track of a side (SIDE_START_MAX_INTO_SONG_SECONDS).
+        Else the record played most (user, 2026-12-12: most likely the one on the turntable); on a
+        tie (or without plays) the linked record; else None: nothing is shown from a record.
         """
+        reason = ""
+        if (
+            passage.opens_side
+            and passage.song_start_at is not None
+            and passage.song_start_at >= -SIDE_START_MAX_INTO_SONG_SECONDS
+        ):
+            firsts = [track for track in candidates if await records.preceding(track) is None]
+            if firsts and len(firsts) < len(candidates):
+                candidates, reason = firsts, "the first track of a side, the side just started"
         counts = await records.play_counts(candidates)
         most = max(counts.values(), default=0)
         top = {release for release, count in counts.items() if count == most}
-        if most and len(top) == 1:
-            reason = f"played most, {most}x"
+        if len({track.release_id for track in candidates}) == 1:
+            pass  # the side start decided
+        elif most and len(top) == 1:
+            reason = f"{reason}, played most, {most}x" if reason else f"played most, {most}x"
         elif linked is not None and linked.release_id in top:
-            top, reason = {linked.release_id}, "linked"
+            top = {linked.release_id}
+            reason = f"{reason}, linked" if reason else "linked"
         else:
             return None
         chosen = next(track for track in candidates if track.release_id in top)
@@ -3570,11 +3594,11 @@ class RecognitionEngine:
             "RECORD CONTEXT: %s is on %d records; shown from %s [%s] (%s); the order played or "
             "the length decides later (passage %s)",
             chosen.title,
-            len({track.release_id for track in candidates}),
+            len({track.release_id for track in passage.record_tracks}),
             chosen.release_title,
             chosen.release_id,
             reason,
-            source_id,
+            passage.short_id,
         )
         return chosen
 

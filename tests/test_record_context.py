@@ -765,7 +765,8 @@ async def test_a_link_does_not_decide_for_a_track_on_two_records(
     caplog.set_level(logging.INFO)
     records = FakeRecords([*RECORD, *DEFINITIVE])
     h = make_harness(audd_known={6}, durations={6: 45.0}, records=records)  # a restart
-    await h.play(2, 40)  # known locally; on both records: shown from the linked one, no more
+    # a needle drop: known locally; on both records: shown from the linked one, no more
+    await h.play(2, 20, start=20)
     assert h.published[-1]["album"] == "The Record"
     assert any("shown from The Record [7] (linked)" in r.getMessage() for r in caplog.records)
     await h.quiet(GAP)
@@ -785,6 +786,43 @@ async def test_a_track_on_two_records_is_shown_from_the_one_played_most(
     records = FakeRecords([*RECORD, *DEFINITIVE])
     records.plays = {7: 1, 8: 3}
     h = make_harness(audd_known=set(), records=records)
-    await h.play(2, 40)
+    await h.play(2, 20, start=20)  # a needle drop: not the start of a side
     assert h.published[-1]["album"] == "Definitive"
     assert any("(played most, 3x)" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_track_that_opens_a_side_is_shown_from_the_record_it_opens(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _linked_to_record_7(make_harness)
+    caplog.set_level(logging.INFO)
+    records = FakeRecords([*RECORD, *DEFINITIVE])
+    records.plays = {7: 3, 8: 1}
+    h = make_harness(audd_known=set(), records=records)
+    await h.play(2, 40)  # from its start as the stream starts: B1 on Definitive, A2 on record 7
+    assert h.published[-1]["album"] == "Definitive"
+    assert any(
+        "(the first track of a side, the side just started)" in r.getMessage()
+        for r in caplog.records
+    )
+    caplog.clear()
+    await h.quiet(SIDE_END)  # the record is turned over: the next side opens with song 2 again
+    await h.play(2, 20)
+    assert h.published[-1]["album"] == "Definitive"
+    assert any("the first track of a side" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_track_after_a_short_gap_does_not_open_a_side(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _linked_to_record_7(make_harness)
+    caplog.set_level(logging.INFO)
+    records = FakeRecords([*RECORD, *DEFINITIVE])
+    records.plays = {7: 3, 8: 1}
+    h = make_harness(audd_known={9}, durations={9: 30.0}, records=records)
+    await h.play(9, 30)  # a song not in the collection, then song 2 after a gap between tracks
+    await h.quiet(GAP)
+    await h.play(2, 20)
+    assert h.published[-1]["album"] == "The Record"
+    assert any("(played most, 3x)" in r.getMessage() for r in caplog.records)
+    assert not any("the first track of a side" in r.getMessage() for r in caplog.records)
