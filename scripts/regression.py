@@ -502,6 +502,8 @@ def main() -> None:
         tag += "-set-" + "-".join(re.sub(r"[^A-Za-z0-9.]+", "", s) for s in args.set)
     if args.collection is not None:
         tag += "-discogs"
+    if args.only:  # a partial run never becomes the default baseline of a full one
+        tag += "-only"
 
     folders = recording_folders(args.recordings, args.only)
     if not folders:
@@ -513,6 +515,7 @@ def main() -> None:
             for p in runs.glob("[0-9]*.json")  # runs only (truth-corrections.json lives here)
             if "-fs" not in p.stem
             and "-set-" not in p.stem
+            and "-only" not in p.stem
             and ("-discogs" in p.stem) == (args.collection is not None)
         )
         if runs.exists()
