@@ -12,6 +12,12 @@
   listening, so that part of a new track was never learned and the next play of it could need
   Shazam again. Now it keeps fingerprinting and learning meanwhile, and a track it knows is still
   recognized locally during the wait.
+- **A doubtful name is no longer learned before it is checked.** When the recognition service
+  names a track at a position that makes no sense (it matched a long mix someone uploaded, for
+  example), the name is checked once more. If that check got no answer, the name was learned
+  anyway, and every later play showed it. Now the provider asks again later (up to 3 times in
+  all) and learns the track only once the name is confirmed or corrected. This can cost up to two
+  extra requests for such a track.
 
 ## 0.1.1 (2026-12-13)
 

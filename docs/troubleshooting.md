@@ -24,9 +24,12 @@ recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (S
 | `Learned … references` | Fingerprints stored for future local recognition. |
 | `not learning the parts of … that 2 earlier plays already cover` | A known track: nothing new to store for the parts two plays already cover. |
 | `Position of … uncertain …` / `Position of … decided later` | Recognized locally, but where you are in the song was not certain yet (e.g. after a needle drop); a few seconds later more evidence settled it. |
+| `Learned the length of … from Apple's catalogue` | A track learned from Shazam had no length yet: it came from Apple's public catalogue, without a Shazam request. |
+| `… answered … after the passage was recognized locally: kept the local recognition` | Shazam made the provider wait; meanwhile the track was recognized locally, which wins. |
 | `Asking AudD for the position of … (recognized locally)` | The position stayed uncertain: AudD is asked once for this track, and the answer is stored. |
 | `AudD: no match: …` | AudD found nothing; the reason follows (e.g. `no result`, `error 300`). |
 | `AudD sample has … stream hole(s)` | The stream had many short dropouts: the provider waits once for a cleaner sample (or sends it anyway). |
+| `No answer about the title … (1/3): still in doubt, not learned yet` | The service named a track at an implausible position and the check got no answer: it is asked again later (up to 3 times); the track is learned only once the title is confirmed. |
 | `Asking AudD whether … has ended` | After a needle drop, AudD's position said the track has ended: AudD is asked once more (up to 3 tries). |
 | `AudD names … from …s: … was a needle drop and ended there` | That check found the next track: the track change is made where it began. |
 | `Recognized … locally from …s, where AudD's first timecode said … would end` | The same check, done locally: the next track was recognized at the end AudD's position implied, without asking AudD. |

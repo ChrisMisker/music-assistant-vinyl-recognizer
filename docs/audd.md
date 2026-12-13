@@ -35,7 +35,8 @@ Prices:
   gapless records, where tracks run into each other, the advanced setting *Ask AudD more
   often* asks every 30 seconds instead (about 8 requests for such a track).
 - **Occasionally one extra request after AudD identified a track:** when AudD's position in the
-  song looks implausible (the title is checked once more), or says the track you dropped the
+  song looks implausible (the title is checked once more; if that check gets no answer, up to
+  3 times in all, and the track is not learned until it is answered), or says the track you dropped the
   needle into has already ended (AudD is asked at that moment, up to 3 tries, so the next track
   is named; not needed when the provider recognizes the next track locally first). These count within the 20 per track. A known track without a stored length, or
   whose position in the song is not known yet, gets one request, once, to learn it; for the

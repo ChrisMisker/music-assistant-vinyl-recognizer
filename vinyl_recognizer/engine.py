@@ -191,6 +191,13 @@ POSITION_AGREEMENT_SECONDS = 3.0
 # the same intro. Such a title is shown at once and asked once more a little later (at the speed
 # of the hit); another track with a plausible song start then replaces it. About 4 % of AudD hits.
 MAX_TITLE_CHECKS_PER_PASSAGE = 1
+# Until the check answers, the doubted title's windows are kept, not learned (0.1.2): a check that
+# got no answer (Shazam refusing, AudD no match) left Kurt Vile D1 learned for 2.5 minutes under a
+# Shazam upload of an unrelated 14-minute mix (2026-12-12). Of 16 doubted titles 2026-12-10..13,
+# 11 were confirmed, 1 corrected, 1 never answered (that mix). An unanswered check is asked again
+# at the service's cadence, at most this many times in all; a passage that ends still in doubt is
+# not learned.
+MAX_UNANSWERED_TITLE_CHECKS = 3
 # The same far timecode is also a real needle drop (Olivia Dean, 2026-11-24: needle at 2:09, AudD
 # right, but the next track played 2.5 min under the old name because no gap came). So AudD is
 # asked once more when its own timecode says the song ended: the sample then starts this many
@@ -1181,6 +1188,8 @@ class Passage:
     audd_hit_speed_percent: float | None = None  # correction of the sample AudD identified
     continuation_start: float | None = None  # song start if it goes on from before the gap
     title_checks_left: int = 0  # AudD's title came with an implausible timecode: ask again
+    title_doubted: bool = False  # until a title check answers: windows kept, not learned
+    title_checks_unanswered: int = 0
     # a distrusted AudD timecode: the song start it gave, and when to ask whether the song ended
     doubted_start: float | None = None
     implied_end_at: float | None = None
@@ -2212,6 +2221,7 @@ class RecognitionEngine:
                 passage.short_id,
             )
             passage.title_checks_left = MAX_TITLE_CHECKS_PER_PASSAGE
+            passage.title_doubted = True
             self._plan_end_check(passage, metadata, start, duration, window_end)
             return 0.0, False
         return start, True
@@ -4724,7 +4734,9 @@ class RecognitionEngine:
         )
         return True
 
-    async def _check_title(self, passage: Passage, pcm: bytes, window_end: float) -> None:
+    async def _check_title(  # noqa: PLR0911 - every outcome returns early
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
         """Ask AudD once more about a title that came with an implausible timecode."""
         if await self._wait_for_clean_sample(passage, pcm):
             return  # the check stays due for a cleaner window
@@ -4740,12 +4752,16 @@ class RecognitionEngine:
         hit = await self._try_audd(
             passage, pcm, window_end, speed=passage.audd_hit_speed_percent, holes_checked=True
         )
-        if hit is None or not self._is_current(passage) or passage.track_id != old_id:
+        if not self._is_current(passage) or passage.track_id != old_id:
+            return
+        if hit is None:
+            self._title_check_unanswered(passage, old_metadata)
             return
         if track_key(hit) in {track_key(old_metadata), *old_metadata.get(ALIASES, [])}:
             self.logger.info(
                 "AudD confirms %s (passage %s)", describe(old_metadata), passage.short_id
             )
+            await self._end_title_doubt(passage)
             return
         factor = self._passage_factor(passage)
         timecode = hit_timecode(hit)
@@ -4758,6 +4774,7 @@ class RecognitionEngine:
                 describe(old_metadata),
                 passage.short_id,
             )
+            await self._end_title_doubt(passage)
             return
         new_id = await self._run_blocking(self._db.upsert_track, hit)
         metadata = await self._run_blocking(self._db.track_metadata, new_id) or hit
@@ -4786,6 +4803,27 @@ class RecognitionEngine:
             duration=_track_length(metadata, hit),
         )
         await self._settle(passage)
+        await self._end_title_doubt(passage)
+
+    def _title_check_unanswered(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """No answer is no confirmation: keep the doubt and ask again later (a few times)."""
+        passage.title_checks_unanswered += 1
+        if passage.title_checks_unanswered < MAX_UNANSWERED_TITLE_CHECKS:
+            passage.title_checks_left = 1
+        self.logger.info(
+            "No answer about the title %s (%d/%d): still in doubt, not learned yet (passage %s)",
+            describe(metadata),
+            passage.title_checks_unanswered,
+            MAX_UNANSWERED_TITLE_CHECKS,
+            passage.short_id,
+        )
+
+    async def _end_title_doubt(self, passage: Passage) -> None:
+        """Learn the windows kept while the title was in doubt (the check answered)."""
+        if not passage.title_doubted or not self._is_current(passage):
+            return
+        passage.title_doubted = False
+        await self._store_early_windows(passage)
 
     async def _check_duration(  # noqa: C901, PLR0911, PLR0912, PLR0915 - each reason to stop returns early
         self, passage: Passage, pcm: bytes, window_end: float
@@ -4879,6 +4917,7 @@ class RecognitionEngine:
             )
         if not for_length:
             passage.title_checks_left = 0  # recognized locally: the title is not in doubt
+            passage.title_doubted = False
         # a position answer that is not trusted is probably another edit: keep the stored length
         length_hit = hit if for_length or exact else None
         song_start_at = hit_start if exact else passage.song_start_at
@@ -4906,6 +4945,8 @@ class RecognitionEngine:
 
     async def _store_early_windows(self, passage: Passage) -> None:
         """Store the lookup windows of a just-identified passage as references."""
+        if passage.title_doubted:
+            return  # kept until the title check answers (_end_title_doubt)
         windows, passage.early_windows = passage.early_windows, []
         holes, passage.early_holes = passage.early_holes, {}
         within = [(end, hashes) for end, hashes in windows if self._within_song(passage, end)]
@@ -4970,6 +5011,12 @@ class RecognitionEngine:
         if not self._is_current(passage) or passage.track_id is None:
             return
         if not self._storable(passage, hashes):
+            return
+        if passage.title_doubted:
+            if len(passage.early_windows) < MAX_EARLY_WINDOWS:
+                passage.early_windows.append((window_end, hashes))
+                if holes is not None:
+                    passage.early_holes[window_end] = holes
             return
         reference_id, count = await self._run_blocking(
             self._db.add_reference,

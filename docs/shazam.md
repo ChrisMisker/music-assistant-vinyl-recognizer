@@ -33,7 +33,11 @@ This project is not affiliated with Shazam or Apple. Shazam is a trademark of Ap
   (the advanced setting "Ask more often" keeps it at every 30 seconds, at most 40). When the provider is
   already close to recognizing a track locally, it waits a little before asking. Usually the first sample is enough. Sampling stops as soon as the track is named.
 - A track you've played before is recognized locally and costs **no request**, apart from one
-  sample, once, when its length or position in the song isn't known yet.
+  sample, once, when its position in the song isn't known yet (its length comes from Apple's
+  catalogue).
+- When Shazam's position in a song looks implausible (for example a long mix someone uploaded),
+  the title is checked once more; if that check gets no answer, up to 3 times in all. Until it
+  is answered the track is shown but not learned.
 - With Discogs, a track shown from your collection is not sent, unless it ends at another length
   than the record says (one sample to confirm it).
 

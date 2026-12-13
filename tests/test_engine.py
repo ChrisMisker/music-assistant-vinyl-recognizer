@@ -1517,6 +1517,43 @@ async def test_a_needle_drop_title_is_confirmed_by_the_check(
     assert len(h.audd_calls) == calls + 2
 
 
+async def test_a_doubted_title_is_not_learned_while_its_check_gets_no_answer(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Kurt Vile D1, 2026-12-12): an unanswered check left a mix's name learned."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 210})
+    await h.play(2, 30)
+    await h.quiet(GAP)
+    wrong = {**metadata_for(5), "audd_timecode": "11:06", "duration_seconds": 838}
+    h.audd_script = [wrong, None, None, None, None]  # the checks get no answer
+    await h.play(1, 200)  # the third check comes at the slow cadence (90 s)
+    assert len(messages(caplog, "No answer about the title Artist 5 - Song 5")) == 3
+    assert len(messages(caplog, "Checking the title")) == 3  # MAX_UNANSWERED_TITLE_CHECKS
+    tracks = {(h.db.track_metadata(t) or {}).get("title") for t in learned(h)}
+    assert "Song 5" not in tracks  # nothing learned under the doubted title
+    await h.quiet(GAP)
+    assert "Song 5" not in {(h.db.track_metadata(t) or {}).get("title") for t in learned(h)}
+
+
+async def test_a_doubted_title_is_learned_once_a_later_check_confirms_it(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No answer first, then the check confirms: the windows kept meanwhile are learned."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(2, 30)
+    await h.quiet(GAP)
+    h.audd_script = [PLAYING, None]  # the needle drop's hit, then one unanswered check
+    await h.play(1, 110, start=100)
+    assert messages(caplog, "No answer about the title Artist 1 - Song 1 (1/3)")
+    assert messages(caplog, "AudD confirms Artist 1 - Song 1")
+    tracks = {(h.db.track_metadata(t) or {}).get("title"): t for t in learned(h)}
+    assert "Song 1" in tracks
+    windows = learned(h)[tracks["Song 1"]]
+    assert min(second for _, second in windows) < 112  # the first windows were kept, then learned
+
+
 async def test_a_needle_drop_ending_without_a_gap_is_caught_at_audds_implied_end(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
