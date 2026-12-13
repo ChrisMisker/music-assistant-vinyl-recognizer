@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from vinyl_recognizer.collection import (
     CollectionStore,
     UnconfirmedPlay,
+    close_title,
     refresh_for_display,
     same_artist,
     similar_title,
@@ -51,6 +52,11 @@ RELEASES = {
     ),
     2: _release(2, ("A1", "Barry White", "You See The Trouble With Me", 300.0)),
     3: _release(3, ("A1", "Barry White", "You See The Trouble With Me (Single Version)", 200.0)),
+    4: _release(
+        4,
+        ("A3", "Dire Straits", "Romeo & Juliet", 360.0),
+        ("C2", "Nat King Cole", "Walking My Baby Back Home", None),
+    ),
 }
 
 
@@ -246,6 +252,49 @@ def test_similar_titles_within_a_record() -> None:
         ("Moonshadow", "Mammy Blue"),
     ]:
         assert not similar_title(a, b), (a, b)
+
+
+def test_spelling_differences_count_as_the_same_title() -> None:
+    # the near misses measured 2026-12-12 (321 learned tracks against the collection)
+    for service, record in [
+        ("Walkin' My Baby Back Home", "Walking My Baby Back Home"),
+        ("Cryin' in the Rain", "Crying In The Rain"),
+        ("You Make Loving Fun", "You Make Lovin Fun"),  # Discogs without the apostrophe
+        ("Joe Turner's Blues", "Joe Turner Blues"),
+        ("The Sounds Of Silence", "The Sound Of Silence"),
+        ("Scarborough Fair/Canticle", "Scarborough Fair / Canticle"),
+        ("Romeo and Juliet", "Romeo & Juliet"),
+        ("Massachusetts", "Massachusets"),  # typos on Discogs
+        ("I Started a Joke", "I Started A Hoke"),
+        ("Mammy Blue", "Mamy Blue"),
+        ("Oh What A Night For Dancing - Edit", "Oh, What A Night For Dancing"),
+    ]:
+        assert close_title(service, record), (service, record)
+        assert similar_title(service, record), (service, record)
+    for a, b in [
+        ("Faith", "Fate"),  # one edit, but a short one-word title
+        ("Sing", "Song"),
+        ("Early One Morning", "Early In The Morning"),
+        ("First Goodbye", "Last Goodbye"),
+        ("I've Gotta Get a Message to You", "I've Got A Message"),
+        ("Could It Be", "Could It Be I'm In Love"),  # a start of a title is record-local only
+        ("Love Me", "Love Me Tender"),
+        ("", ""),
+    ]:
+        assert not close_title(a, b), (a, b)
+
+
+def test_find_tracks_by_the_same_act_despite_spelling(db_path: Path) -> None:
+    # 2026-12-12: "Romeo and Juliet" found no record without A1/A2 in context (Discogs: "&")
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(4)]), store, "2026-12-13")
+    assert [t.position for t in store.find_tracks("Dire Straits", "Romeo and Juliet")] == ["A3"]
+    assert [
+        t.position for t in store.find_tracks('Nat "King" Cole', "Walkin' My Baby Back Home")
+    ] == ["C2"]
+    # a spelling difference by another act: not across the whole collection (the same title by
+    # another act still counts, see title_only_tracks)
+    assert store.find_tracks("Roger Whittaker", "Romeo and Juliett") == []
 
 
 def _percy(release_id: int, *titles: str) -> DiscogsRelease:

@@ -193,6 +193,69 @@ def _core_words(title: str) -> list[str]:
     return words or key.split()
 
 
+_WORD = re.compile(r"\w+")
+# a word this long, or a title of this many words, may differ by one typo (see close_title)
+_TYPO_MIN_LETTERS = 5
+_TYPO_MIN_WORDS = 3
+
+
+def _loose_word(word: str) -> str:
+    # a possessive or plural s ("Joe Turner's Blues", "The Sounds Of Silence"), then a dropped g
+    # ("Walkin'", Discogs' "Lovin"): both sides lose them, so they compare equal
+    if len(word) >= 4 and word.endswith("s"):  # "is", "us", "was" stay
+        word = word[:-1]
+    if len(word) >= 4 and word.endswith("ing"):  # "sing", "king" stay
+        word = word[:-1]
+    return word
+
+
+def _loose_words(title: str) -> list[str]:
+    # the core words, with any punctuation as a word break ("Fair/Canticle", "Fair / Canticle")
+    return [_loose_word(w) for w in _WORD.findall(" ".join(_core_words(title)))]
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """Return whether a and b differ by one letter added, dropped, changed or swapped."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
+        return len(diff) == 1 or (
+            len(diff) == 2  # two neighbours swapped
+            and diff[1] == diff[0] + 1
+            and a[diff[0]] == b[diff[1]]
+            and a[diff[1]] == b[diff[0]]
+        )
+    short, long_ = sorted((a, b), key=len)
+    return any(long_[:i] + long_[i + 1 :] == short for i in range(len(long_)))
+
+
+def close_title(a: str, b: str) -> bool:
+    """
+    Return whether two titles are the same apart from spelling.
+
+    Spelling differences between a service and Discogs, measured 2026-12-12 on 321 learned
+    tracks against the user's collection: a dropped g (Walkin'/Walking, Lovin/Loving), a
+    possessive or plural s (Joe Turner's Blues/Joe Turner Blues, The Sounds/Sound Of Silence),
+    "/" with or without spaces, "&" for "and" (Romeo & Juliet, 2026-12-12), and one typo
+    (Massachusets, I Started A Hoke, Mamy). The approach follows beets' string_dist (normalize,
+    then a small edit distance): the words compared leniently must be equal, except one word
+    that may differ by one edit when it has 5+ letters or the title has 3+ words.
+    """
+    wa, wb = _loose_words(a), _loose_words(b)
+    if wa == wb:
+        return bool(wa)
+    if len(wa) != len(wb):
+        return False
+    diff = [(x, y) for x, y in zip(wa, wb, strict=True) if x != y]
+    if len(diff) != 1:
+        return False
+    x, y = diff[0]
+    return (max(len(x), len(y)) >= _TYPO_MIN_LETTERS or len(wa) >= _TYPO_MIN_WORDS) and _one_edit(
+        x, y
+    )
+
+
 def similar_title(a: str, b: str) -> bool:
     """
     Return whether two titles name the same song, leniently (only within one record).
@@ -201,14 +264,13 @@ def similar_title(a: str, b: str) -> bool:
     had no exact match on the user's record): "Father Figure - Live" / "Father Figure", "Dark End
     of the Street" / "The Dark End Of The Street", "(I Love You) For Sentimental Reasons" / "For
     Sentimental Reasons", "Just Out of Reach" / "Just Out Of Reach (Of My Two Empty Arms)".
-    Bracketed parts and "the/a/and" are ignored; a title of 3+ words may be the start of the other.
+    Bracketed parts and "the/a/and" are ignored; a title of 3+ words may be the start of the other;
+    spelling differences count as the same (close_title).
     Too loose for the whole collection; used for the record that plays.
     """
-    if title_key(a) == title_key(b):
+    if title_key(a) == title_key(b) or close_title(a, b):
         return True
-    wa, wb = _core_words(a), _core_words(b)
-    if wa == wb:
-        return True
+    wa, wb = _loose_words(a), _loose_words(b)
     short, long_ = sorted((wa, wb), key=len)
     return len(short) >= _MIN_PREFIX_WORDS and long_[: len(short)] == short
 
@@ -401,7 +463,26 @@ class CollectionStore:
                 (title_key(title),),
             ).fetchall()
         found = [track for track in map(self._track, rows) if same_artist(track.artist, artist)]
-        return found or self.title_only_tracks(artist, title)
+        return found or self.spelled_tracks(artist, title) or self.title_only_tracks(artist, title)
+
+    def spelled_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
+        """
+        Return the collection tracks of this act whose title differs only in spelling.
+
+        "Romeo and Juliet" for Discogs' "Romeo & Juliet", "Walking" for "Walkin'" (close_title).
+        Only the same act: the title alone is not enough for the whole collection.
+        """
+        with self._db.transaction() as db:
+            rows = db.execute(
+                f"SELECT {self._TRACK_COLUMNS} FROM discogs_tracks t"  # noqa: S608 - fixed columns
+                " JOIN discogs_releases r ON r.release_id = t.release_id"
+                " ORDER BY t.release_id, t.track_index"
+            ).fetchall()
+        return [
+            track
+            for track in map(self._track, rows)
+            if same_artist(track.artist, artist) and close_title(track.title, title)
+        ]
 
     def title_only_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
         """
