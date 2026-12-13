@@ -1189,6 +1189,7 @@ class Passage:
     continuation_start: float | None = None  # song start if it goes on from before the gap
     title_checks_left: int = 0  # AudD's title came with an implausible timecode: ask again
     title_doubted: bool = False  # until a title check answers: windows kept, not learned
+    contradicted: CollectionTrack | None = None  # the predicted track the service named otherwise
     title_checks_unanswered: int = 0
     # a distrusted AudD timecode: the song start it gave, and when to ask whether the song ended
     doubted_start: float | None = None
@@ -2960,6 +2961,7 @@ class RecognitionEngine:
                 self._commit_pending_length()
         if (predicted := passage.prediction) is not None:
             passage.prediction = None
+            passage.contradicted = predicted
             passage.verify_sample = None
             passage.track_end_at = None  # the predicted track's end, not this one's
             self.logger.info(
@@ -3980,7 +3982,7 @@ class RecognitionEngine:
         kept = None
         if (
             passage.prediction is None
-            and not passage.identified
+            and (not passage.identified or passage.title_doubted)
             and passage.early_windows
             and song_end >= NEIGHBOUR_MIN_SECONDS
         ):
@@ -4009,7 +4011,7 @@ class RecognitionEngine:
                     await self._learn_between(*unknown, source_id)
                 return  # a prediction is confirmed (or not) by its own rules
             if passage.identified:
-                if not await self._attach_afterwards(records, passage, previous, source_id):
+                if not await self._placed_afterwards(records, play, previous, source_id):
                     return
                 if unknown is not None:
                     await self._learn_between(*unknown, source_id)
@@ -4019,6 +4021,13 @@ class RecognitionEngine:
             else:
                 return
             expected = previous
+        if (
+            unknown is not None
+            and unknown[0].passage.opens_side
+            and await records.preceding(unknown[1]) is None
+        ):
+            # nothing played before it on this side: it opened the side, as its first track
+            await self._learn_between(*unknown, source_id)
 
     async def _attach_afterwards(
         self,
@@ -4049,6 +4058,79 @@ class RecognitionEngine:
             "RECORD CONTEXT: %s was %s %s on %s after all: the next track is the one after it "
             "(passage %s, found from passage %s)",
             describe(metadata),
+            previous.position,
+            previous.title,
+            previous.release_title,
+            passage.short_id,
+            source_id,
+        )
+        return True
+
+    async def _placed_afterwards(
+        self, records: RecordSource, play: _RecentPlay, previous: CollectionTrack, source_id: str
+    ) -> bool:
+        """Match an identified closed passage to the track before the next one; True if so."""
+        if not play.passage.record_tracks and await self._misnamed_before(
+            records, play, previous, source_id
+        ):
+            return True
+        return await self._attach_afterwards(records, play.passage, previous, source_id)
+
+    def _record_track_metadata(self, track: CollectionTrack) -> dict[str, Any]:
+        """Return the metadata a track learned under a record's name is stored with."""
+        metadata = self._display({"artist": track.artist, "title": track.title}, track)
+        metadata.update(
+            uri=None,
+            duration_seconds=track.duration_seconds,
+            source="discogs",
+            discogs_release_id=track.release_id,
+            discogs_position=track.position,
+        )
+        return metadata
+
+    async def _misnamed_before(
+        self, records: RecordSource, play: _RecentPlay, previous: CollectionTrack, source_id: str
+    ) -> bool:
+        """
+        Rename a doubted passage before a record track to the track before it; True if done.
+
+        The service's name is on none of the user's records, and it was in doubt: its position made
+        no sense and no check answered (its windows are kept, not learned), or it contradicted the
+        prediction of exactly this track. In 114 of 114 consecutive placed plays (2026-12-10..13)
+        the play before position k was k-1 (Kurt Vile D1 named after a mix, Nat King Cole D4
+        "Answer Me" for "Answer My Love", 2026-12-12).
+        """
+        passage = play.passage
+        contradicted = passage.contradicted
+        doubted = passage.title_doubted
+        if not doubted and (contradicted is None or not _same_record_track(contradicted, previous)):
+            return False
+        old_id, old = passage.track_id, describe(passage.metadata)
+        if doubted:
+            if play.kept is None:
+                return False  # too short to be learned
+            await self._learn_between(play, previous, source_id)
+        elif old_id is not None:
+            new_id = await self._run_blocking(
+                self._db.upsert_track, self._record_track_metadata(previous)
+            )
+            moved = await self._run_blocking(self._db.reassign_passage, old_id, passage.id, new_id)
+            await self._run_blocking(
+                self._db.link_record_track, new_id, previous.release_id, previous.position
+            )
+            self._play_outcome(passage.id, track_id=new_id)
+            self.logger.info("RECORD CONTEXT: moved %d learned windows of %s", moved, old)
+        passage.record_tracks = (previous,)
+        changes: dict[str, Any] = {"release_id": previous.release_id, "position": previous.position}
+        if (shown := await records.for_display(previous)) is not None:
+            names = self._display(passage.metadata or {}, shown)
+            changes.update({key: names.get(key) for key in ("artist", "title", "album", "artwork")})
+        self._play_outcome(passage.id, **changes)
+        self.logger.info(
+            "RECORD CONTEXT: %s was %s %s on %s after all (the service's name was in doubt and is "
+            "on none of your records; the next track is the one after it) (passage %s, found from "
+            "passage %s)",
+            old,
             previous.position,
             previous.title,
             previous.release_title,
@@ -4188,14 +4270,7 @@ class RecognitionEngine:
         """
         windows, holes = kept
         try:
-            metadata = self._display({"artist": track.artist, "title": track.title}, track)
-            metadata.update(
-                uri=None,
-                duration_seconds=track.duration_seconds,
-                source="discogs",
-                discogs_release_id=track.release_id,
-                discogs_position=track.position,
-            )
+            metadata = self._record_track_metadata(track)
             track_id = await self._run_blocking(self._db.upsert_track, metadata)
             windows = [(end, hashes) for end, hashes in windows if self._storable(passage, hashes)]
             results = []

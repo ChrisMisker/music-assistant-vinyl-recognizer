@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import vinyl_recognizer.engine as eng
-from tests.conftest import Harness
+from tests.conftest import Harness, metadata_for
 from vinyl_recognizer.collection import (
     CollectionStore,
     CollectionTrack,
@@ -582,6 +582,68 @@ async def test_an_unknown_track_between_two_known_ones_is_learned(make_harness: 
     learned = {track for track, p in h.references() if p == unknown}
     assert len(learned) == 1
     assert (h.db.track_metadata(learned.pop()) or {}).get("title") == "Song 2"
+
+
+async def test_an_unknown_track_that_opened_the_side_is_learned_from_the_second(
+    make_harness: Any,
+) -> None:
+    # 0.1.2: nothing played before it on the side, so the track after it places it as A1
+    h = make_harness(audd_known={2}, durations={2: 40.0}, records=FakeRecords(RECORD))
+    await h.play(1, 70)  # the stream starts with it: it opened the side
+    unknown = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    assert _updates(h, unknown).get("position") == "A1"
+    learned = {track for track, p in h.references() if p == unknown}
+    assert [(h.db.track_metadata(t) or {}).get("title") for t in learned] == ["Song 1"]
+
+
+async def test_a_doubted_name_before_a_record_track_becomes_the_track_before_it(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Kurt Vile D1 (2026-12-12): Shazam named a 14-minute mix at 11:06, no check answered
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={2, 4}, durations={4: 50.0}, records=FakeRecords(RECORD))
+    await h.play(4, 50)  # side B
+    await h.quiet(SIDE_END)
+    mix = {**metadata_for(9), "audd_timecode": "11:06", "duration_seconds": 838}
+    h.audd_script = [mix, None, None]  # two checks in 90 s, both unanswered
+    await h.play(1, 90)  # side A starts: named after the mix, in doubt
+    doubted = h.engine.passage.id
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    assert any("was A1 Song 1 on The Record after all" in r.getMessage() for r in caplog.records)
+    changes = _updates(h, doubted)
+    assert (changes.get("position"), changes.get("title")) == ("A1", "Song 1")
+    learned = {track for track, p in h.references() if p == doubted}
+    assert [(h.db.track_metadata(t) or {}).get("title") for t in learned] == ["Song 1"]
+
+
+async def test_a_name_that_contradicted_the_prediction_is_moved_to_the_predicted_track(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Nat King Cole D4 (2026-12-12): predicted "Answer My Love", Shazam said "Answer Me"
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 3},
+        durations={1: 60.0, 3: 30.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.audd_script = [{**metadata_for(8), "title": "Song 2 Short"}]  # the prediction's check
+    await h.play(2, 40)  # predicted A2; the service names another title
+    named = h.engine.passage.id
+    assert h.published[-1]["title"] == "Song 2 Short"
+    await h.quiet(GAP)
+    await h.play(3, 30)
+    assert any(
+        "moved" in r.getMessage() and "learned windows" in r.getMessage() for r in caplog.records
+    )
+    assert _updates(h, named).get("position") == "A2"
+    learned = {track for track, p in h.references() if p == named}
+    assert [(h.db.track_metadata(t) or {}).get("title") for t in learned] == ["Song 2"]
 
 
 async def test_an_unknown_track_after_an_unplaced_one_is_not_learned(make_harness: Any) -> None:

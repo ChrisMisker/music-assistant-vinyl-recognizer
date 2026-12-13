@@ -20,7 +20,12 @@ makes recognition noticeably better.
   tracks, compilations, small labels). When the track before and the track after it on the record
   are known, the one in between is named from your record and learned, so the next time it is
   recognized locally. The last track of a side is confirmed the same way when the side ends after
-  it.
+  it, and the first track of a side once the second one is known.
+- **A wrong name corrected by the next track.** Sometimes a service names a track after something
+  else entirely (an uploaded mix that contains it, or a similar song). When that name is on none
+  of your records and was already in doubt (its position in the song made no sense and no check
+  confirmed it, or it contradicted the track the record predicted), the next track on the record
+  shows what it was: it gets the record's name, in the history too, and is learned under it.
 - **Other names, the right record.** Services often name another release of a song: a karaoke or
   cover credit, a solo name for a duo, "Live" or "Alternate Version" added to the title. A track
   with the same (or a very similar) title on the record you are playing counts as that record's

@@ -18,6 +18,11 @@
   anyway, and every later play showed it. Now the provider asks again later (up to 3 times in
   all) and learns the track only once the name is confirmed or corrected. This can cost up to two
   extra requests for such a track.
+- **The next track corrects a wrong name before it** (with Discogs or your own records). When the
+  service names a track after something else (an uploaded mix, a similar song) and that name is on
+  none of your records and was already in doubt, the next track on the record shows what it really
+  was: the history and what is learned get the record's name. A first track of a side that no
+  service knew is now learned too, once the second track is recognized.
 
 ## 0.1.1 (2026-12-13)
 
