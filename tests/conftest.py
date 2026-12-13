@@ -281,8 +281,12 @@ class Harness:
         """Let the current task (if any) finish."""
         for _ in range(3):
             await asyncio.sleep(0)
-        task = self.engine.task
-        if task is not None and not task.done():
+        held = self.audd_gate is not None and not self.audd_gate.is_set()
+        for task in (self.engine.task, self.engine.side_task):
+            if task is None or task.done():
+                continue
+            if held and task is self.engine.task and self.engine.service_busy:
+                continue  # waits at the AudD gate (a slow answer): the stream goes on
             await asyncio.wait_for(task, timeout=5)
         for background in list(self.engine.background):
             await asyncio.wait_for(background, timeout=5)

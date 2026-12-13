@@ -105,8 +105,9 @@ def windows_of(session: str, files: list[Path]) -> list[dict[str, Any]]:
             for chunk in _segment_chunks(path, rate):
                 cap.feed(chunk)
                 cap.fed += 1
-                if cap.task is not None and not cap.task.done():
-                    await cap.task
+                for task in (cap.task, cap.side_task):
+                    if task is not None and not task.done():
+                        await task
         return cap
 
     logging.getLogger("quiet").setLevel(logging.CRITICAL)

@@ -1382,6 +1382,13 @@ class RecognitionEngine:
         self.stream_seconds = 0.0
         self.stopped = False
         self.task: asyncio.Task[None] | None = None
+        # While a service request waits for its answer (Shazam's 429 retries: up to 80 s), lookups
+        # and learning go on in a second task (0.1.2; before, the windows of that time were never
+        # fingerprinted: Kurt Vile B2 2026-12-12 learned nothing between 12 and 89 s).
+        self.side_task: asyncio.Task[None] | None = None
+        self.service_waiting: Passage | None = None  # an unidentified passage's request in flight
+        self.service_busy = False  # any request in flight: no second one meanwhile
+        self._side = False  # the step _schedule starts goes to the side task
         self.last_audd_at: float | None = None  # stream clock
         self.audd_backoff_seconds = 0
         self.audd_blocked_until = 0.0
@@ -1518,8 +1525,9 @@ class RecognitionEngine:
         self._commit_pending_length()
         self.stopped = True
         self.passage = None
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
+        for task in (self.task, self.side_task):
+            if task is not None and not task.done():
+                task.cancel()
 
     # ---------------------------------------------------------------- passages
 
@@ -1787,23 +1795,19 @@ class RecognitionEngine:
     # ---------------------------------------------------------------- scheduling
 
     def _schedule(self, passage: Passage) -> None:  # noqa: PLR0911 - one return per case
-        if self.task is not None and not self.task.done():
+        if not self._slot_free(passage):
             return
         if not passage.window_ready:
             if not passage.identified and passage.seconds >= passage.next_local_at:
                 passage.next_local_at = min(
                     passage.seconds + EARLY_LOOKUP_INTERVAL_SECONDS, float(SAMPLE_SECONDS)
                 )
-                self.task = self._spawn(
-                    self._recognize(passage, bytes(passage.pcm), passage.seconds)
-                )
+                self._start(self._recognize(passage, bytes(passage.pcm), passage.seconds))
             return
         if passage.identified:
             if passage.learning_capped and self._end_check_due(passage, passage.seconds):
                 # learning stopped before the (distrusted) end, but the check is still due
-                self.task = self._spawn(
-                    self._check_end_safely(passage, bytes(passage.pcm), passage.seconds)
-                )
+                self._start(self._check_end_safely(passage, bytes(passage.pcm), passage.seconds))
                 return
             if passage.seconds < passage.next_learn_at or passage.learning_capped:
                 return
@@ -1826,11 +1830,30 @@ class RecognitionEngine:
                 self.logger.info("Passage %s: stopped learning after %ds", passage.short_id, limit)
                 return
             passage.next_learn_at = passage.seconds + LEARN_INTERVAL_SECONDS
-            self.task = self._spawn(self._learn(passage, bytes(passage.pcm), passage.seconds))
+            self._start(self._learn(passage, bytes(passage.pcm), passage.seconds))
             return
         if passage.seconds >= passage.next_local_at:
             passage.next_local_at = passage.seconds + LOCAL_INTERVAL_SECONDS
-            self.task = self._spawn(self._recognize(passage, bytes(passage.pcm), passage.seconds))
+            self._start(self._recognize(passage, bytes(passage.pcm), passage.seconds))
+
+    def _slot_free(self, passage: Passage) -> bool:
+        """Return whether a step may start now; set whether it goes to the side task."""
+        self._side = False
+        if self.task is None or self.task.done():
+            return True
+        if self.service_waiting is not passage or (
+            self.side_task is not None and not self.side_task.done()
+        ):
+            return False
+        self._side = True  # the service keeps the task waiting: look up and learn beside it
+        return True
+
+    def _start(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run a scheduled step: in the main task, or beside a request that waits (_schedule)."""
+        if self._side:
+            self.side_task = self._spawn(coro)
+        else:
+            self.task = self._spawn(coro)
 
     # ---------------------------------------------------------------- recognition
 
@@ -1983,6 +2006,16 @@ class RecognitionEngine:
     ) -> None:
         """Ask AudD (if allowed); on a hit identify the passage and learn its windows."""
         hit = await self._try_audd(passage, pcm, window_end)
+        if passage.identified:
+            if hit is not None:
+                self.logger.info(
+                    "%s answered %s after the passage was recognized locally: kept the local "
+                    "recognition (passage %s)",
+                    self.service_name,
+                    describe(hit),
+                    passage.short_id,
+                )
+            return
         if hit is None and self._sweep_due(passage):
             hit = await self._speed_sweep(passage, pcm, window_end)
         elif hit is not None and passage.audd_hit_speed_percent is not None:
@@ -2347,6 +2380,8 @@ class RecognitionEngine:
 
     def _audd_wait_reason(self, passage: Passage) -> str | None:
         """Return why AudD may not be called now, or None if it may."""
+        if self.service_busy:
+            return "a request is still waiting for its answer"
         if passage.audd_attempts >= self._audd_max_attempts:
             return f"attempt limit ({self._audd_max_attempts}) reached for this passage"
         if passage.seconds < passage.next_audd_at:
@@ -2405,7 +2440,7 @@ class RecognitionEngine:
         # off the event loop: resampling 12 s for the speed correction is real CPU work
         wav = await self._run_blocking(pcm_to_wav, pcm, self.fmt, speed)
         try:
-            result = await self._audd(wav)
+            result = await self._ask_service(passage, wav)
         except asyncio.CancelledError:
             raise
         except RecognitionError as err:
@@ -2439,6 +2474,18 @@ class RecognitionEngine:
         )
         passage.audd_hit_speed_percent = speed
         return result
+
+    async def _ask_service(self, passage: Passage, wav: bytes) -> dict[str, Any] | NoMatch | None:
+        """Send one request; while it waits, an unknown passage goes on being looked up."""
+        assert self._audd is not None  # checked by the caller
+        self.service_busy = True
+        if not passage.identified:
+            self.service_waiting = passage
+        try:
+            return await self._audd(wav)
+        finally:
+            self.service_busy = False
+            self.service_waiting = None
 
     async def _wait_for_clean_sample(self, passage: Passage, pcm: bytes) -> bool:
         """
@@ -2602,7 +2649,7 @@ class RecognitionEngine:
         self.last_audd_at = self.stream_seconds
         passage.calibration_requests += 1
         try:
-            result = await self._audd(wav)
+            result = await self._ask_service(passage, wav)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - an AudD failure ends the sweep, never fatal
@@ -3733,7 +3780,7 @@ class RecognitionEngine:
         )
         wav = await self._run_blocking(pcm_to_wav, pcm, self.fmt, speed)
         try:
-            result = await self._audd(wav)
+            result = await self._ask_service(passage, wav)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - any failure is an AudD failure, never fatal

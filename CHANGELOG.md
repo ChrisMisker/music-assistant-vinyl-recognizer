@@ -7,6 +7,11 @@
   tell where a gapless track ends, and every later play of the track spent up to two Shazam
   requests trying to learn it. Now the right store is asked, and a track learned without a length
   gets it from Apple's catalogue the next time it plays, without asking Shazam.
+- **Nothing is missed while Shazam makes us wait.** Shazam sometimes turns requests away for a
+  while, and the provider then retries for up to about 80 seconds. During that wait it stopped
+  listening, so that part of a new track was never learned and the next play of it could need
+  Shazam again. Now it keeps fingerprinting and learning meanwhile, and a track it knows is still
+  recognized locally during the wait.
 
 ## 0.1.1 (2026-12-13)
 

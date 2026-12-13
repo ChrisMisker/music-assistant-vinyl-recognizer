@@ -406,6 +406,33 @@ async def test_g_late_audd_result_is_discarded(make_harness: Any) -> None:
     assert not h.engine.passage.identified
 
 
+async def test_lookups_and_learning_go_on_while_the_service_keeps_us_waiting(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Shazam's 429 retries held the task for up to 80 s: that audio was never learned (0.1.2)."""
+    caplog.set_level(logging.INFO)
+    gate = asyncio.Event()
+    h = make_harness(audd_gate=gate)
+    await h.play(1, 24)  # the first attempt at 24 s waits at the gate
+    assert len(h.audd_calls) == 1
+    waiting = h.engine.task
+    await h.play(1, 66, start=24)  # 66 s more while the request waits
+    assert len(h.audd_calls) == 1  # no second request meanwhile
+    assert not waiting.done()
+    gate.set()
+    await asyncio.wait_for(waiting, 5)
+    await h.play(1, 6, start=90)
+    assert h.engine.passage.identified
+    import sqlite3  # noqa: PLC0415
+
+    with sqlite3.connect(h.db.path) as conn:
+        offsets = sorted(
+            o for (o,) in conn.execute("SELECT passage_offset_seconds FROM reference_windows")
+        )
+    # the windows looked up while waiting were learned with the passage (before: none 24-90 s)
+    assert sum(1 for o in offsets if 30 <= o <= 84) >= 8
+
+
 async def test_h_different_track_is_not_a_false_local_hit(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -286,8 +286,9 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
             engine.feed(chunk)
             fed += 1
             clock.now = start + timedelta(seconds=fed)
-            if engine.task is not None and not engine.task.done():
-                await engine.task
+            for task in (engine.task, engine.side_task):
+                if task is not None and not task.done():
+                    await task
     # bookkeeping of the last closed passage (e.g. a record-context check) finishes, as live
     while engine.background:
         await asyncio.gather(*list(engine.background), return_exceptions=True)
