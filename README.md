@@ -9,7 +9,7 @@ record it is recognized **on your own server**, without asking any online servic
 
 > **A recognition service discovers. Local fingerprints remember. Music Assistant displays.**
 
-> **Status: beta (0.1.0, first release).**
+> **Status: beta (0.1.1).**
 > Developed and tested on many hours of real vinyl on one setup. Feedback is very welcome.
 >
 > **It requires Music Assistant 2.11 or later** (until 2.11.0 is out: the 2.11 beta or Nightly).

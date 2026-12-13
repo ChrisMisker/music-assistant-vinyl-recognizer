@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-13)
 
 Better use of your records (Discogs or added by hand). Nothing changes in what is sent, stored
 or logged; nothing to do after updating.
