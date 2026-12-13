@@ -152,7 +152,8 @@ What is **sent**, and to whom:
   [AudD](docs/audd.md). When AudD's cover comes from Deezer, the provider checks it with one
   request without audio (Deezer sometimes returns an empty image).
 - **Discogs** (only with a token): your **collection** is read once a day, and the tracklist of
-  each record once. Before a record's names and cover are shown, Discogs is asked again if the
+  each record once; also when a recognized track is on none of your records (a record added
+  today), at most once every 10 minutes. Before a record's names and cover are shown, Discogs is asked again if the
   copy is older than 6 hours (Discogs' rule). Nothing about what you play is sent to Discogs.
 - **Record context** (with Discogs): the next track on the side is shown from your collection
   at once. With Shazam on, **one** Shazam fingerprint of it is sent to check it (no audio), so a

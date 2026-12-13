@@ -8,10 +8,13 @@ from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from vinyl_recognizer.collection import (
+    RESYNC_MIN_AGE_SECONDS,
     CollectionStore,
+    RecordLookup,
     UnconfirmedPlay,
     close_title,
     refresh_for_display,
+    resync_for_unknown,
     same_artist,
     similar_title,
     sync_collection,
@@ -392,3 +395,37 @@ def test_play_counts_per_record(db_path: Path) -> None:
             [("p1", 2, "A1"), ("p2", 2, "A1"), ("p3", 3, "A1"), ("p4", 3, "B9")],
         )
     assert store.play_counts([album, single]) == {2: 2, 3: 1}
+
+
+def test_a_track_on_no_record_reads_the_collection_again(db_path: Path) -> None:
+    """0.1.2: a record added to Discogs today is used today, not tomorrow."""
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1)])
+    assert not _sync(client, store, "2026-12-10").skipped
+    client.items = [_item(1), _item(2)]  # added on Discogs just now
+    client.requests.clear()
+
+    def run(now: float) -> Any:
+        return asyncio.run(
+            resync_for_unknown(client, store, "2026-12-10", _inline, now)  # type: ignore[arg-type]
+        )
+
+    read_at = float(store.state()["list_read_at"])
+    assert run(read_at + 60) is None  # read a minute ago: not again
+    assert client.requests == []
+    result = run(read_at + RESYNC_MIN_AGE_SECONDS + 1)
+    assert result is not None
+    assert (result.added, result.tracklists) == (1, 1)
+    assert client.requests == ["identity", "collection me", "release 2"]
+
+
+def test_the_lookup_reports_a_track_on_no_record(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    assert not _sync(FakeClient([_item(1)]), store, "2026-12-10").skipped
+    misses: list[None] = []
+    lookup = RecordLookup(store, None, _inline, on_unknown=lambda: misses.append(None))
+    asyncio.run(lookup.candidates("Nobody", "Not On Any Record"))
+    assert len(misses) == 1
+    track = RELEASES[1].tracks[0]
+    asyncio.run(lookup.candidates(track.artist, track.title))
+    assert len(misses) == 1  # found: nothing to report

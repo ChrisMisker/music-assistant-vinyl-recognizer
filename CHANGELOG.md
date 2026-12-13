@@ -23,6 +23,12 @@
   none of your records and was already in doubt, the next track on the record shows what it really
   was: the history and what is learned get the record's name. A first track of a side that no
   service knew is now learned too, once the second track is recognized.
+- **A record added on Discogs today is used today.** The collection was read once a day, so a
+  record you had just added gave no record names or next-track predictions until the next day
+  (unless you pressed *Refresh from Discogs*). Now, when a recognized track is on none of your
+  records, the collection is read again in the background (at most once every 10 minutes), and
+  the next track uses the new record. This sends a few small extra requests to Discogs while you
+  play records that are not in your collection.
 - **The search field stays in view.** On *Learned tracks* and *My records* the search field (and
   the record filter) no longer scrolls away with the list.
 

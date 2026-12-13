@@ -47,13 +47,18 @@ Records that are not in your collection are shown with the service's names, as w
    opens those settings.)
 3. The collection is read when the provider starts. Make sure the records you play are in your
    Discogs collection (the exact pressing works best: its tracklist and lengths are used).
-4. Added a record on Discogs just now? On the provider's page, *My records* → **Refresh from
+4. Added a record on Discogs just now? It is picked up while you play it (from the second track
+   on). To use it from the first track, on the provider's page *My records* → **Refresh from
    Discogs** reads the collection at once (*Refresh tracklist* re-reads one record).
 
 ## How it is used
 
 - Your **collection** is read once a day (a few requests per 100 records), and the tracklist of
   each record once. Records you no longer own are removed from the copy.
+- A record you added on Discogs today is picked up by itself: when a recognized track is on none
+  of your records, the collection is read again (at most once every 10 minutes, so playing a
+  record that is not in your collection costs a few small requests an hour). The next track then
+  uses it. **Refresh from Discogs** does it at once.
 - Before a record's names and cover are shown, Discogs is asked again when the copy is older than
   6 hours, as Discogs' terms require. Learned tracks never keep Discogs' cover: it is always shown
   from the record's current copy (a record you remove from your collection loses it).

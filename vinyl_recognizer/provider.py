@@ -28,7 +28,14 @@ from music_assistant_models.streamdetails import StreamMetadata
 from music_assistant.models.audio_analysis_provider import AudioAnalysisProvider
 
 from .audd_client import AudDClient
-from .collection import CollectionStore, RecordLookup, sync_collection
+from .collection import (
+    RESYNC_MIN_AGE_SECONDS,
+    CollectionStore,
+    RecordLookup,
+    SyncResult,
+    resync_for_unknown,
+    sync_collection,
+)
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
@@ -203,6 +210,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._records: RecordLookup | None = None
         self._shazam: ShazamClient | None = None  # one client: its Apple lengths are cached
         self._discogs_task: asyncio.Task[None] | None = None
+        self._resync_task: asyncio.Task[None] | None = None
+        self._resync_tried = -RESYNC_MIN_AGE_SECONDS  # time.monotonic() of the last re-read
         self._play_log: PlayLog | None = None  # the play history behind the provider's page
         self._page: PageApi | None = None
         self._source_names: dict[str, str] = {}  # session id -> the source's name
@@ -257,7 +266,9 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             await asyncio.to_thread(self._collection.clear)
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
         # the record context: the Discogs collection and the user's own records (both optional)
-        self._records = RecordLookup(self._collection, self._discogs, asyncio.to_thread)
+        self._records = RecordLookup(
+            self._collection, self._discogs, asyncio.to_thread, on_unknown=self._resync_soon
+        )
         history = HistoryStore(self._db)
         self._play_log = PlayLog(history, asyncio.to_thread, self.logger)
         self._page = PageApi(
@@ -1071,6 +1082,35 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     def _discogs_token(self) -> str:
         return str(self.config.get_value(CONF_DISCOGS_TOKEN) or "").strip()
 
+    def _resync_soon(self) -> None:
+        """Read the collection again for a track on none of the records (at most every 10 min)."""
+        if self._discogs is None or self._collection is None:
+            return
+        if self._resync_task is not None and not self._resync_task.done():
+            return
+        if time.monotonic() - self._resync_tried < RESYNC_MIN_AGE_SECONDS:
+            return  # also after a failed read: not at every track
+        self._resync_tried = time.monotonic()
+        self._resync_task = asyncio.get_running_loop().create_task(self._resync())
+
+    async def _resync(self) -> None:
+        assert self._collection is not None
+        assert self._discogs is not None
+        try:
+            result = await resync_for_unknown(
+                self._discogs,
+                self._collection,
+                time.strftime("%Y-%m-%d"),
+                asyncio.to_thread,
+                time.time(),
+            )
+        except Exception:  # best effort: the daily read goes on
+            self.logger.exception("Reading the Discogs collection again failed")
+            return
+        if result is not None:
+            self.logger.info("A track is on none of your records: Discogs collection read again")
+            await self._log_sync(result)
+
     async def _keep_collection(self) -> None:
         """Read the Discogs collection once per local day (not again on a restart that day)."""
         assert self._collection is not None
@@ -1086,34 +1126,37 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             except Exception:  # never let a Discogs surprise end the task for good
                 self.logger.exception("Reading the Discogs collection failed")
             else:
-                if result.error is not None:
-                    self.logger.warning(
-                        "Discogs collection only partly read (%s); trying again later",
-                        result.error,
-                    )
-                elif not result.skipped:
-                    releases, tracks = await asyncio.to_thread(self._collection.counts)
-                    self.logger.info(
-                        "Discogs collection read: %d records (%d new, %d removed), %d "
-                        "tracklists fetched; %d records with %d tracks cached",
-                        result.releases,
-                        result.added,
-                        result.removed,
-                        result.tracklists,
-                        releases,
-                        tracks,
-                    )
-                for name in result.merged:
-                    self.logger.info(
-                        "Your own record %s is in your Discogs collection now: merged into it",
-                        name,
-                    )
+                await self._log_sync(result)
             await asyncio.sleep(DISCOGS_CHECK_SECONDS)
+
+    async def _log_sync(self, result: SyncResult) -> None:
+        assert self._collection is not None
+        if result.error is not None:
+            self.logger.warning(
+                "Discogs collection only partly read (%s); trying again later", result.error
+            )
+        elif not result.skipped:
+            releases, tracks = await asyncio.to_thread(self._collection.counts)
+            self.logger.info(
+                "Discogs collection read: %d records (%d new, %d removed), %d "
+                "tracklists fetched; %d records with %d tracks cached",
+                result.releases,
+                result.added,
+                result.removed,
+                result.tracklists,
+                releases,
+                tracks,
+            )
+        for name in result.merged:
+            self.logger.info(
+                "Your own record %s is in your Discogs collection now: merged into it", name
+            )
 
     async def unload(self, is_removed: bool = False) -> None:  # noqa: FBT001, FBT002 - MA API
         """Unload; when the user removes the provider, also delete its fingerprint database."""
-        if self._discogs_task is not None:
-            self._discogs_task.cancel()
+        for task in (self._discogs_task, self._resync_task):
+            if task is not None:
+                task.cancel()
         if self._play_log is not None:
             await self._play_log.close()
         for session_id in list(self._recorders) + list(self._session_logs):

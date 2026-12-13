@@ -847,6 +847,32 @@ async def sync_collection(  # noqa: PLR0913 - the sync and its context
 
 
 STATE_LIST_READ_AT = "list_read_at"  # unix time the collection list was last read
+# A recognized track on none of the user's records may be on one added to Discogs today: the
+# collection is read again (0.1.2; until then only the next day, or with the page's refresh button,
+# so "add it on Discogs, put it on" got no record context that day). Not when the list was read
+# less than this long ago, so playing a record that is not in the collection costs at most a few
+# list requests an hour (1 identity request + 1 per 100 records, plus new records' tracklists).
+RESYNC_MIN_AGE_SECONDS = 600.0
+
+
+async def resync_for_unknown(  # noqa: PLR0913 - the sync and its context
+    client: DiscogsClient,
+    store: CollectionStore,
+    today: str,
+    run_blocking: Callable[..., Awaitable[Any]],
+    now: float,
+    *,
+    min_age_seconds: float = RESYNC_MIN_AGE_SECONDS,
+) -> SyncResult | None:
+    """Read the collection again for a track on none of the records; None when read just now."""
+    state = await run_blocking(store.state)
+    try:
+        read_at = float(state.get(STATE_LIST_READ_AT) or 0.0)
+    except ValueError:
+        read_at = 0.0
+    if now - read_at < min_age_seconds:
+        return None
+    return await sync_collection(client, store, None, today, run_blocking, force=True)
 
 
 async def refresh_collection_list(
@@ -959,17 +985,25 @@ class RecordLookup:
         store: CollectionStore,
         client: DiscogsClient | None,
         run_blocking: Callable[..., Awaitable[Any]],
+        on_unknown: Callable[[], None] | None = None,
     ) -> None:
-        """Answer from store; refresh a release through client before it is shown (None: own only)."""
+        """
+        Answer from store; refresh a release through client before it is shown (None: own only).
+
+        on_unknown is called when a recognized track is on none of the records (resync_for_unknown).
+        """
         self._store = store
         self._client = client
         self._run_blocking = run_blocking
+        self._on_unknown = on_unknown
 
     async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
         """Return the collection tracks an identified track can be."""
         found: list[CollectionTrack] = await self._run_blocking(
             self._store.find_tracks, artist, title
         )
+        if not found and self._on_unknown is not None:
+            self._on_unknown()
         return found
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
