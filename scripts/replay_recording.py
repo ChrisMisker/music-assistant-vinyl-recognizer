@@ -40,6 +40,9 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import db_copies
 
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
@@ -459,8 +462,7 @@ def main() -> None:
             at_start = args.folder / f"{started}_db.sqlite3"
             if args.db:
                 pass  # the experiment's own database, carried from folder to folder
-            elif at_start.exists():  # the database as it was when this recording started
-                shutil.copyfile(at_start, db_path)
+            elif db_copies.restore(at_start, db_path):  # the database when this recording began
                 print(
                     f"{started}: using the database copy from the recording's start",
                     file=sys.stderr,

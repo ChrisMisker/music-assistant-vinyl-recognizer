@@ -27,7 +27,6 @@ import io
 import logging
 import os
 import re
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -45,6 +44,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS.parent))
 
+import db_copies  # noqa: E402 - start copies may be stored compactly
 from regression import _same_track  # noqa: E402
 from replay_recording import (  # noqa: E402
     SEGMENT_SUFFIXES,
@@ -82,12 +82,15 @@ def _cases(folder: Path, drops: int, listen: int, rng: np.random.Generator) -> l
     for session, _group in groupby(files, key=lambda p: p.name[:15]):
         log = folder / f"{session}.log"
         db = folder / f"{session}_db.sqlite3"
-        if not log.exists() or not db.exists():
+        if not log.exists() or not db_copies.exists(db):
             continue
         oracle = Oracle(log)
         session_start = datetime.strptime(session, "%Y%m%d-%H%M%S")  # noqa: DTZ007
         try:
-            known = _known_tracks(db)
+            with tempfile.TemporaryDirectory() as tmp_name:  # the copy may be stored compactly
+                copy = Path(tmp_name) / "db.sqlite3"
+                db_copies.restore(db, copy)
+                known = _known_tracks(copy)
         except sqlite3.DatabaseError as err:  # a broken copy (20261123-093525): skip the session
             print(
                 f"{folder.name}/{session}: database copy unreadable ({err}), skipped",
@@ -179,7 +182,7 @@ def run_case(
         tmp = Path(tmp_name)
         wav = _cut(case, listen, tmp)
         db_path = tmp / "db.sqlite3"
-        shutil.copyfile(case.folder / f"{case.session}_db.sqlite3", db_path)
+        db_copies.restore(case.folder / f"{case.session}_db.sqlite3", db_path)
         if divisor:
             from vinyl_recognizer import engine  # noqa: PLC0415
 
