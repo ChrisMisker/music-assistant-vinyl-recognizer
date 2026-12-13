@@ -160,6 +160,10 @@ WITHDRAW_AFTER_SILENCE_SECONDS = 12.0
 # names the track but reports no length, it is never asked again (LENGTH_CHECKED; until 0.12 it
 # was asked at every play: 2 of 296 tracks on 2026-12-05, for which AudD has no length).
 MAX_DURATION_CHECKS_PER_PASSAGE = 2
+# A track learned from Shazam carries an Apple Music id. When it has no length yet, the length is
+# asked from Apple's public catalogue for that id (0.1.2): free, no Shazam request. Until 0.1.2 the
+# catalogue was asked in the wrong storefront, so 18 of 103 learned tracks had no length and every
+# local play of them spent up to two Shazam requests on a length Shazam never gives.
 # Exact song start for locally recognized plays (0.11, 2026-11-28): a local hit only knows where
 # the song started when an earlier play of it has a stored start. On a live record without them,
 # one needle drop (or starting mid-song) made every following soft boundary minutes late, and it
@@ -1321,6 +1325,7 @@ class RecognitionEngine:
         records: RecordSource | None = None,
         play_log: Callable[[PlayRecord | PlayUpdate], None] | None = None,
         check_predictions: bool = False,
+        catalogue_length: Callable[[str], Awaitable[float | None]] | None = None,
     ) -> None:
         """
         Create the engine; the stream starts inside a passage.
@@ -1338,6 +1343,7 @@ class RecognitionEngine:
         self._fingerprint = fingerprint
         self._db = db
         self._audd = audd
+        self._catalogue_length = catalogue_length
         self._save_sample = save_sample
         self.audd_speed_percent = audd_speed_percent
         self.calibration = speed_calibration
@@ -2915,13 +2921,8 @@ class RecognitionEngine:
         passage.confirmer.reset()
         passage.next_learn_at = passage.seconds + LEARN_INTERVAL_SECONDS
         passage.identified_at = passage.seconds
-        if (
-            via == "local"
-            and not _positive(duration)
-            and self._audd is not None
-            and not metadata.get(LENGTH_CHECKED)  # AudD knows no length for it: once per track
-        ):
-            passage.duration_checks_left = MAX_DURATION_CHECKS_PER_PASSAGE
+        if via == "local" and not _positive(duration):
+            self._ask_length(passage, metadata)
         self._set_track_timing(passage, song_start_at, duration)
         passage.song_start_exact = song_start_exact and song_start_at is not None
         if (
@@ -2945,6 +2946,64 @@ class RecognitionEngine:
             # MA declined: the source has metadata of its own, or the session is gone.
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
             self.stopped = True
+
+    def _ask_length(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """Find the length of a locally recognized track: Apple's catalogue first, else the service."""
+        apple_id = metadata.get("apple_music_id")
+        if self._catalogue_length is not None and isinstance(apple_id, str) and apple_id:
+            self._in_background(self._learn_catalogue_length(passage, apple_id))
+        elif self._audd is not None and not metadata.get(LENGTH_CHECKED):
+            # once per track: the service named it but knew no length
+            passage.duration_checks_left = MAX_DURATION_CHECKS_PER_PASSAGE
+
+    async def _learn_catalogue_length(self, passage: Passage, apple_id: str) -> None:
+        """Store a locally recognized track's length from Apple's catalogue; else ask the service."""
+        if self._catalogue_length is None:
+            return
+        length = await self._catalogue_length(apple_id)
+        metadata = passage.metadata
+        track_id = passage.track_id
+        if not self._is_current(passage) or metadata is None or track_id is None:
+            return
+        if not _positive(length):
+            self.logger.info(
+                "Apple's catalogue has no length for %s (Apple id %s)", describe(metadata), apple_id
+            )
+            if self._audd is not None and not metadata.get(LENGTH_CHECKED):
+                passage.duration_checks_left = MAX_DURATION_CHECKS_PER_PASSAGE
+            return
+        # an earlier "the service has no length" mark came from the wrong storefront: lift it
+        stored = await self._run_blocking(self._db.set_catalogue_length, track_id, float(length))
+        if not stored or not self._is_current(passage) or passage.metadata is not metadata:
+            return
+        metadata["duration_seconds"] = float(
+            length
+        )  # same object: a record lookup in flight stays valid
+        metadata.pop(LENGTH_CHECKED, None)
+        passage.duration_checks_left = 0
+        self.logger.info(
+            "Learned the length of %s from Apple's catalogue: %.0fs (passage %s)",
+            describe(metadata),
+            length,
+            passage.short_id,
+        )
+        if passage.track_end_at is None and passage.song_start_at is not None:
+            self._set_track_timing(passage, passage.song_start_at, _track_length(metadata))
+            self._reshow(passage, metadata)
+
+    def _reshow(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """Report the passage again (new timing), keeping the names shown (the record's, if any)."""
+        if self.shown_passage_id != passage.id:
+            return
+        base = dict(metadata)
+        for field_name in ("artist", "title", "album", "artwork"):
+            if passage.shown is not None and field_name in passage.shown:
+                base[field_name] = passage.shown[field_name]
+        if not self._publish(self._report(passage, base)):
+            self.logger.info("Music Assistant declined our metadata; recognition stopped")
+            self.stopped = True
+            return
+        passage.shown = self._last_report
 
     def _publish(self, report: dict[str, Any]) -> bool:
         """Report metadata to MA; remember it for the play history."""
@@ -4783,9 +4842,7 @@ class RecognitionEngine:
             passage.position_lookups_left = 0
             passage.settled = False
             await self._settle(passage)
-        if not self._publish(self._report(passage, metadata)):
-            self.logger.info("Music Assistant declined our metadata; recognition stopped")
-            self.stopped = True
+        self._reshow(passage, metadata)  # the record's names stay (a length hit is the service's)
 
     def _storable(self, passage: Passage, hashes: Fingerprints) -> bool:
         """Return False (and log) for a window too dense to be real music."""

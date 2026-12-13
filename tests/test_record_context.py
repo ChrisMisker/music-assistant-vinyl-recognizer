@@ -7,6 +7,8 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 import vinyl_recognizer.engine as eng
 from tests.conftest import Harness
 from vinyl_recognizer.collection import (
@@ -21,8 +23,6 @@ from vinyl_recognizer.engine import PREDICTED, same_audio_votes
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 GAP = 3
 SIDE_END = 33
@@ -826,3 +826,24 @@ async def test_a_track_after_a_short_gap_does_not_open_a_side(
     assert h.published[-1]["album"] == "The Record"
     assert any("(played most, 3x)" in r.getMessage() for r in caplog.records)
     assert not any("the first track of a side" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_length_from_apple_keeps_the_records_names(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The length arrives after the record's names are shown: the names stay (0.1.2)."""
+    caplog.set_level(logging.INFO)
+    record = [_track(0, "A1", 1, None)]  # Discogs has no length for it either
+    h = make_harness(
+        audd_known={1}, records=FakeRecords(record), apple_ids={1: "1"}, catalogue={"1": 60.0}
+    )
+    await h.play(1, 60)
+    await h.quiet(SIDE_END)
+    await h.play(1, 40)  # recognized locally, without a length
+    assert any("from Apple's catalogue: 60s" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["album"] == "The Record"
+    assert h.published[-1]["playback_duration_seconds"] == pytest.approx(60, abs=1)
+    # the other order (the length after the record's names): a new report keeps them
+    engine = h.engine
+    engine._reshow(engine.passage, {**engine.passage.metadata, "album": "Some Compilation"})
+    assert h.published[-1]["album"] == "The Record"

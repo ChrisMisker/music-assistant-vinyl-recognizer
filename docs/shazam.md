@@ -22,7 +22,8 @@ This project is not affiliated with Shazam or Apple. Shazam is a trademark of Ap
   Playing* provider uses as well). **Only that fingerprint is sent, no audio.**
 - Shazam answers with the title, artist, album, cover and the position in the song. It also gives
   an Apple Music id; the provider then asks **Apple's public music catalogue**
-  (`itunes.apple.com`) for the track's length: only that id, once per recording.
+  (`itunes.apple.com`) for the track's length: only that id, once per recording. A learned track
+  that has no length yet gets it the same way when it plays again, without a Shazam request.
 - Nothing about you or your account is sent; no Shazam account is used.
 
 ## How often

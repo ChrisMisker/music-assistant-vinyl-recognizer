@@ -1040,6 +1040,57 @@ async def test_a_local_hit_without_length_asks_audd_once_for_it(
     assert len(h.audd_calls) == calls
 
 
+async def test_a_known_track_without_length_asks_apple_not_the_service(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A learned track with an Apple Music id gets its length from Apple's catalogue (0.1.2)."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(apple_ids={1: "738560943"}, catalogue={"738560943": 100.0})
+    await h.play(1, 60)  # learned via the service, which reports no length
+    assert "duration_seconds" not in (h.db.track_metadata(1) or {})
+    await h.quiet(GAP)
+    await h.play(1, 60)
+    assert not messages(caplog, "Asking AudD for the length")  # no service request for it
+    assert h.catalogue_calls == ["738560943"]
+    assert messages(caplog, "Learned the length of Artist 1 - Song 1 from Apple's catalogue: 100s")
+    assert (h.db.track_metadata(1) or {})["duration_seconds"] == 100
+    assert h.published[-1]["playback_duration_seconds"] == pytest.approx(100, abs=1)
+    await h.quiet(GAP)
+    await h.play(1, 40)
+    assert h.catalogue_calls == ["738560943"]  # known now: not asked again
+
+
+async def test_the_catalogue_length_lifts_a_wrong_no_length_mark(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Until 0.1.2 a wrong storefront left "no length" marks: the catalogue still fills them."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(apple_ids={1: "1"}, catalogue={"1": 100.0})
+    await h.play(1, 60)
+    h.db.mark_length_checked(1)
+    await h.quiet(GAP)
+    await h.play(1, 60)
+    metadata = h.db.track_metadata(1) or {}
+    assert metadata["duration_seconds"] == 100
+    assert "length_checked" not in metadata
+
+
+async def test_no_catalogue_length_falls_back_to_the_service(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Apple has no length for the id: the service is asked once, as before."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(apple_ids={1: "1"}, catalogue={}, durations={1: 100})
+    h.durations.clear()  # learned without a length ...
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.durations[1] = 100  # ... the service knows it now
+    await h.play(1, 60)
+    assert messages(caplog, "Apple's catalogue has no length for Artist 1 - Song 1 (Apple id 1)")
+    assert len(messages(caplog, "Asking AudD for the length")) == 1
+    assert messages(caplog, "Learned the length of Artist 1 - Song 1 via AudD: 100s")
+
+
 async def test_the_length_check_ignores_another_name(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:

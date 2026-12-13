@@ -822,6 +822,10 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             play_log=lambda event: self._log_play(session_id, event),
             # Shazam is free: every track predicted from the record is heard once (2026-12-10)
             check_predictions=self._use_shazam(),
+            # a learned Shazam track without a length: Apple's catalogue, not another Shazam call
+            catalogue_length=self._shazam.apple_length
+            if self._use_shazam() and self._shazam is not None
+            else None,
         )
         self._source_names[session_id] = await self._source_name(streamdetails)
         watch_only = await asyncio.to_thread((self._storage_dir() / WATCH_ONLY_FLAG).exists)

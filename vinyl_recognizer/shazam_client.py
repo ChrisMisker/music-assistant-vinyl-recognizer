@@ -12,7 +12,8 @@ failure (RecognitionError) and the engine's own cadence goes on.
 Shazam answers with title, artist, album, cover, the position of the sample in the song
 (``matches[0].offset``, the sample's START, ms precision) and an Apple Music id; never a length.
 With ``apple_lengths`` on, the length comes from Apple's public catalogue
-(``itunes.apple.com/lookup?id=``, no key), once per Apple id.
+(``itunes.apple.com/lookup?id=&country=``, no key, Shazam's storefront), once per Apple id;
+also for a track recognized locally that has no length yet (0.1.2).
 
 Unofficial: using this API is contrary to Shazam's terms; Shazam may throttle or break it at any
 time. The provider says so in its settings and documentation.
@@ -30,8 +31,11 @@ import aiohttp
 
 from .recognition import NoMatch, RecognitionError
 
+# Shazam answers with Apple Music ids of this storefront; Apple's lookup must use the same one
+# (without a country it searches the US store, where 18 of 18 such ids were missing, 2026-12-13)
+STOREFRONT = "GB"
 SHAZAM_URL = (
-    "https://amp.shazam.com/discovery/v5/en-US/GB/iphone/-/tag/{u1}/{u2}"
+    "https://amp.shazam.com/discovery/v5/en-US/" + STOREFRONT + "/iphone/-/tag/{u1}/{u2}"
     "?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true"
     "&hubv5minorversion=v5.1&hidelb=true&video=v3"
 )
@@ -245,7 +249,7 @@ class ShazamClient:
         try:
             async with self._session.get(
                 APPLE_LOOKUP_URL,
-                params={"id": apple_id},
+                params={"id": apple_id, "country": STOREFRONT},
                 timeout=aiohttp.ClientTimeout(total=APPLE_TIMEOUT_SECONDS),
             ) as response:
                 if response.status != 200:

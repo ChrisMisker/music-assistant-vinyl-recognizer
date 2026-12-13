@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 (unreleased)
+
+- **Track lengths from Shazam work again.** The length of a track Shazam named was looked up in
+  the wrong Apple Music store and usually came back empty. Without a length the provider cannot
+  tell where a gapless track ends, and every later play of the track spent up to two Shazam
+  requests trying to learn it. Now the right store is asked, and a track learned without a length
+  gets it from Apple's catalogue the next time it plays, without asking Shazam.
+
 ## 0.1.1 (2026-12-13)
 
 Better use of your records (Discogs or added by hand). Nothing changes in what is sent, stored

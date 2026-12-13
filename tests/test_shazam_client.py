@@ -166,7 +166,7 @@ def test_the_length_comes_from_apple_once_per_recording() -> None:
     assert isinstance(first, dict)
     assert isinstance(second, dict)
     assert first["duration_seconds"] == second["duration_seconds"] == 225.0
-    assert session.gets == [{"id": "1440818890"}]
+    assert session.gets == [{"id": "1440818890", "country": "GB"}]  # Shazam's storefront
 
 
 def test_no_apple_request_when_the_option_is_off() -> None:

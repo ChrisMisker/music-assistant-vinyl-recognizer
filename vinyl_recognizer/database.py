@@ -808,6 +808,26 @@ class FingerprintDatabase:
         """Remember that AudD named this track on a length request but reported no length."""
         self._mark(track_id, LENGTH_CHECKED)
 
+    def set_catalogue_length(self, track_id: int, seconds: float) -> bool:
+        """
+        Store a length from Apple's catalogue when the track has none; return whether it did.
+
+        A length the track already has (measured or the service's) stays, and a length dropped
+        earlier because a play ran past it (another edit) is not stored again. A "the service has
+        no length" mark is lifted: until 0.1.2 it could come from asking the wrong storefront.
+        """
+
+        def change(metadata: dict[str, Any]) -> bool:
+            if _is_seconds(metadata.get("duration_seconds")):
+                return False
+            if seconds in metadata.get(SHORT_DURATIONS, []):
+                return False
+            metadata["duration_seconds"] = seconds
+            metadata.pop(LENGTH_CHECKED, None)
+            return True
+
+        return bool(self._update_metadata(track_id, change))
+
     def distrust_duration(self, track_id: int, longer: float | None) -> bool:
         """
         Replace the stored AudD length by a longer one, or drop it: a play ran past it.

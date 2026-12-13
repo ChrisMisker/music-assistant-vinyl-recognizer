@@ -143,7 +143,8 @@ What is **sent**, and to whom:
   sampled again while it stays unknown (every 30 seconds at first, then every 90 seconds; usually
   once is enough).
   Shazam's answer includes an Apple Music id; the provider then asks **Apple's public music
-  catalogue** (`itunes.apple.com`) for the track's length: only that id, once per recording.
+  catalogue** (`itunes.apple.com`) for the track's length: only that id, once per recording (also
+  later, for a learned track that has no length yet, instead of asking Shazam again).
 - **AudD** (only with a token): a 12-second **mono audio sample** with your token. With Shazam on,
   only when Shazam doesn't know a track or refuses (at most once per 90 seconds); with Shazam off,
   for every track that isn't recognized locally, plus the one-off checks below, and a one-off

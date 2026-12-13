@@ -156,6 +156,11 @@ class Harness:
     records: Any = None  # a RecordSource (record context), see test_record_context.py
     plays: list[Any] = field(default_factory=list)  # play history reports (history.py)
     check_predictions: bool = False  # ask the service once about predicted tracks
+    # Apple Music ids the service reports per song, and Apple's catalogue (id -> length; None =
+    # no catalogue lookups at all, as with Shazam off)
+    apple_ids: dict[int, str] = field(default_factory=dict)
+    catalogue: dict[str, float | None] | None = None
+    catalogue_calls: list[str] = field(default_factory=list)
     engine: RecognitionEngine = field(init=False)
 
     def build(self, logger: logging.Logger) -> Harness:
@@ -183,8 +188,14 @@ class Harness:
             records=self.records,
             play_log=self.plays.append,
             check_predictions=self.check_predictions,
+            catalogue_length=self._catalogue_length if self.catalogue is not None else None,
         )
         return self
+
+    async def _catalogue_length(self, apple_id: str) -> float | None:
+        assert self.catalogue is not None
+        self.catalogue_calls.append(apple_id)
+        return self.catalogue.get(apple_id)
 
     async def _save_noise_floor(self, noise_floor: NoiseFloor) -> None:
         self.noise_floor_saves.append(list(noise_floor.runs))
@@ -255,6 +266,8 @@ class Harness:
             end = max(c % 1000 for c in codes if c // 1000 == song) + 1
             metadata["audd_timecode"] = f"{end // 60:02d}:{end % 60:02d}"
             metadata["duration_seconds"] = self.durations[song]
+        if song in self.apple_ids:
+            metadata["apple_music_id"] = self.apple_ids[song]
         return metadata
 
     def _publish(self, metadata: dict[str, Any]) -> bool:
