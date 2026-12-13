@@ -23,6 +23,8 @@
   none of your records and was already in doubt, the next track on the record shows what it really
   was: the history and what is learned get the record's name. A first track of a side that no
   service knew is now learned too, once the second track is recognized.
+- **The search field stays in view.** On *Learned tracks* and *My records* the search field (and
+  the record filter) no longer scrolls away with the list.
 
 ## 0.1.1 (2026-12-13)
 
