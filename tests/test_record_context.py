@@ -58,6 +58,7 @@ class FakeRecords:
         self.showable = showable
         self.shown: list[str] = []
         self.kept: dict[tuple[int, int], UnconfirmedPlay] = {}
+        self.plays: dict[int, int] = {}  # plays per release in the play history
 
     async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
         """Match on the exact title and artist (the fake names are unique)."""
@@ -99,6 +100,10 @@ class FakeRecords:
         """Return the track, or None when Discogs is unreachable."""
         self.shown.append(track.title)
         return track if self.showable else None
+
+    async def play_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
+        """Return the plays per release of these tracks' records."""
+        return {t.release_id: self.plays.get(t.release_id, 0) for t in tracks}
 
     async def unconfirmed(self, track: CollectionTrack) -> UnconfirmedPlay | None:
         """Return the kept unconfirmed play."""
@@ -728,3 +733,58 @@ async def test_the_order_played_tells_two_records_with_the_same_tracks_apart(
     await h.quiet(GAP)
     await h.play(3, 1)
     assert _titles(h)[-1] == ("Song 3", True)  # predicted from record 7
+
+
+# Jim Croce, 2026-12-12: songs 2 and 1 are A2 and A1 of record 7 (linked on earlier plays) and B1
+# and B2 of record 8, followed there by song 6
+DEFINITIVE = [
+    replace(_track(0, "B1", 2, 40.0), release_id=8, release_title="Definitive"),
+    replace(_track(1, "B2", 1, 60.0), release_id=8, release_title="Definitive"),
+    replace(_track(2, "B3", 6, 45.0), release_id=8, release_title="Definitive"),
+]
+
+
+async def _linked_to_record_7(make_harness: Any) -> None:
+    h = make_harness(
+        audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, records=FakeRecords([*RECORD, *DEFINITIVE])
+    )
+    passages = {}
+    for song, seconds in ((1, 60), (2, 40)):
+        await h.play(song, seconds)
+        passages[song] = h.engine.passage.id
+        await h.quiet(GAP)
+    for song, position in ((1, "A1"), (2, "A2")):
+        track_id = next(t for t, p in h.references() if p == passages[song])
+        h.db.link_record_track(track_id, 7, position)
+
+
+async def test_a_link_does_not_decide_for_a_track_on_two_records(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _linked_to_record_7(make_harness)
+    caplog.set_level(logging.INFO)
+    records = FakeRecords([*RECORD, *DEFINITIVE])
+    h = make_harness(audd_known={6}, durations={6: 45.0}, records=records)  # a restart
+    await h.play(2, 40)  # known locally; on both records: shown from the linked one, no more
+    assert h.published[-1]["album"] == "The Record"
+    assert any("shown from The Record [7] (linked)" in r.getMessage() for r in caplog.records)
+    await h.quiet(GAP)
+    await h.play(1, 60)  # after song 2 only on Definitive (until 0.1.0: A1 of the linked record)
+    assert any("follows Song 2 only on Definitive" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["album"] == "Definitive"
+    await h.quiet(GAP)
+    await h.play(6, 1)
+    assert _titles(h)[-1] == ("Song 6", True)  # predicted from Definitive
+
+
+async def test_a_track_on_two_records_is_shown_from_the_one_played_most(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _linked_to_record_7(make_harness)
+    caplog.set_level(logging.INFO)
+    records = FakeRecords([*RECORD, *DEFINITIVE])
+    records.plays = {7: 1, 8: 3}
+    h = make_harness(audd_known=set(), records=records)
+    await h.play(2, 40)
+    assert h.published[-1]["album"] == "Definitive"
+    assert any("(played most, 3x)" in r.getMessage() for r in caplog.records)

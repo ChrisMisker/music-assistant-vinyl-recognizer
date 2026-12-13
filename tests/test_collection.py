@@ -379,3 +379,16 @@ def test_an_own_record_with_another_tracklist_is_merged_only_by_hand(db_path: Pa
     assert store.merge_own_record(own, 5)
     assert "discogs_release_id" not in (db.track_metadata(bonus) or {})  # no B9 on Discogs
     assert not store.merge_own_record(own, 5)  # gone
+
+
+def test_play_counts_per_record(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(2), _item(3)]), store, "2026-12-13")
+    album, single = store.tracklist(2)[0], store.tracklist(3)[0]
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO plays(passage_id, started_at, seconds, release_id, position)"
+            " VALUES(?, 0, 1, ?, ?)",
+            [("p1", 2, "A1"), ("p2", 2, "A1"), ("p3", 3, "A1"), ("p4", 3, "B9")],
+        )
+    assert store.play_counts([album, single]) == {2: 2, 3: 1}

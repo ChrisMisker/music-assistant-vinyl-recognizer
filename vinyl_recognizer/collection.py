@@ -542,6 +542,18 @@ class CollectionStore:
         """Return the track at this position of a cached release, if any."""
         return next((t for t in self.tracklist(release_id) if t.position == position), None)
 
+    def play_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
+        """Return per release how often one of these record tracks played (the play history)."""
+        counts: dict[int, int] = {}
+        with self._db.transaction() as db:
+            for track in tracks:
+                (count,) = db.execute(
+                    "SELECT COUNT(*) FROM plays WHERE release_id=? AND position=?",
+                    (track.release_id, track.position),
+                ).fetchone()
+                counts[track.release_id] = counts.get(track.release_id, 0) + int(count)
+        return counts
+
     def unconfirmed_play(self, track: CollectionTrack) -> UnconfirmedPlay | None:
         """Return the kept unconfirmed play of this track, if any."""
         with self._db.transaction() as db:
@@ -917,6 +929,10 @@ class RecordSource(Protocol):
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
         ...
 
+    async def play_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
+        """Return per release how often one of these record tracks played."""
+        ...
+
     async def unconfirmed(self, track: CollectionTrack) -> UnconfirmedPlay | None:
         """Return the kept unconfirmed play of this track, if any."""
         ...
@@ -978,6 +994,11 @@ class RecordLookup:
         if exact := [t for t in tracks if title_key(t.title) == key]:
             return exact
         return [t for t in tracks if similar_title(t.title, title)]
+
+    async def play_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
+        """Return per release how often one of these record tracks played."""
+        counts: dict[int, int] = await self._run_blocking(self._store.play_counts, tracks)
+        return counts
 
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""

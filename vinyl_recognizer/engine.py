@@ -3413,7 +3413,7 @@ class RecognitionEngine:
             passage.short_id,
         )
 
-    async def _attach_record(  # noqa: C901, PLR0911, PLR0912 - guarded after each await
+    async def _attach_record(  # noqa: C901, PLR0911, PLR0912, PLR0915 - guarded after each await
         self, passage: Passage, predicted: CollectionTrack | None
     ) -> None:
         """Find an identified passage's track in the collection; show the record's names."""
@@ -3427,12 +3427,14 @@ class RecognitionEngine:
             if isinstance(linked[0], int) and isinstance(linked[1], str):
                 # linked on the page, or found on the record after an earlier play (see below)
                 track = await records.track_at(linked[0], linked[1])
+            candidates = await records.candidates(
+                str(metadata.get("artist") or ""), str(metadata.get("title") or "")
+            )
             if track is not None:
-                candidates = [track]
-            else:
-                candidates = await records.candidates(
-                    str(metadata.get("artist") or ""), str(metadata.get("title") or "")
-                )
+                # a link decides alone only for a track on one record: a track that is also on
+                # another record keeps both, and the play order decides (2026-12-12, Jim Croce:
+                # every shared track was placed on the linked record while the other one played)
+                candidates = [track] + [t for t in candidates if t.release_id != track.release_id]
             if not self._is_current(passage):
                 return
             preferred = [predicted.release_id] if predicted is not None else []
@@ -3467,13 +3469,18 @@ class RecognitionEngine:
                 ),
                 passage.short_id,
             )
-            if len({track.release_id for track in candidates}) != 1:
-                return  # the length at the end decides which record plays
-            self._record_release = candidates[0].release_id
-            await self._confirm_backwards(records, candidates[0], passage.short_id)
-            if not self._is_current(passage):
+            decided = len({track.release_id for track in candidates}) == 1
+            if decided:
+                chosen: CollectionTrack | None = candidates[0]
+                self._record_release = candidates[0].release_id
+                await self._confirm_backwards(records, candidates[0], passage.short_id)
+            else:
+                # only shown: the records stay open for the play order and the length at the end
+                # (no prediction, no link, nothing in the play history from a guess)
+                chosen = await self._most_played(records, candidates, track, passage.short_id)
+            if chosen is None or not self._is_current(passage):
                 return
-            shown = await records.for_display(candidates[0])
+            shown = await records.for_display(chosen)
             if (
                 shown is None
                 or not self._is_current(passage)
@@ -3482,7 +3489,8 @@ class RecognitionEngine:
             ):
                 return
             if (
-                passage.track_end_at is None
+                decided
+                and passage.track_end_at is None
                 and passage.song_start_at is not None
                 and _positive(shown.duration_seconds)
             ):
@@ -3533,6 +3541,42 @@ class RecognitionEngine:
             source_id,
         )
         return in_order
+
+    async def _most_played(
+        self,
+        records: RecordSource,
+        candidates: list[CollectionTrack],
+        linked: CollectionTrack | None,
+        source_id: str,
+    ) -> CollectionTrack | None:
+        """
+        Of a track still on several records, return the one to show: the record played most.
+
+        Used when neither the play order nor the record in context decided (user, 2026-12-12:
+        the record played most is most likely the one on the turntable). On a tie (or without
+        plays) the linked record; else None: nothing is shown from a record.
+        """
+        counts = await records.play_counts(candidates)
+        most = max(counts.values(), default=0)
+        top = {release for release, count in counts.items() if count == most}
+        if most and len(top) == 1:
+            reason = f"played most, {most}x"
+        elif linked is not None and linked.release_id in top:
+            top, reason = {linked.release_id}, "linked"
+        else:
+            return None
+        chosen = next(track for track in candidates if track.release_id in top)
+        self.logger.info(
+            "RECORD CONTEXT: %s is on %d records; shown from %s [%s] (%s); the order played or "
+            "the length decides later (passage %s)",
+            chosen.title,
+            len({track.release_id for track in candidates}),
+            chosen.release_title,
+            chosen.release_id,
+            reason,
+            source_id,
+        )
+        return chosen
 
     async def _confirm_otherwise(  # noqa: PLR0913 - one closed passage's whole state
         self,
