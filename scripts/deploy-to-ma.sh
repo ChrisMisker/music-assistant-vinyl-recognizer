@@ -111,7 +111,8 @@ fi
 if [[ $RESTART == 1 ]]; then
   log "Restarting $MA_CONTAINER"
   remote "$DOCKER restart '$MA_CONTAINER'" >/dev/null
-  if remote "$DOCKER exec '$MA_CONTAINER' test -d /data/community_providers/$PACKAGE"; then
+  # sh -c: a bare `test` in the container is Python's unittest runner (2026-12-13)
+  if remote "$DOCKER exec '$MA_CONTAINER' sh -c 'test -d /data/community_providers/$PACKAGE'"; then
     log "The Marketplace copy stays installed but does not load while this copy is deployed;"
     log "scripts/deploy-to-ma.sh --remove goes back to it."
   fi
