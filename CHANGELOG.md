@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+Better use of your records (Discogs or added by hand). Nothing changes in what is sent, stored
+or logged; nothing to do after updating.
+
+- **Titles spelled differently find your record.** A service and Discogs often spell a title a
+  little differently: "Walkin'" and "Walking", "Romeo & Juliet" and "Romeo and Juliet", "Joe
+  Turner's Blues" and "Joe Turner Blues", a slash with or without spaces, or one typo. Such a
+  track was not matched to your record, so its names and cover were not shown and the next track
+  was not predicted. Now it counts as the same title when the artist is the same. The *Learned
+  tracks* and *My records* pages use the same rule, so these tracks no longer show as not learned.
+- **A track on two of your records gets the right one.** A song on a best-of and on an album, for
+  example, was placed on the record it was linked to before, even while the other record played.
+  Now the order you play decides: after the next track the record is known, and the earlier
+  tracks are corrected. Until then the record you are most likely playing is shown: the one where
+  the track opens a side when you just put a side on, else the one you played most.
+
 ## 0.1.0 (2026-12-11)
 
 First release of **Vinyl Recognizer** (beta): recognizes the records you play on a live audio source

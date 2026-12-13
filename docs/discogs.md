@@ -25,8 +25,9 @@ makes recognition noticeably better.
   cover credit, a solo name for a duo, "Live" or "Alternate Version" added to the title. A track
   with the same (or a very similar) title on the record you are playing counts as that record's
   track, also afterwards, once the next track shows which record plays. Across your whole
-  collection only the same title counts, and not when the service's artist has records of their
-  own there.
+  collection only the same title counts (small spelling differences such as "Walkin'" and
+  "Walking" or "&" and "and" included, for the same artist), and not when the service's artist has
+  records of their own there.
 - **Lengths of your pressing.** Discogs often lists each track's length on that record, which
   helps to see where a track ends on records without silence between tracks.
 
@@ -85,6 +86,9 @@ shows "Also in your Discogs collection" with a button to use the Discogs record 
   of the new side is recognized first.
 - If you own the same album twice (different pressings), the provider picks the one whose track
   lengths fit what it heard.
+- A track that is on two of your records (a best-of and an album) is placed once the next track
+  shows which record plays. Until then the provider shows the record where it opens a side (when
+  a side was just put on), else the record you played most.
 
 This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs.
 'Discogs' is a trademark of Zink Media, LLC. Data provided by [Discogs](https://www.discogs.com/).
