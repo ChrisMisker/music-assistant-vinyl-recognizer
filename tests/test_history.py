@@ -151,19 +151,26 @@ def test_records_show_which_tracks_were_learned(db_path: Path) -> None:
             tracks=(
                 DiscogsTrack("A1", "A", "Percy Sledge", "When A Man Loves A Woman", 172.0),
                 DiscogsTrack("A2", "A", "Percy Sledge", "Warm And Tender Love", 160.0),
+                DiscogsTrack("A3", "A", "Percy Sledge", "Walkin' In The Sun", 150.0),
+                DiscogsTrack("A4", "A", "Percy Sledge", "Romeo & Juliet", 180.0),
             ),
         )
     )
     learned = db.upsert_track(
         {"artist": "Percy Sledge & Friends", "title": "When a Man Loves a Woman (Remastered)"}
     )
+    # spelled differently by the service: still this record's track, but only by the same act
+    walking = db.upsert_track({"artist": "Percy Sledge", "title": "Walking in the Sun"})
+    db.upsert_track({"artist": "Dire Straits", "title": "Romeo and Juliet"})
     store = HistoryStore(db)
     store.add(_play("p", 5.0, track_id=learned, release_id=7, position="A1"))
     (record,) = store.records()
     assert record["title"] == "Best Of"
-    first, second = record["tracks"]
+    first, second, third, fourth = record["tracks"]
     assert (first["learned_track_id"], first["times_played"]) == (learned, 1)
     assert (second["learned_track_id"], second["times_played"]) == (None, 0)
+    assert third["learned_track_id"] == walking
+    assert fourth["learned_track_id"] is None
 
 
 async def test_the_play_log_writes_in_order(db_path: Path) -> None:

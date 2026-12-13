@@ -242,7 +242,16 @@ def close_title(a: str, b: str) -> bool:
     then a small edit distance): the words compared leniently must be equal, except one word
     that may differ by one edit when it has 5+ letters or the title has 3+ words.
     """
-    wa, wb = _loose_words(a), _loose_words(b)
+    return close_words(title_words(a), title_words(b))
+
+
+def title_words(title: str) -> list[str]:
+    """Return a title's words as close_words compares them (compute once, compare often)."""
+    return _loose_words(title)
+
+
+def close_words(wa: list[str], wb: list[str]) -> bool:
+    """Return close_title for two titles' title_words."""
     if wa == wb:
         return bool(wa)
     if len(wa) != len(wb):

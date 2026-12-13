@@ -17,7 +17,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .collection import is_own, same_artist
+from .collection import close_words, is_own, same_artist, title_words
 from .database import ALIASES, DISCOGS_POSITION, DISCOGS_RELEASE_ID, artist_key, title_key
 
 if TYPE_CHECKING:
@@ -306,15 +306,28 @@ def _dict_row(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
     return {column[0]: value for column, value in zip(cursor.description, row, strict=True)}
 
 
-def _learned_by_title(rows: Any) -> dict[str, list[tuple[str, int]]]:
-    """Map title keys to (artist key, track id) of learned tracks, aliases included."""
-    by_title: dict[str, list[tuple[str, int]]] = defaultdict(list)
+@dataclass
+class _Learned:
+    """Learned tracks by title, aliases included: exact title keys and close-spelling words."""
+
+    by_key: dict[str, list[tuple[str, int]]] = field(default_factory=lambda: defaultdict(list))
+    # title_words per word count: only titles with as many words can be close (close_words)
+    by_length: dict[int, list[tuple[list[str], str, int]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+
+
+def _learned_by_title(rows: Any) -> _Learned:
+    """Index learned tracks by title, aliases included, as (artist key, track id)."""
+    learned = _Learned()
     for track_id, key, metadata_json in rows:
         keys = [str(key), *json.loads(str(metadata_json)).get(ALIASES, [])]
         for one in keys:
             artist, _, title = one.partition("\x1f")
-            by_title[title].append((artist, int(track_id)))
-    return by_title
+            learned.by_key[title].append((artist, int(track_id)))
+            words = title_words(title)
+            learned.by_length[len(words)].append((words, artist, int(track_id)))
+    return learned
 
 
 def _links(rows: Any) -> dict[tuple[int, str], int]:
@@ -328,11 +341,22 @@ def _links(rows: Any) -> dict[tuple[int, str], int]:
     return links
 
 
-def _find_learned(learned: dict[str, list[tuple[str, int]]], artist: str, title: str) -> int | None:
-    """Return the id of the learned track a record track is, or None."""
+def _find_learned(learned: _Learned, artist: str, title: str) -> int | None:
+    """
+    Return the id of the learned track a record track is, or None.
+
+    The same title (any artist on a various-artists record), else the same act with a title
+    spelled differently ("Romeo & Juliet" on Discogs, "Romeo and Juliet" learned; close_words).
+    """
     various = artist_key(artist) in {"", "various"}
-    for learned_artist, track_id in learned.get(title_key(title), []):
+    for learned_artist, track_id in learned.by_key.get(title_key(title), []):
         if various or same_artist(learned_artist, artist):
+            return track_id
+    if various:
+        return None
+    words = title_words(title)
+    for learned_words, learned_artist, track_id in learned.by_length.get(len(words), []):
+        if close_words(words, learned_words) and same_artist(learned_artist, artist):
             return track_id
     return None
 
