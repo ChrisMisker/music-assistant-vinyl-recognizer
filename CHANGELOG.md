@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## 0.1.2 (2026-12-14)
 
 - **Track lengths from Shazam work again.** The length of a track Shazam named was looked up in
   the wrong Apple Music store and usually came back empty. Without a length the provider cannot
