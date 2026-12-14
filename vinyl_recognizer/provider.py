@@ -1090,7 +1090,6 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             return
         if time.monotonic() - self._resync_tried < RESYNC_MIN_AGE_SECONDS:
             return  # also after a failed read: not at every track
-        self._resync_tried = time.monotonic()
         self._resync_task = asyncio.get_running_loop().create_task(self._resync())
 
     async def _resync(self) -> None:
@@ -1105,9 +1104,15 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 time.time(),
             )
         except Exception:  # best effort: the daily read goes on
+            self._resync_tried = time.monotonic()
             self.logger.exception("Reading the Discogs collection again failed")
             return
+        # Only a read that happened (or failed) waits 10 min here. When the list was read less
+        # than 10 min ago nothing happened, and the next unknown track must try again: setting
+        # this before the call made both waits add up (2026-12-14, Jim Croce: a record added
+        # back on Discogs was not read for the rest of the side).
         if result is not None:
+            self._resync_tried = time.monotonic()
             self.logger.info("A track is on none of your records: Discogs collection read again")
             await self._log_sync(result)
 
