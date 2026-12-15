@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- **A record that is not in your Discogs collection is guessed.** Playing a new or borrowed record you have not added
+  to Discogs yet? After two recognized tracks in a row that are on none of your records, the provider searches Discogs
+  for vinyl records with those titles and keeps every record that has them one after the other on a side. While these
+  candidates agree, the next track is shown the moment it starts, as with your own records; the album and cover appear
+  once one candidate is left. A guessed track is always confirmed by a recognition before it is learned, and after
+  three tracks on the only candidate left the guess is trusted. In a test on 182 real listening sequences the right
+  next track was predicted after two tracks in about 7 of 10 cases.
+  **Privacy:** this sends the **titles** of those tracks to the Discogs search (no artist, no audio), at most once a
+  minute and 12 times an hour. Nothing is added to your collection. It needs a Discogs token and can be turned off
+  with the advanced setting *Guess records that are not in your Discogs collection*.
+
 ## 0.1.2 (2026-12-14)
 
 - **Track lengths from Shazam work again.** The length of a track Shazam named was looked up in

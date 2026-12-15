@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from .database import FingerprintDatabase
+    from .guess import RecordGuesser
 
 STATE_USERNAME = "username"
 STATE_SYNCED_ON = "synced_on"  # local date (YYYY-MM-DD) of the last complete sync
@@ -102,6 +103,9 @@ class CollectionTrack:
     artist: str
     title: str
     duration_seconds: float | None
+    # on a record guessed from a Discogs search (guess.py), not in the user's collection, and not
+    # trusted yet: its predictions need a recognition, its length alone confirms nothing
+    guessed: bool = False
 
 
 @dataclass(frozen=True)
@@ -986,33 +990,51 @@ class RecordLookup:
         client: DiscogsClient | None,
         run_blocking: Callable[..., Awaitable[Any]],
         on_unknown: Callable[[], None] | None = None,
+        guesser: RecordGuesser | None = None,
     ) -> None:
         """
         Answer from store; refresh a release through client before it is shown (None: own only).
 
         on_unknown is called when a recognized track is on none of the records (resync_for_unknown).
+        guesser (guess.py): the records a Discogs search found for tracks on none of the records;
+        they are answered like collection records, flagged as guessed.
         """
         self._store = store
         self._client = client
         self._run_blocking = run_blocking
         self._on_unknown = on_unknown
+        self._guesser = guesser
+
+    def _guessed(self, release_id: int) -> bool:
+        return self._guesser is not None and self._guesser.has(release_id)
 
     async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
         """Return the collection tracks an identified track can be."""
         found: list[CollectionTrack] = await self._run_blocking(
             self._store.find_tracks, artist, title
         )
-        if not found and self._on_unknown is not None:
+        if found:
+            if self._guesser is not None:
+                self._guesser.note_known()
+            return found
+        if self._on_unknown is not None:
             self._on_unknown()
+        if self._guesser is not None:
+            self._guesser.heard_track(artist, title)
+            return self._guesser.lookup(artist, title)
         return found
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side, None at the end of a side."""
+        if self._guesser is not None and self._guessed(track.release_id):
+            return self._guesser.following(track)
         result: CollectionTrack | None = await self._run_blocking(self._store.next_on_side, track)
         return result
 
     async def preceding(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track before this one on the same side, None at the start of a side."""
+        if self._guesser is not None and self._guessed(track.release_id):
+            return self._guesser.preceding(track)
         result: CollectionTrack | None = await self._run_blocking(
             self._store.previous_on_side, track
         )
@@ -1020,6 +1042,8 @@ class RecordLookup:
 
     async def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
         """Return the track at this position of a record (a remembered link), if any."""
+        if self._guesser is not None and self._guessed(release_id):
+            return self._guesser.track_at(release_id, position)
         result: CollectionTrack | None = await self._run_blocking(
             self._store.track_at, release_id, position
         )
@@ -1032,6 +1056,8 @@ class RecordLookup:
         The exact title first; else a similar one (similar_title: services name a record's
         tracks differently).
         """
+        if self._guesser is not None and self._guessed(release_id):
+            return self._guesser.on_record(release_id, title)
         key = title_key(title)
         tracks: list[CollectionTrack] = await self._run_blocking(self._store.tracklist, release_id)
         if exact := [t for t in tracks if title_key(t.title) == key]:
@@ -1039,12 +1065,22 @@ class RecordLookup:
         return [t for t in tracks if similar_title(t.title, title)]
 
     async def play_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
-        """Return per release how often one of these record tracks played."""
+        """
+        Return per release how often one of these record tracks played.
+
+        Guessed records have no plays: they count how many Discogs users own them, so the most
+        owned one is shown while several fit (only shown: no prediction or link from it).
+        """
+        guessed = [t for t in tracks if self._guessed(t.release_id)]
+        if self._guesser is not None and guessed:
+            return self._guesser.have_counts(guessed)
         counts: dict[int, int] = await self._run_blocking(self._store.play_counts, tracks)
         return counts
 
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
+        if self._guesser is not None and self._guessed(track.release_id):
+            return self._guesser.for_display(track)
         if not await refresh_for_display(
             self._client, self._store, track.release_id, self._run_blocking
         ):
@@ -1056,9 +1092,13 @@ class RecordLookup:
 
     async def unconfirmed(self, track: CollectionTrack) -> UnconfirmedPlay | None:
         """Return the kept unconfirmed play of this track, if any."""
+        if track.guessed or self._guessed(track.release_id):
+            return None  # nothing is kept for a guessed record
         play: UnconfirmedPlay | None = await self._run_blocking(self._store.unconfirmed_play, track)
         return play
 
     async def keep_unconfirmed(self, track: CollectionTrack, play: UnconfirmedPlay | None) -> None:
         """Keep an unconfirmed play of this track (None: forget it)."""
+        if track.guessed or self._guessed(track.release_id):
+            return
         await self._run_blocking(self._store.keep_unconfirmed_play, track, play)

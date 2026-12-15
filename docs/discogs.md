@@ -62,8 +62,8 @@ Records that are not in your collection are shown with the service's names, as w
 - Before a record's names and cover are shown, Discogs is asked again when the copy is older than
   6 hours, as Discogs' terms require. Learned tracks never keep Discogs' cover: it is always shown
   from the record's current copy (a record you remove from your collection loses it).
-- **Nothing about what you play is sent to Discogs.** The token is used only to read your own
-  collection.
+- **What is sent to Discogs:** the token reads your own collection. With *Guess records* on (the default), the
+  titles of tracks that are on none of your records are searched too (below). Nothing else about what you play.
 - The copy lives in the provider's database on your server. Removing the token deletes it
   (records you added yourself stay).
 - A track placed on the wrong record (or on none) can be linked by hand on the page: *Link* next
@@ -72,6 +72,29 @@ Records that are not in your collection are shown with the service's names, as w
   by its length. If it ends at a clearly different length, one sample is sent to Shazam (or AudD);
   when no service can answer, the fingerprints of that play are kept (a few tens of KB) until the
   same record plays again, to compare.
+
+## A record that is not in your collection: the provider guesses it
+
+Playing a record you have not added to Discogs (new, borrowed, a friend's)? After **two recognized tracks in a row**
+that are on none of your records, the provider searches Discogs for vinyl records with those titles together (only
+the titles are sent: no artist, no audio, nothing about you) and reads the tracklists of the best few. Every record
+that has the two tracks one after the other on one side is kept as a candidate.
+
+- While the candidates agree on what comes next, the **next track is shown as it starts**, like a record from your
+  collection. Unlike your own records, a guessed track is always confirmed by a recognition (a local match, or one
+  Shazam/AudD check) before it is learned: the length alone is not trusted.
+- The album name and cover are shown once one candidate is left, or for the record most Discogs users own when
+  several still fit.
+- Each recognized track drops the candidates it does not fit. When it fits none, the last three titles are searched
+  again (a compilation that moved on, another record).
+- After three tracks in a row on the only candidate left, the guess is trusted like a record of yours.
+- Searches: at most one a minute and 12 an hour. Candidates are kept in memory only, for at most 6 hours, and
+  **nothing is added to your collection.**
+- Measured on 182 real sequences of played tracks: after two tracks the right next track was predicted in about 7 of
+  10 cases; after three, the right record was found in 6 of 10 and a wrong one in less than 1 of 10 (mostly a box set
+  that repeats a studio album: the track names were right anyway).
+- Turn it off with the advanced setting *Guess records that are not in your Discogs collection*. It needs a Discogs
+  token (Discogs allows searching only with one).
 
 ## Without Discogs: add records yourself
 

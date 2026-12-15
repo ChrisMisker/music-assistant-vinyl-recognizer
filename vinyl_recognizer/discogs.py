@@ -1,5 +1,5 @@
 """
-Discogs client: the user's record collection and the tracklists of its releases.
+Discogs client: the user's record collection, the tracklists of its releases and a release search.
 
 MA-independent (aiohttp only). Discogs requires a token for every request (checked 2026-12-10);
 a personal token can also read another user's public collection. Requests are paced well
@@ -26,6 +26,9 @@ MIN_INTERVAL_SECONDS = 1.5  # ~40 requests a minute at most, well below Discogs'
 RATE_LIMIT_PAUSE_SECONDS = 60.0  # after a 429, or when Discogs says no requests remain
 TIMEOUT_SECONDS = 20
 PAGE_SIZE = 100
+SEARCH_PAGE_SIZE = (
+    100  # the right record was beyond the first 50 hits in 12 of 151 cases (2026-12-15)
+)
 
 _DISAMBIGUATION = re.compile(r"\s+\(\d+\)$")  # "Nirvana (2)" -> "Nirvana"
 _POSITION = re.compile(r"^(?P<side>[A-Za-z]+)?(?P<number>\d+)?(?P<rest>.*)$")
@@ -63,6 +66,16 @@ class DiscogsRelease:
     formats: tuple[str, ...]
     cover_url: str | None
     tracks: tuple[DiscogsTrack, ...] = field(default=())
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """One release a database search found (no tracklist)."""
+
+    release_id: int
+    master_id: int | None  # None for a release without a master
+    title: str  # "Artist - Title", as the search writes it
+    have: int  # how many Discogs users own it (community "have")
 
 
 @dataclass(frozen=True)
@@ -178,6 +191,23 @@ def parse_release(data: dict[str, Any]) -> DiscogsRelease:
     )
 
 
+def parse_search_hits(data: dict[str, Any]) -> list[SearchHit]:
+    """Return the release hits of one /database/search page, in Discogs' order."""
+    hits = []
+    for entry in data.get("results") or []:
+        if entry.get("type", "release") != "release" or not entry.get("id"):
+            continue
+        hits.append(
+            SearchHit(
+                release_id=int(entry["id"]),
+                master_id=int(entry["master_id"]) if entry.get("master_id") else None,
+                title=str(entry.get("title") or "").strip(),
+                have=int((entry.get("community") or {}).get("have") or 0),
+            )
+        )
+    return hits
+
+
 def parse_collection_item(entry: dict[str, Any]) -> CollectionItem:
     """Return a collection entry from one item of the collection listing."""
     info = entry.get("basic_information") or {}
@@ -254,3 +284,16 @@ class DiscogsClient:
     async def release(self, release_id: int) -> DiscogsRelease:
         """Return a release with its tracklist."""
         return parse_release(await self._get(f"/releases/{int(release_id)}"))
+
+    async def search_vinyl(self, query: str) -> list[SearchHit]:
+        """
+        Return the vinyl releases a free-text database search finds (first page, Discogs' order).
+
+        Used to guess a record that is not in the collection from the titles of the tracks heard
+        (guess.py). Only the titles are sent; the search needs a token (checked 2026-12-15).
+        """
+        data = await self._get(
+            "/database/search",
+            {"q": query, "type": "release", "format": "Vinyl", "per_page": SEARCH_PAGE_SIZE},
+        )
+        return parse_search_hits(data)

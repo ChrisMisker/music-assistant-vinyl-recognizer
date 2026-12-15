@@ -41,6 +41,7 @@ from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
 from .engine import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER, GapSettings, RecognitionEngine
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
+from .guess import RecordGuesser
 from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
 from .loopwatch import LoopWatch
 from .noise_floor import (
@@ -104,6 +105,7 @@ CONF_AUDIO_SOURCES = "audio_sources"
 CONF_USE_SHAZAM = "use_shazam"
 CONF_AUDD_API_TOKEN = "audd_api_token"  # noqa: S105 - the name of a setting, not a secret
 CONF_DISCOGS_TOKEN = "discogs_token"  # noqa: S105 - the name of a setting, not a secret
+CONF_GUESS_RECORDS = "guess_records"
 CONF_SILENCE_DBFS = "silence_threshold_dbfs"
 CONF_RESUME_DBFS = "resume_threshold_dbfs"
 CONF_SAVE_SAMPLES = "save_audd_samples"
@@ -210,6 +212,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._records: RecordLookup | None = None
         self._shazam: ShazamClient | None = None  # one client: its Apple lengths are cached
         self._discogs_task: asyncio.Task[None] | None = None
+        self._guesser: RecordGuesser | None = None
         self._resync_task: asyncio.Task[None] | None = None
         self._resync_tried = -RESYNC_MIN_AGE_SECONDS  # time.monotonic() of the last re-read
         self._play_log: PlayLog | None = None  # the play history behind the provider's page
@@ -266,8 +269,17 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             await asyncio.to_thread(self._collection.clear)
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
         # the record context: the Discogs collection and the user's own records (both optional)
+        # records not in the collection, guessed from a Discogs search of the tracks heard
+        if self._discogs is not None and self.config.get_value(CONF_GUESS_RECORDS) is not False:
+            self._guesser = RecordGuesser(
+                self._discogs, self.logger, on_ready=self._records_changed
+            )
         self._records = RecordLookup(
-            self._collection, self._discogs, asyncio.to_thread, on_unknown=self._resync_soon
+            self._collection,
+            self._discogs,
+            asyncio.to_thread,
+            on_unknown=self._resync_soon,
+            guesser=self._guesser,
         )
         history = HistoryStore(self._db)
         self._play_log = PlayLog(history, asyncio.to_thread, self.logger)
@@ -328,6 +340,21 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                     "knows the tracklists of your records. Create a token on discogs.com under "
                     "Settings > Developers > Generate new token. The collection is read once a "
                     "day. Data provided by Discogs."
+                ),
+            ),
+            ConfigEntry(
+                key=CONF_GUESS_RECORDS,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=True,
+                required=False,
+                advanced=True,
+                label="Guess records that are not in your Discogs collection",
+                description=(
+                    "Needs a Discogs token. After two recognized tracks in a row that are on none "
+                    "of your records, the titles of those tracks are searched on Discogs (only the "
+                    "titles are sent) to find the record that plays; while it fits, the next track "
+                    "is shown as it starts and confirmed by a recognition. Nothing is added to "
+                    "your collection. Data provided by Discogs."
                 ),
             ),
             ConfigEntry(
@@ -1082,6 +1109,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     def _discogs_token(self) -> str:
         return str(self.config.get_value(CONF_DISCOGS_TOKEN) or "").strip()
 
+    def _records_changed(self) -> None:
+        """Look the playing passages up again: a record was guessed."""
+        for engine in self._engines.values():
+            engine.records_changed()
+
     def _resync_soon(self) -> None:
         """Read the collection again for a track on none of the records (at most every 10 min)."""
         if self._discogs is None or self._collection is None:
@@ -1162,6 +1194,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         for task in (self._discogs_task, self._resync_task):
             if task is not None:
                 task.cancel()
+        if self._guesser is not None:
+            self._guesser.close()
         if self._play_log is not None:
             await self._play_log.close()
         for session_id in list(self._recorders) + list(self._session_logs):

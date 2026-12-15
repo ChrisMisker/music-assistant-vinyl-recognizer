@@ -16,6 +16,10 @@
       "label": "Discogs persoonlijke toegangstoken (optioneel)",
       "description": "Optioneel. Hiermee leest de provider je platencollectie op Discogs, zodat hij de tracklists van je platen kent. Maak een token op discogs.com onder Settings > Developers > Generate new token. De collectie wordt één keer per dag gelezen. Gegevens afkomstig van Discogs."
     },
+    "guess_records": {
+      "label": "Platen raden die niet in je Discogs-collectie staan",
+      "description": "Werkt met een Discogs-token. Na twee herkende nummers achter elkaar die op geen van je platen staan, worden de titels van die nummers op Discogs gezocht (alleen de titels worden verstuurd) om de plaat te vinden die speelt; zolang die klopt, verschijnt het volgende nummer zodra het begint en wordt het bevestigd door een herkenning. Er wordt niets aan je collectie toegevoegd. Gegevens van Discogs."
+    },
     "audio_sources": {
       "label": "Alleen deze audiobronnen herkennen",
       "description": "Laat leeg om elke live audiobron te herkennen die het toestaat (de standaard). Of een bron het toestaat, stel je in bij de bron zelf: 'Allow analysis of the audio input' (bijvoorbeeld het Sendspin-apparaat of VBAN Receiver; standaard aan; zet het uit voor een ingang waarnaar niet geluisterd mag worden, zoals een microfoon). Kies hier bronnen om alleen die te herkennen, bijvoorbeeld alleen je platenspeler. Een bron gemarkeerd met '(analysis not allowed)' heeft het uit en wordt pas herkend als je het aanzet."

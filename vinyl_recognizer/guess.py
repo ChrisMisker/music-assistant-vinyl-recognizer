@@ -1,0 +1,360 @@
+"""
+Guess the record that plays from the tracks heard, when it is not in the user's collection.
+
+After two recognized tracks in a row that are on none of the user's records, one Discogs search
+with their titles together (no artist: compilations are credited to "Various") finds vinyl
+releases; the tracklists of the top masters are read, and every record that has the heard tracks
+consecutively on one side becomes a candidate. Each later recognized track keeps the candidates
+where it comes next (or opens the next side) and drops the others; when it drops all of them,
+the last three titles are searched again. The candidates reach the engine through RecordLookup
+exactly like collection records, so the engine's record context (play order between records,
+predictions, confirmation at the gap) works on them unchanged.
+
+A guessed record is not trusted at once (CollectionTrack.guessed): its predictions are confirmed
+by a recognition (a local hit, or one service check at the gap), never by their length alone, and
+nothing is renamed backwards from it. It becomes trusted once GUESS_TRUST_TRACKS heard tracks in a
+row fit it and no other candidate is left. Measured offline on 182 played sequences (2026-12-15,
+docs/measurements/2026-12-15-discogs-guess): after 2 tracks the candidates agreed on the right 3rd
+track in 69 %, after 3 tracks one record was left and right in 60 %, wrong in 7 % (mostly a box
+set whose sides are a studio album's: the names were right, the record cannot be told apart).
+
+Candidates are kept in memory only, for at most GUESS_MAX_AGE_SECONDS (Discogs API terms: content
+shown at most 6 hours old). MA-independent (DiscogsClient only).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+from .collection import CollectionTrack, same_artist, similar_title
+from .discogs import DiscogsError, DiscogsRelease, SearchHit
+
+if TYPE_CHECKING:
+    import logging
+    from collections.abc import Callable
+
+    from .discogs import DiscogsClient
+
+GUESS_MIN_TRACKS = 2  # heard tracks in a row before the first search
+GUESS_SEARCH_TITLES = 3  # at most this many of the last titles in one search
+GUESS_MAX_MASTERS = 8  # tracklists read per search (the right one was in the top 8 in 133/140)
+GUESS_TRUST_TRACKS = 3  # heard tracks in a row on one record, the only candidate left: trusted
+GUESS_SEQUENCE_GAP_SECONDS = 20 * 60.0  # recognitions further apart start a new sequence
+GUESS_MAX_AGE_SECONDS = 6 * 3600.0  # Discogs terms: nothing shown from a copy older than 6 h
+GUESS_MIN_SEARCH_INTERVAL_SECONDS = 60.0  # between two searches
+GUESS_MAX_SEARCHES_PER_HOUR = 12
+
+# edition words a service adds to a title that a record's tracklist does not have
+_EDITION = re.compile(
+    r"\s*[\(\[][^)\]]*\b(remaster(ed)?|version|edit|mono|stereo|mix|hidden track)\b[^)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_EDITION_SUFFIX = re.compile(
+    r"\s+-\s+.*\b(remaster(ed)?|version|edit|mono|stereo)\b.*$", re.IGNORECASE
+)
+
+
+_RIGHT_QUOTE = "\N{RIGHT SINGLE QUOTATION MARK}"
+_LEFT_QUOTE = "\N{LEFT SINGLE QUOTATION MARK}"
+
+
+def search_title(title: str) -> str:
+    """Return a title as searched: without edition words, typographic quotes made plain."""
+    title = _EDITION_SUFFIX.sub("", _EDITION.sub("", title))
+    return title.replace(_RIGHT_QUOTE, "'").replace(_LEFT_QUOTE, "'").strip()
+
+
+@dataclass
+class _Heard:
+    artist: str
+    title: str
+    at: float
+
+
+@dataclass
+class _Candidate:
+    """One record the heard tracks can be on."""
+
+    release: DiscogsRelease
+    master_id: int | None
+    have: int
+    tracks: list[CollectionTrack]
+    last_index: int  # tracklist index of the last heard track on this record
+    chain: int  # heard tracks in a row that fit this record
+    found_at: float = field(default=0.0)
+
+
+def _record_tracks(release: DiscogsRelease) -> list[CollectionTrack]:
+    return [
+        CollectionTrack(
+            release_id=release.release_id,
+            release_title=release.title,
+            release_artist=release.artist,
+            year=release.year,
+            cover_url=release.cover_url,
+            track_index=index,
+            position=track.position,
+            side=track.side,
+            artist=track.artist,
+            title=track.title,
+            duration_seconds=track.duration_seconds,
+            guessed=True,
+        )
+        for index, track in enumerate(release.tracks)
+    ]
+
+
+def placements(tracks: list[CollectionTrack], titles: list[str]) -> list[int]:
+    """Return the indices of the last title wherever the titles are consecutive on one side."""
+    found = []
+    for start in range(len(tracks) - len(titles) + 1):
+        window = tracks[start : start + len(titles)]
+        if len({track.side for track in window}) == 1 and all(
+            similar_title(title, track.title) for title, track in zip(titles, window, strict=True)
+        ):
+            found.append(start + len(titles) - 1)
+    return found
+
+
+def _fits_next(tracks: list[CollectionTrack], last: int, title: str) -> int | None:
+    """Return the index of the track after `last` if it has this title (next side too), else None."""
+    following = last + 1
+    if following >= len(tracks) or not similar_title(title, tracks[following].title):
+        return None
+    if tracks[following].side != tracks[last].side and not tracks[following].side:
+        return None
+    return following
+
+
+class RecordGuesser:
+    """The records the tracks heard can be on, found with a Discogs search (see module doc)."""
+
+    def __init__(
+        self,
+        client: DiscogsClient,
+        logger: logging.Logger,
+        on_ready: Callable[[], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Search through client; on_ready is called when new candidates are known."""
+        self._client = client
+        self._logger = logger
+        self._on_ready = on_ready
+        self._clock = clock
+        self._heard: list[_Heard] = []
+        self._candidates: list[_Candidate] = []
+        self._task: asyncio.Task[None] | None = None
+        self._searches: list[float] = []
+        self.searches = 0  # for tests and logs
+
+    # --- what the engine heard -------------------------------------------------------------
+
+    def note_known(self) -> None:
+        """Forget the guess: a recognized track is on one of the user's records."""
+        self._heard.clear()
+        self._candidates.clear()
+
+    def heard_track(self, artist: str, title: str) -> None:
+        """Note a recognized track that is on none of the user's records (in playing order)."""
+        now = self._clock()
+        if self._heard:
+            last = self._heard[-1]
+            if similar_title(last.title, title) and same_artist(last.artist, artist):
+                return  # the same passage asked again (the engine looks a track up more than once)
+            if now - last.at > GUESS_SEQUENCE_GAP_SECONDS:
+                self._heard.clear()
+        self._heard.append(_Heard(artist, title, now))
+        del self._heard[:-GUESS_SEARCH_TITLES]
+        self._expire(now)
+        if self._candidates:
+            self._advance(title)
+        if not self._candidates and len(self._heard) >= GUESS_MIN_TRACKS:
+            self._search_soon()
+
+    def _advance(self, title: str) -> None:
+        kept = []
+        for candidate in self._candidates:
+            following = _fits_next(candidate.tracks, candidate.last_index, title)
+            if following is not None:
+                candidate.last_index = following
+                candidate.chain += 1
+                kept.append(candidate)
+        if kept:
+            if len(kept) < len(self._candidates):
+                self._logger.info(
+                    "RECORD GUESS: %s follows on %s; dropped %d other record(s)",
+                    title,
+                    ", ".join(f"{c.release.title} [{c.release.release_id}]" for c in kept),
+                    len(self._candidates) - len(kept),
+                )
+            self._candidates = kept
+            return
+        self._logger.info(
+            "RECORD GUESS: %s is not next on any guessed record (%s): searching again",
+            title,
+            ", ".join(c.release.title for c in self._candidates),
+        )
+        self._candidates = []
+
+    def _expire(self, now: float) -> None:
+        self._candidates = [c for c in self._candidates if now - c.found_at < GUESS_MAX_AGE_SECONDS]
+
+    # --- the search ---------------------------------------------------------------------------
+
+    def _search_soon(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        now = self._clock()
+        self._searches = [at for at in self._searches if now - at < 3600.0]
+        if self._searches and now - self._searches[-1] < GUESS_MIN_SEARCH_INTERVAL_SECONDS:
+            return
+        if len(self._searches) >= GUESS_MAX_SEARCHES_PER_HOUR:
+            return
+        self._searches.append(now)
+        heard = list(self._heard)
+        self._task = asyncio.get_running_loop().create_task(self._search(heard))
+
+    async def _search(self, heard: list[_Heard]) -> None:
+        titles = [h.title for h in heard]
+        query = " ".join(search_title(t) for t in titles)
+        self.searches += 1
+        try:
+            hits = await self._client.search_vinyl(query)
+            candidates = await self._read_candidates(hits, titles)
+        except DiscogsError as err:
+            self._logger.info("RECORD GUESS: Discogs search failed (%s): no guess", err)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._logger.exception("RECORD GUESS: search failed")
+            return
+        # tracks heard while the search ran must fit too
+        later = self._heard[len(heard) :] if self._heard[: len(heard)] == heard else []
+        self._candidates = candidates
+        for track in later:
+            if self._candidates:
+                self._advance(track.title)
+        if not self._candidates:
+            self._logger.info(
+                "RECORD GUESS: no vinyl record has %s in this order", " / ".join(titles)
+            )
+            return
+        self._logger.info(
+            "RECORD GUESS: %s -> %s",
+            " / ".join(titles),
+            "; ".join(
+                f"{c.tracks[c.last_index].position} on {c.release.artist} - {c.release.title} "
+                f"[{c.release.release_id}, {c.have} have]"
+                for c in self._candidates
+            ),
+        )
+        if self._on_ready is not None:
+            self._on_ready()
+
+    async def _read_candidates(self, hits: list[SearchHit], titles: list[str]) -> list[_Candidate]:
+        masters: list[SearchHit] = []
+        seen: set[int] = set()
+        for hit in hits:
+            key = hit.master_id if hit.master_id is not None else -hit.release_id
+            if key in seen:
+                continue
+            seen.add(key)
+            masters.append(hit)
+            if len(masters) >= GUESS_MAX_MASTERS:
+                break
+        candidates = []
+        now = self._clock()
+        for hit in masters:
+            release = await self._client.release(hit.release_id)
+            tracks = _record_tracks(release)
+            if found := placements(tracks, titles):
+                candidates.append(
+                    _Candidate(release, hit.master_id, hit.have, tracks, found[0], len(titles), now)
+                )
+        return candidates
+
+    # --- what the engine asks (RecordLookup) --------------------------------------------------
+
+    def _trusted(self, candidate: _Candidate) -> bool:
+        return candidate.chain >= GUESS_TRUST_TRACKS and len(self._candidates) == 1
+
+    def _mark(self, candidate: _Candidate, track: CollectionTrack) -> CollectionTrack:
+        return replace(track, guessed=not self._trusted(candidate))
+
+    def _candidate(self, release_id: int) -> _Candidate | None:
+        return next((c for c in self._candidates if c.release.release_id == release_id), None)
+
+    def has(self, release_id: int) -> bool:
+        """Return whether a release is one of the guessed records."""
+        return self._candidate(release_id) is not None
+
+    def lookup(self, artist: str, title: str) -> list[CollectionTrack]:
+        """Return where a heard track is on the guessed records (the place heard last first)."""
+        found = []
+        for candidate in self._candidates:
+            current = candidate.tracks[candidate.last_index]
+            if similar_title(title, current.title):
+                found.append(self._mark(candidate, current))
+                continue
+            found.extend(
+                self._mark(candidate, track)
+                for track in candidate.tracks
+                if similar_title(title, track.title)
+            )
+        return found
+
+    def following(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the next track on the same side of a guessed record."""
+        candidate = self._candidate(track.release_id)
+        if candidate is None or track.track_index + 1 >= len(candidate.tracks):
+            return None
+        after = candidate.tracks[track.track_index + 1]
+        return self._mark(candidate, after) if after.side == track.side else None
+
+    def preceding(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track before on the same side of a guessed record."""
+        candidate = self._candidate(track.release_id)
+        if candidate is None or track.track_index < 1:
+            return None
+        before = candidate.tracks[track.track_index - 1]
+        return self._mark(candidate, before) if before.side == track.side else None
+
+    def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
+        """Return the track at a position of a guessed record."""
+        candidate = self._candidate(release_id)
+        if candidate is None:
+            return None
+        track = next((t for t in candidate.tracks if t.position == position), None)
+        return None if track is None else self._mark(candidate, track)
+
+    def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
+        """Return the tracks of a guessed record with a similar title."""
+        candidate = self._candidate(release_id)
+        if candidate is None:
+            return []
+        return [self._mark(candidate, t) for t in candidate.tracks if similar_title(t.title, title)]
+
+    def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
+        """Return the track as read from Discogs for this guess (at most 6 h old)."""
+        candidate = self._candidate(track.release_id)
+        if candidate is None or self._clock() - candidate.found_at >= GUESS_MAX_AGE_SECONDS:
+            return None
+        return self._mark(candidate, candidate.tracks[track.track_index])
+
+    def have_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
+        """Return per guessed release how many Discogs users own it (picks one to show)."""
+        counts = {}
+        for track in tracks:
+            if (candidate := self._candidate(track.release_id)) is not None:
+                counts[track.release_id] = candidate.have
+        return counts
+
+    def close(self) -> None:
+        """Stop a running search."""
+        if self._task is not None:
+            self._task.cancel()

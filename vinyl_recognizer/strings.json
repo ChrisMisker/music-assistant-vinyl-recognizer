@@ -16,6 +16,10 @@
       "label": "Discogs personal access token (optional)",
       "description": "Optional. Lets the provider read your record collection on Discogs, so it knows the tracklists of your records. Create a token on discogs.com under Settings > Developers > Generate new token. The collection is read once a day. Data provided by Discogs."
     },
+    "guess_records": {
+      "label": "Guess records that are not in your Discogs collection",
+      "description": "Needs a Discogs token. After two recognized tracks in a row that are on none of your records, the titles of those tracks are searched on Discogs (only the titles are sent) to find the record that plays; while it fits, the next track is shown as it starts and confirmed by a recognition. Nothing is added to your collection. Data provided by Discogs."
+    },
     "audio_sources": {
       "label": "Only recognize these audio sources",
       "description": "Leave empty to recognize every live audio source that allows it (the default). Which sources allow it is set in each source's own settings: 'Allow analysis of the audio input' (e.g. the Sendspin device or VBAN Receiver; on by default; turn it off for an input that should not be listened to, such as a microphone). Choose sources here to recognize only those, e.g. only your turntable. A source marked '(analysis not allowed)' has it off and is not recognized until you turn it on."

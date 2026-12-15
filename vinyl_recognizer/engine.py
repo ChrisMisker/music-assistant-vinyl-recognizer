@@ -1539,6 +1539,25 @@ class RecognitionEngine:
             if task is not None and not task.done():
                 task.cancel()
 
+    def records_changed(self) -> None:
+        """
+        Look the playing passage up again: new records can be asked about (guess.py).
+
+        The identified passage that plays now was looked up before they were known: look it up
+        again, so the record's names show and the next track can be predicted at the gap.
+        """
+        passage = self.passage
+        if (
+            self._records is None
+            or self.stopped
+            or passage is None
+            or not passage.identified
+            or passage.record_tracks
+            or passage.metadata is None
+        ):
+            return
+        self._in_background(self._attach_record(passage, None))
+
     # ---------------------------------------------------------------- passages
 
     def _open_passage(self, reason: str) -> Passage:
@@ -3350,7 +3369,21 @@ class RecognitionEngine:
         if (predicted := passage.prediction) is not None and not passage.identified:
             song_end += passage.intro_seconds  # the song began in the quiet before the passage
             expected = self._played_length(predicted)
-            if expected is None and song_end >= NEIGHBOUR_MIN_SECONDS:
+            if predicted.guessed:
+                # a record guessed from a search (guess.py): its length alone confirms nothing;
+                # one recognition decides, as for a prediction that ended at another length
+                self.logger.info(
+                    "RECORD GUESS: predicted %s %s - %s on the guessed record %s ended after "
+                    "%.0fs: confirmed only by a recognition (passage %s)",
+                    predicted.position,
+                    predicted.artist,
+                    predicted.title,
+                    predicted.release_title,
+                    song_end,
+                    passage.short_id,
+                )
+                expected = -1.0  # never "ended at its length" below
+            elif expected is None and song_end >= NEIGHBOUR_MIN_SECONDS:
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
                 self._awaiting_neighbour = _AwaitingNeighbour(
@@ -3364,7 +3397,11 @@ class RecognitionEngine:
                     passage.short_id,
                 )
                 return
-            if expected is not None and self._ended_at(song_end, expected, measured=False):
+            if (
+                expected is not None
+                and expected >= 0
+                and self._ended_at(song_end, expected, measured=False)
+            ):
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
                 self._in_background(
@@ -3378,19 +3415,22 @@ class RecognitionEngine:
                     )
                 )
             else:
-                self.logger.info(
-                    "RECORD CONTEXT: predicted %s %s - %s ended after %.0fs, its length on the "
-                    "record is %s: not confirmed by its length (passage %s)",
-                    predicted.position,
-                    predicted.artist,
-                    predicted.title,
-                    song_end,
-                    f"{expected:.0f}s" if expected is not None else "unknown",
-                    passage.short_id,
-                )
+                if not predicted.guessed:
+                    self.logger.info(
+                        "RECORD CONTEXT: predicted %s %s - %s ended after %.0fs, its length on "
+                        "the record is %s: not confirmed by its length (passage %s)",
+                        predicted.position,
+                        predicted.artist,
+                        predicted.title,
+                        song_end,
+                        f"{expected:.0f}s" if expected is not None else "unknown",
+                        passage.short_id,
+                    )
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
                 sample, passage.verify_sample = passage.verify_sample, None
+                if predicted.guessed and passage.prediction_checked:
+                    sample = None  # the service was asked during the passage: not twice
                 self._in_background(
                     self._confirm_otherwise(
                         passage,
@@ -3602,7 +3642,8 @@ class RecognitionEngine:
             if decided:
                 chosen: CollectionTrack | None = candidates[0]
                 self._record_release = candidates[0].release_id
-                await self._confirm_backwards(records, candidates[0], passage.short_id)
+                if not candidates[0].guessed:  # nothing renamed backwards from a guess
+                    await self._confirm_backwards(records, candidates[0], passage.short_id)
             else:
                 # only shown: the records stay open for the play order and the length at the end
                 # (no prediction, no link, nothing in the play history from a guess)
@@ -3701,7 +3742,13 @@ class RecognitionEngine:
         if len({track.release_id for track in candidates}) == 1:
             pass  # the side start decided
         elif most and len(top) == 1:
-            reason = f"{reason}, played most, {most}x" if reason else f"played most, {most}x"
+            # guessed records (guess.py) count how many Discogs users own them, not plays
+            most_text = (
+                f"owned most on Discogs, {most}x"
+                if candidates[0].guessed
+                else f"played most, {most}x"
+            )
+            reason = f"{reason}, {most_text}" if reason else most_text
         elif linked is not None and linked.release_id in top:
             top = {linked.release_id}
             reason = f"{reason}, linked" if reason else "linked"

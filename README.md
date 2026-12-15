@@ -154,7 +154,10 @@ What is **sent**, and to whom:
 - **Discogs** (only with a token): your **collection** is read once a day, and the tracklist of
   each record once; also when a recognized track is on none of your records (a record added
   today), at most once every 10 minutes. Before a record's names and cover are shown, Discogs is asked again if the
-  copy is older than 6 hours (Discogs' rule). Nothing about what you play is sent to Discogs.
+  copy is older than 6 hours (Discogs' rule). **Guessing a record** (on by default, advanced setting): after two
+  recognized tracks in a row that are on none of your records, their **titles** (no artist, no audio) are searched on
+  Discogs to find the record that plays, at most once a minute and 12 times an hour. Turn *Guess records that are not
+  in your Discogs collection* off and nothing about what you play is sent to Discogs.
 - **Record context** (with Discogs): the next track on the side is shown from your collection
   at once. With Shazam on, **one** Shazam fingerprint of it is sent to check it (no audio), so a
   wrong guess is corrected and nothing is learned under a wrong name; with AudD alone, AudD gets a
