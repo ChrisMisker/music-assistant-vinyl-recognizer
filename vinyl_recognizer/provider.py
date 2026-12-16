@@ -86,7 +86,7 @@ if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
     from music_assistant.models.audio_analysis import AudioAnalysisData
 
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"
