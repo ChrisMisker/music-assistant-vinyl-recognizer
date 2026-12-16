@@ -15,10 +15,18 @@ import json
 import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeIs
 
 from .collection import close_words, is_own, same_artist, title_words
-from .database import ALIASES, DISCOGS_POSITION, DISCOGS_RELEASE_ID, artist_key, title_key
+from .database import (
+    ALIASES,
+    DISCOGS_POSITION,
+    DISCOGS_RELEASE_ID,
+    DURATION_SOURCE,
+    OBSERVED_DURATIONS,
+    artist_key,
+    title_key,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -270,19 +278,32 @@ class HistoryStore:
             ).fetchall()
         learned = _learned_by_title(learned_rows)
         links = _links(learned_rows)
+        lengths = {int(r[0]): _learned_length(json.loads(str(r[2]))) for r in learned_rows}
         plays = {(int(r[0]), str(r[1])): (int(r[2]), float(r[3])) for r in played}
         per_release: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for release_id, position, side, artist, title, duration in record_tracks:
             times, last = plays.get((int(release_id), str(position)), (0, None))
+            learned_id = links.get((int(release_id), str(position))) or _find_learned(
+                learned, artist, title
+            )
+            length = (
+                (float(duration), "record")
+                if duration
+                else lengths.get(learned_id)
+                if learned_id is not None
+                else None
+            )
             per_release[int(release_id)].append(
                 {
                     "position": position,
                     "side": side,
                     "artist": artist,
                     "title": title,
-                    "duration_seconds": duration,
-                    "learned_track_id": links.get((int(release_id), str(position)))
-                    or _find_learned(learned, artist, title),
+                    "duration_seconds": duration,  # the record's own (Discogs or entered)
+                    # what the page shows: the record's length, else what was learned
+                    "length_seconds": length[0] if length else None,
+                    "length_source": length[1] if length else None,
+                    "learned_track_id": learned_id,
                     "times_played": times,
                     "last_played": last,
                 }
@@ -300,6 +321,29 @@ class HistoryStore:
             }
             for release_id, title, artist, year, cover, fetched in releases
         ]
+
+
+def _learned_length(metadata: dict[str, Any]) -> tuple[float, str] | None:
+    """
+    Return a learned track's length and where it comes from, for a record without one.
+
+    "measured": seen twice on the turntable (adopted); "measured once": one observation, not
+    confirmed; "service": the recognition service's (often another edit, so not confirmed).
+    Measured lengths are turntable seconds, ending where the music fell below the threshold.
+    """
+    value = metadata.get("duration_seconds")
+    if metadata.get(DURATION_SOURCE) == "observed" and _is_number(value):
+        return float(value), "measured"
+    observed = [v for v in metadata.get(OBSERVED_DURATIONS) or [] if _is_number(v)]
+    if observed:
+        return float(observed[-1]), "measured once"
+    if _is_number(value) and float(value) > 0:
+        return float(value), "service"
+    return None
+
+
+def _is_number(value: Any) -> TypeIs[float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _dict_row(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:

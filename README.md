@@ -117,7 +117,8 @@ lists:
   be forgotten from *Played*. **Link** a track (or a single play) to a track on one of your records
   when it was not placed on the right one; a linked track takes the record's names (and its cover:
   a cover that came with a wrong artist is dropped). Only users who may change provider settings can do this.
-- **My records:** your Discogs collection, and per record which tracks have been learned. **Refresh
+- **My records:** your Discogs collection, and per record which tracks have been learned and how long they are
+  (the record's lengths, else measured on your turntable). **Refresh
   from Discogs** reads your collection now (otherwise once a day); *Refresh tracklist* re-reads one
   record. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,
   title and its tracklist, one line per track (`A1 Title 3:45`). Your own records are used just like

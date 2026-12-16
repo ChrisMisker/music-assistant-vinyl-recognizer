@@ -173,6 +173,55 @@ def test_records_show_which_tracks_were_learned(db_path: Path) -> None:
     assert fourth["learned_track_id"] is None
 
 
+def test_records_show_a_learned_length_when_the_record_has_none(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    collection = CollectionStore(db)
+    collection.replace_collection(
+        [CollectionItem(8, "Lengths", "Act", 1990, ("Vinyl",), None, "2026-01-01")]
+    )
+    titles = ("Printed", "Measured", "Once", "Service", "Nothing")
+    collection.save_tracklist(
+        DiscogsRelease(
+            release_id=8,
+            title="Lengths",
+            artist="Act",
+            year=1990,
+            formats=("Vinyl",),
+            cover_url=None,
+            tracks=tuple(
+                DiscogsTrack(f"A{i}", "A", "Act", t, 200.0 if t == "Printed" else None)
+                for i, t in enumerate(titles, 1)
+            ),
+        )
+    )
+    db.upsert_track({"artist": "Act", "title": "Printed", "duration_seconds": 999.0})
+    db.upsert_track(
+        {
+            "artist": "Act",
+            "title": "Measured",
+            "duration_seconds": 181.4,
+            "duration_source": "observed",
+            "observed_durations": [181.0, 181.8],
+        }
+    )
+    db.upsert_track(
+        {"artist": "Act", "title": "Once", "duration_seconds": 240.0, "observed_durations": [233.2]}
+    )
+    db.upsert_track({"artist": "Act", "title": "Service", "duration_seconds": 205.0})
+    db.upsert_track({"artist": "Act", "title": "Nothing"})
+    (record,) = HistoryStore(db).records()
+    shown = [(t["length_seconds"], t["length_source"]) for t in record["tracks"]]
+    assert shown == [
+        (200.0, "record"),  # the record's own length wins
+        (181.4, "measured"),
+        (233.2, "measured once"),
+        (205.0, "service"),
+        (None, None),
+    ]
+    # the record's own field stays the record's: the edit dialog's tracklist is built from it
+    assert [t["duration_seconds"] for t in record["tracks"]] == [200.0, None, None, None, None]
+
+
 async def test_the_play_log_writes_in_order(db_path: Path) -> None:
     store = HistoryStore(FingerprintDatabase(db_path))
     log = PlayLog(store, asyncio.to_thread, logger=None, clock=lambda: 10.0)

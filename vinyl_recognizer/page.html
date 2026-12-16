@@ -195,6 +195,21 @@ function cover(url) {
   return url ? el("img", { class: "cover", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
              : el("div", { class: "cover" });
 }
+// a record track's length: the record's own; else what was learned, marked as such
+const LENGTH_HINTS = {
+  "measured": "Measured on your turntable (seen twice)",
+  "measured once": "Measured once on your turntable, not confirmed yet",
+  "service": "From the recognition service: may be another edit of the song",
+};
+function trackLength(t) {
+  if (!t.length_seconds) return el("div", { class: "meta" }, "");
+  const source = t.length_source;
+  if (!source || source === "record") return el("div", { class: "meta" }, minutes(t.length_seconds));
+  const mark = source === "measured" ? " ≈" : " ?";
+  return el("div", { class: "meta", title: LENGTH_HINTS[source] || "" },
+    minutes(t.length_seconds), el("span", { class: "details" }, mark));
+}
+
 function minutes(seconds) {
   if (seconds === null || seconds === undefined) return "";
   const s = Math.round(seconds);
@@ -677,7 +692,7 @@ function recordRow(record) {
         el("div", { class: "grow" },
           el("div", {}, t.artist && t.artist !== full.artist ? `${t.artist} – ${t.title}` : t.title),
           el("div", { class: "details" }, t.times_played ? `played ${t.times_played}× on this record` : "")),
-        el("div", { class: "meta" }, minutes(t.duration_seconds)),
+        trackLength(t),
         el("div", { class: t.learned_track_id ? "learned" : "notlearned",
           title: t.learned_track_id ? "Learned: recognized locally" : "Not learned yet" },
           t.learned_track_id ? "✓" : "–"))), actions);

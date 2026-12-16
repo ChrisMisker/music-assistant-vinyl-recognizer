@@ -12,6 +12,9 @@
   **Privacy:** this sends the **titles** of those tracks to the Discogs search (no artist, no audio), at most once a
   minute and 12 times an hour. Nothing is added to your collection. It needs a Discogs token and can be turned off
   with the advanced setting *Guess records that are not in your Discogs collection*.
+- **Track lengths on *My records*.** Each track of a record now shows its length: the record's own (from Discogs or
+  as you entered it), else the length measured on your turntable (marked ≈), else the recognition service's (marked ?,
+  it can be another edit of the song). Hover a mark to see where a length comes from.
 
 ## 0.1.2 (2026-12-14)
 
