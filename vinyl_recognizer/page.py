@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,6 +42,7 @@ from .collection import (
 )
 from .database import is_discogs_image
 from .discogs import DiscogsError, parse_discogs_link
+from .musicbrainz import MusicBrainzError, parse_mbid
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from .database import FingerprintDatabase
     from .discogs import DiscogsClient, DiscogsRelease
     from .history import HistoryStore
+    from .musicbrainz import MusicBrainzClient
 
 PAGE_FILE = Path(__file__).with_name("page.html")
 HISTORY_PAGE_SIZE = 50
@@ -90,6 +92,7 @@ class PageApi:
         clock: Callable[[], float] = time.time,
         settings_url: str | None = None,
         discogs_reader: DiscogsClient | None = None,
+        musicbrainz: MusicBrainzClient | None = None,
     ) -> None:
         """
         Serve from these stores; Discogs (client and collection) is optional.
@@ -106,6 +109,7 @@ class PageApi:
         self._clock = clock
         self._settings_url = settings_url  # the provider's settings in MA (Discogs token)
         self._discogs_reader = discogs_reader or discogs
+        self._musicbrainz = musicbrainz  # fills in an own record without an account
         self._html: str | None = None
 
     async def handle(
@@ -157,8 +161,8 @@ class PageApi:
             return await self._refresh_collection()
         if path == "api/records/own":
             return await self._save_own(None, data)
-        if path == "api/records/from-discogs":
-            return await self._from_discogs(data)
+        if path == "api/records/fill-in":
+            return await self._fill_in(data)
         if found := _RECORD_ACTION.fullmatch(path):
             return await self._record_action(int(found[1]), found[2], data)
         return PageResponse(404, {"error": "Not found"})
@@ -360,27 +364,65 @@ class PageApi:
             return PageResponse(400, {"error": str(err)})
         return PageResponse(200, {"release_id": saved, "tracks": len(tracks)})
 
-    async def _from_discogs(self, data: dict[str, Any]) -> PageResponse:
+    async def _fill_in(self, data: dict[str, Any]) -> PageResponse:  # noqa: PLR0911 - per case
         """
-        Read a release for a pasted Discogs link and return it as the Add a record form.
+        Find a release for the Add a record form and return it filled in; nothing is stored.
 
-        Nothing is stored: the user checks the form and saves it as an own record. One request
-        (two for a master link); no cover: Discogs' images may not be kept.
+        From a pasted Discogs address (needs the token: Discogs answers nothing without one), a
+        pasted MusicBrainz address, or else the artist and title typed in the form (a
+        MusicBrainz release search, vinyl editions first; no account). The user checks the form
+        and saves it as an own record. No cover from Discogs (its images may not be kept); one
+        from the Cover Art Archive for a MusicBrainz release that has one.
         """
-        link = parse_discogs_link(str(data.get("url") or "")[:MAX_URL_LENGTH])
-        if link is None:
+        url = str(data.get("url") or "").strip()[:MAX_URL_LENGTH]
+        artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
+        title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
+        try:
+            if url and (link := parse_discogs_link(url)) is not None:
+                return await self._fill_in_from_discogs(*link)
+            mbid: str | None = None
+            if url:
+                mbid = parse_mbid(url)
+                if mbid is None:
+                    return PageResponse(
+                        400,
+                        {
+                            "error": "Paste a Discogs or MusicBrainz release address, or leave it "
+                            "empty and type the artist and album title."
+                        },
+                    )
+            elif not title:
+                return PageResponse(
+                    400,
+                    {"error": "Type the artist and the album title first, or paste an address."},
+                )
+            if self._musicbrainz is None:
+                return PageResponse(503, {"error": "MusicBrainz cannot be reached from here."})
+            if mbid is None:
+                mbid = await self._musicbrainz.find_release(artist, title)
+                if mbid is None:
+                    return PageResponse(
+                        404, {"error": f"MusicBrainz knows no album “{title}” by “{artist}”."}
+                    )
+            release = await self._musicbrainz.release(mbid)
+        except MusicBrainzError as err:
+            if err.status in {400, 404}:
+                return PageResponse(404, {"error": "MusicBrainz has no such release."})
             return PageResponse(
-                400, {"error": "Paste a Discogs address like https://www.discogs.com/release/123."}
+                502, {"error": "MusicBrainz could not be reached; try again later."}
             )
+        return self._filled(release, "MusicBrainz", f"https://musicbrainz.org/release/{mbid}")
+
+    async def _fill_in_from_discogs(self, kind: str, number: int) -> PageResponse:
         if self._discogs_reader is None:
             return PageResponse(
                 400,
                 {
                     "error": "Discogs reads a release only with a token: enter your Discogs token "
-                    "in the provider's settings, or type the tracklist yourself."
+                    "in the provider's settings, or type the artist and album title and press "
+                    "Fill in (MusicBrainz, no account)."
                 },
             )
-        kind, number = link
         try:
             release_id = (
                 number if kind == "release" else await self._discogs_reader.main_release(number)
@@ -390,16 +432,27 @@ class PageApi:
             if err.status == 404:
                 return PageResponse(404, {"error": f"Discogs has no {kind} {number}."})
             return PageResponse(502, {"error": "Discogs could not be reached; try again later."})
+        release = replace(release, cover_url=None)  # Discogs' images may not be kept
+        return self._filled(release, "Discogs", f"https://www.discogs.com/release/{release_id}")
+
+    @staticmethod
+    def _filled(release: DiscogsRelease, source: str, link: str) -> PageResponse:
         if not release.tracks:
-            return PageResponse(400, {"error": "That release has no tracklist on Discogs."})
+            return PageResponse(400, {"error": f"That release has no tracklist on {source}."})
+        formats = ", ".join(release.formats)
         return PageResponse(
             200,
             {
                 "artist": release.artist[:MAX_NAME_LENGTH],
                 "title": release.title[:MAX_NAME_LENGTH],
                 "year": release.year,
+                "cover_url": release.cover_url,
                 "tracklist": _tracklist_text(release),
-                "discogs_release_id": release.release_id,
+                "source": source,
+                "found": f"{release.artist} - {release.title}"
+                + (f" ({release.year})" if release.year else "")
+                + (f", {formats}" if formats else ""),
+                "link": link,
             },
         )
 

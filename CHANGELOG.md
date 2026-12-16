@@ -17,11 +17,11 @@
 - **Track lengths on *My records*.** Each track of a record now shows its length: the record's own (from Discogs or
   as you entered it), else the length measured on your turntable (marked ≈), else the recognition service's (marked ?,
   it can be another edit of the song). Hover a mark to see where a length comes from.
-- **Add a record from its Discogs address.** A record that is on Discogs but that you don't keep in your collection
-  (a friend's, a borrowed one)? On *My records* → *Add a record*, paste its Discogs address and press *Fill in*:
-  artist, title, year and the tracklist with lengths are filled in for you to check and save. This needs your Discogs
-  token (Discogs answers nothing without one) and sends one request to Discogs for that record, only when you press
-  the button.
+- **Add a record without typing its tracklist.** On *My records* → *Add a record*, type the artist and album title
+  and press *Fill in*: the tracklist with lengths, the year and the cover come from MusicBrainz (free, no account),
+  vinyl editions first. Or paste a MusicBrainz address, or (with your Discogs token) a Discogs address of the exact
+  pressing. Check it and save. This sends one or two requests with what you typed or pasted, only when you press the
+  button.
 
 ## 0.1.2 (2026-12-14)
 

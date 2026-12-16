@@ -164,6 +164,25 @@ def parse_release(data: dict[str, Any]) -> DiscogsRelease:
     )
 
 
+def best_release(data: dict[str, Any]) -> str | None:
+    """
+    Return the MBID of the best hit of a release search: the best score, vinyl first.
+
+    Among equal scores a vinyl edition wins; a non-vinyl hit wins only with a clearly better
+    score (an album that was never on vinyl, or a misspelled vinyl entry).
+    """
+    best: tuple[int, int, str] | None = None
+    for release in data.get("releases") or []:
+        if not release.get("id"):
+            continue
+        vinyl = any(is_vinyl(m.get("format")) for m in release.get("media") or [])
+        score = int(release.get("score") or 0)
+        key = (score + (10 if vinyl else 0), int(vinyl), str(release["id"]))
+        if best is None or key[:2] > best[:2]:
+            best = key
+    return best[2] if best else None
+
+
 def parse_mbid(text: str) -> str | None:
     """Return the release MBID in a pasted musicbrainz.org/release/... address, or None."""
     if "musicbrainz.org/release/" not in text.lower():
@@ -241,6 +260,11 @@ class MusicBrainzClient:
         for place in found:
             self._mbids[release_number(place.release)] = place.release
         return found
+
+    async def find_release(self, artist: str, title: str) -> str | None:
+        """Return the MBID of the release that best fits an artist and album title, or None."""
+        query = f"release:{_quote(title)}" + (f" AND artist:{_quote(artist)}" if artist else "")
+        return best_release(await self._get("/release", {"query": query, "limit": 25}))
 
     async def release(self, release: int | str) -> DiscogsRelease:
         """Return a release with its tracklist, by MBID or by the provider's id for it."""

@@ -111,12 +111,12 @@ stored only in the provider's database, and are never sent anywhere. Edit or del
 same page. A record's cover is shown for all its tracks, also for plays from before you added it;
 without one, each track shows the recognition service's cover, if any.
 
-**Fill in from a Discogs address** (with a Discogs token): a record that is on Discogs but that you don't want in
-your collection (a friend's, a borrowed one)? Paste its address (e.g. `https://www.discogs.com/release/123-Artist-Title`,
-a master address or `[r123]`) in *Add a record* and press **Fill in**: artist, title, year and tracklist (with lengths)
-are filled in from Discogs, for you to check and save. This sends one request to Discogs for that release (two for a
-master address), only when you press it. Discogs answers only requests with a token, so without one the field is not
-shown. The cover is not filled in (Discogs' images may not be kept): add a cover address yourself if you like.
+**Fill in** (no typing the tracklist): type the artist and album title and press **Fill in**: the tracklist (with
+lengths), year and cover are looked up on [MusicBrainz](https://musicbrainz.org) (free, no account), vinyl editions
+first. Or paste a release address: a MusicBrainz one, or with a Discogs token a Discogs one (Discogs answers nothing
+without a token). Check what was filled in (another edition can have other sides or lengths) and save. This sends one
+or two requests to MusicBrainz or Discogs with what you typed or pasted, only when you press the button. A Discogs
+cover is never filled in (Discogs' images may not be kept).
 
 Added the same record to your Discogs collection later? When the collection is read (daily, or
 with **Refresh from Discogs**) your own record is merged into the Discogs one when artist, title

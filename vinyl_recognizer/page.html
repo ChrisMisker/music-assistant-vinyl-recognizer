@@ -130,13 +130,13 @@
     <strong id="record-heading">Add a record</strong>
     <div class="meta">For records that are not on Discogs (or without Discogs). The provider uses the
       tracklist like a Discogs one: the next track at once, and tracks no service knows.</div>
-    <div id="record-from-discogs" class="inline">
-      <input type="text" name="discogs_url" placeholder="Fill in from a Discogs address (optional): https://www.discogs.com/release/…" maxlength="2000">
-      <button class="small" type="button" id="record-fill">Fill in</button>
-    </div>
-    <div class="meta" id="record-fill-note"></div>
     <input type="text" name="artist" placeholder="Artist" required maxlength="300">
     <input type="text" name="title" placeholder="Title" required maxlength="300">
+    <div id="record-from-online" class="inline">
+      <input type="text" name="source_url" placeholder="Optional: a MusicBrainz or Discogs release address" maxlength="2000">
+      <button class="small" type="button" id="record-fill" title="Look the record up and fill in the rest: from the address, else from the artist and title above (MusicBrainz)">Fill in</button>
+    </div>
+    <div class="meta" id="record-fill-note">Type the artist and title and press <em>Fill in</em> to get the tracklist from MusicBrainz (no account), or paste a release address.</div>
     <input type="text" name="year" placeholder="Year (optional)" maxlength="4" inputmode="numeric">
     <input type="text" name="cover_url" placeholder="Cover image address, https://… (optional)" maxlength="2000">
     <textarea name="tracklist" required placeholder="One track per line, side and number first:
@@ -576,22 +576,28 @@ function recordDialog(existing) {
   for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) {
     fields.namedItem(name).value = existing ? (existing[name] ?? "") : "";
   }
-  // a new record can be filled in from a Discogs address (needs the token; nothing stored)
-  const fromDiscogs = document.getElementById("record-from-discogs");
+  // a new record can be filled in from MusicBrainz or Discogs (nothing stored until saved)
+  const fromOnline = document.getElementById("record-from-online");
   const note = document.getElementById("record-fill-note");
-  fromDiscogs.hidden = Boolean(existing) || !discogsOn;
-  fields.namedItem("discogs_url").value = "";
-  note.textContent = "";
+  const hint = note.dataset.hint || (note.dataset.hint = note.innerHTML);
+  fromOnline.hidden = Boolean(existing);
+  note.hidden = Boolean(existing);
+  fields.namedItem("source_url").value = "";
+  note.innerHTML = hint;
   const fill = document.getElementById("record-fill");
   fill.onclick = async () => {
-    const url = fields.namedItem("discogs_url").value.trim();
-    if (!url) return;
     fill.disabled = true;
-    note.textContent = "Reading Discogs…";
+    note.textContent = "Looking it up…";
     try {
-      const found = await postJson("api/records/from-discogs", { url });
-      for (const name of ["artist", "title", "year", "tracklist"]) fields.namedItem(name).value = found[name] ?? "";
-      note.textContent = `Filled in from Discogs release ${found.discogs_release_id}: check it, add a cover address if you like, then save.`;
+      const found = await postJson("api/records/fill-in", {
+        url: fields.namedItem("source_url").value.trim(),
+        artist: fields.namedItem("artist").value.trim(),
+        title: fields.namedItem("title").value.trim(),
+      });
+      for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) fields.namedItem(name).value = found[name] ?? "";
+      note.replaceChildren(`Filled in from ${found.source}: `,
+        el("a", { href: found.link, target: "_blank", rel: "noopener" }, found.found),
+        ". Check it (another edition can have other sides or lengths), then save.");
     } catch (err) {
       note.textContent = err.message;
     } finally {

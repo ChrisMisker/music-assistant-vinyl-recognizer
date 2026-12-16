@@ -15,6 +15,7 @@ from vinyl_recognizer.collection import (
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.discogs import CollectionItem, DiscogsError, DiscogsRelease, DiscogsTrack
 from vinyl_recognizer.history import HistoryStore, PlayRecord
+from vinyl_recognizer.musicbrainz import MusicBrainzError, release_number
 from vinyl_recognizer.page import PageApi
 
 if TYPE_CHECKING:
@@ -460,55 +461,111 @@ class FakeReader(FakeDiscogs):
         )
 
 
-async def test_a_discogs_link_fills_in_an_own_record(db_path: Path) -> None:
-    reader = FakeReader()
-    db = FingerprintDatabase(db_path)
+class FakeMusicBrainz:
+    """A MusicBrainz client that knows one album."""
+
+    MBID = "a1b2c3d4-0000-4000-8000-000000000001"
+
+    def __init__(self) -> None:
+        """Count requests."""
+        self.requests: list[str] = []
+
+    async def find_release(self, artist: str, title: str) -> str | None:
+        """Find the one album."""
+        self.requests.append(f"find {artist} - {title}")
+        return self.MBID if title.casefold() == "life and times" else None
+
+    async def release(self, release: int | str) -> DiscogsRelease:
+        """Return the album, or fail like MusicBrainz for another id."""
+        self.requests.append(f"release {release}")
+        if release != self.MBID:
+            raise MusicBrainzError("not found", 404)
+        return DiscogsRelease(
+            release_id=release_number(self.MBID),
+            title="Life And Times",
+            artist="Jim Croce",
+            year=1973,
+            formats=('12" Vinyl',),
+            cover_url="https://coverartarchive.org/release/x/front-500",
+            tracks=(DiscogsTrack("A1", "A", "Jim Croce", "One Less Set Of Footsteps", 140.0),),
+        )
+
+
+def _fill_api(
+    db: FingerprintDatabase, reader: FakeReader | None
+) -> tuple[PageApi, FakeMusicBrainz]:
+    musicbrainz = FakeMusicBrainz()
     api = PageApi(
         db,
         HistoryStore(db),
         CollectionStore(db),
-        None,  # the collection's client is not used for this
+        None,
         asyncio.to_thread,
         list,
         clock=lambda: NOW,
         discogs_reader=reader,  # type: ignore[arg-type]
+        musicbrainz=musicbrainz,  # type: ignore[arg-type]
+    )
+    return api, musicbrainz
+
+
+async def _fill(api: PageApi, **data: str) -> Any:
+    return await api.handle(
+        "POST", "api/records/fill-in", {}, json.dumps(data).encode(), can_edit=True
     )
 
-    async def post(url: str) -> Any:
-        return await api.handle(
-            "POST", "api/records/from-discogs", {}, json.dumps({"url": url}).encode(), can_edit=True
-        )
 
-    answer = await post("https://www.discogs.com/nl/release/123-Various-Hits")
+async def test_a_discogs_link_fills_in_an_own_record(db_path: Path) -> None:
+    reader = FakeReader()
+    db = FingerprintDatabase(db_path)
+    api, _ = _fill_api(db, reader)
+    answer = await _fill(api, url="https://www.discogs.com/nl/release/123-Various-Hits")
     assert answer.status == 200, answer.payload
-    assert answer.payload == {
-        "artist": "Various",
-        "title": "Hits",
-        "year": 1975,
-        "tracklist": "A1 Paul Williams - I Won't Last A Day Without You 4:30\nA2 Medley",
-        "discogs_release_id": 123,
-    }
+    filled = answer.payload
+    assert (filled["artist"], filled["title"], filled["year"]) == ("Various", "Hits", 1975)
+    assert filled["cover_url"] is None  # Discogs' images may not be kept
+    assert filled["source"] == "Discogs"
+    assert filled["link"] == "https://www.discogs.com/release/123"
+    assert (
+        filled["tracklist"] == "A1 Paul Williams - I Won't Last A Day Without You 4:30\nA2 Medley"
+    )
     # the form's tracklist reads back as the same tracks
-    assert parse_tracklist(answer.payload["tracklist"], "Various") == [
+    assert parse_tracklist(filled["tracklist"], "Various") == [
         ("A1", "Paul Williams", "I Won't Last A Day Without You", 270.0),
         ("A2", "Various", "Medley", None),
     ]
     # nothing is stored until the user saves the form
     assert not any(r["title"] == "Hits" for r in HistoryStore(db).records())
-    master = await post("https://www.discogs.com/master/45-Various-Hits")
-    assert master.status == 200
+    assert (await _fill(api, url="https://www.discogs.com/master/45-Various-Hits")).status == 200
     assert reader.requests[-2:] == ["master 45", "release 123"]
-    assert (await post("https://www.discogs.com/release/999-Nope")).status == 404
-    assert (await post("https://example.com/release/123")).status == 400
-    assert (await post("")).status == 400
-    # without a Discogs token nothing can be read: the answer says so
-    no_token = PageApi(db, HistoryStore(db), CollectionStore(db), None, asyncio.to_thread, list)
-    answer = await no_token.handle(
-        "POST",
-        "api/records/from-discogs",
-        {},
-        json.dumps({"url": "https://www.discogs.com/release/123"}).encode(),
-        can_edit=True,
-    )
+    assert (await _fill(api, url="https://www.discogs.com/release/999-Nope")).status == 404
+    assert (await _fill(api, url="https://example.com/release/123")).status == 400
+    assert (await _fill(api)).status == 400
+    # without a Discogs token a Discogs address cannot be read: the answer says what to do
+    no_token, _ = _fill_api(db, None)
+    answer = await _fill(no_token, url="https://www.discogs.com/release/123")
     assert answer.status == 400
     assert "token" in answer.payload["error"]
+
+
+async def test_musicbrainz_fills_in_an_own_record_without_an_account(db_path: Path) -> None:
+    api, musicbrainz = _fill_api(FingerprintDatabase(db_path), None)
+    answer = await _fill(api, artist="Jim Croce", title="Life and Times")
+    assert answer.status == 200, answer.payload
+    filled = answer.payload
+    assert filled["source"] == "MusicBrainz"
+    assert filled["title"] == "Life And Times"
+    assert filled["cover_url"] == "https://coverartarchive.org/release/x/front-500"
+    assert filled["tracklist"] == "A1 One Less Set Of Footsteps 2:20"
+    assert filled["found"] == 'Jim Croce - Life And Times (1973), 12" Vinyl'
+    assert filled["link"] == f"https://musicbrainz.org/release/{FakeMusicBrainz.MBID}"
+    by_address = await _fill(api, url=f"https://musicbrainz.org/release/{FakeMusicBrainz.MBID}")
+    assert by_address.status == 200
+    assert musicbrainz.requests == [
+        "find Jim Croce - Life and Times",
+        f"release {FakeMusicBrainz.MBID}",
+        f"release {FakeMusicBrainz.MBID}",
+    ]
+    assert (await _fill(api, artist="Jim Croce", title="Nothing Like It")).status == 404
+    other = "https://musicbrainz.org/release/a1b2c3d4-0000-4000-8000-00000000ffff"
+    assert (await _fill(api, url=other)).status == 404
