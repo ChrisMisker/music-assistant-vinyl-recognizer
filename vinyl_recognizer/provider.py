@@ -9,6 +9,7 @@ uses public MA APIs: MediaType.AUDIO_SOURCE, _run_offloaded and report_stream_me
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import shutil
 import time
@@ -25,6 +26,7 @@ from music_assistant_models.config_entries import (
 from music_assistant_models.enums import ConfigEntryType, MediaType, ProviderFeature
 from music_assistant_models.streamdetails import StreamMetadata
 
+from music_assistant.constants import MASS_LOGGER_NAME
 from music_assistant.models.audio_analysis_provider import AudioAnalysisProvider
 
 from .audd_client import AudDClient
@@ -930,7 +932,12 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             return
         self._recorders[session_id] = (recorder, asyncio.Lock())
         log_path = folder / f"{recorder.started}.log"
-        self._session_logs[session_id] = await asyncio.to_thread(SessionLog, self.logger, log_path)
+        # parts made at startup log on the logger of that moment (named after the domain); Music
+        # Assistant renames the provider's logger to the instance name once it is loaded
+        startup_logger = logging.getLogger(f"{MASS_LOGGER_NAME}.{self.domain}")
+        self._session_logs[session_id] = await asyncio.to_thread(
+            functools.partial(SessionLog, self.logger, log_path, also=startup_logger)
+        )
         # the database as it is when the recording starts: replaying against a later copy would
         # include what was learned (and pruned) during this very recording
         if session_id not in self._record_only and self._snapshots is not None:

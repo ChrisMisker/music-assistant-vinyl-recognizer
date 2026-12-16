@@ -114,6 +114,26 @@ def test_session_log_copies_info_lines_in_the_ma_format(tmp_path: Path) -> None:
     assert not any(isinstance(h, QueueHandler) for h in logger.handlers)
 
 
+def test_session_log_also_copies_the_startup_logger(tmp_path: Path) -> None:
+    # Music Assistant renames the provider's logger after loading; parts made at startup keep
+    # the old one (the loop watch's stall lines, the record guesser)
+    renamed = logging.getLogger("test.session_log.Vinyl Recognizer")
+    startup = logging.getLogger("test.session_log.vinyl_recognizer")
+    for each in (renamed, startup):
+        each.setLevel(logging.INFO)
+    path = tmp_path / "20261216-080000.log"
+    session_log = SessionLog(renamed, path, also=startup)
+    renamed.info("LOCAL HIT")
+    startup.info("Event loop stalled 120 ms")
+    session_log.close()
+    startup.info("after close: not copied")
+    text = path.read_text(encoding="utf-8")
+    assert "LOCAL HIT" in text
+    assert "Event loop stalled 120 ms" in text
+    assert "after close" not in text
+    assert not any(isinstance(h, QueueHandler) for h in startup.handlers)
+
+
 @pytest.mark.parametrize(
     ("recording", "waiting", "in_gap", "silence", "expected"),
     [

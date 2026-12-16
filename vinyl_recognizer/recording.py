@@ -203,9 +203,17 @@ class SessionLog:
     background thread, never on the event loop. Call close() off the event loop.
     """
 
-    def __init__(self, logger: logging.Logger, path: Path) -> None:
-        """Start copying the logger's records to path (opened on the first record)."""
-        self._logger = logger
+    def __init__(
+        self, logger: logging.Logger, path: Path, *, also: logging.Logger | None = None
+    ) -> None:
+        """
+        Start copying the logger's records to path (opened on the first record).
+
+        also: a second logger to copy, e.g. the provider's logger from before Music Assistant
+        renamed it to the instance name: parts made at startup (the loop watch, the record
+        guesser, the play log) keep logging on that one.
+        """
+        self._loggers = [logger] if also is None or also is logger else [logger, also]
         self._file = logging.FileHandler(path, encoding="utf-8", delay=True)
         self._file.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
         records: queue.SimpleQueue[logging.LogRecord] = queue.SimpleQueue()
@@ -213,10 +221,12 @@ class SessionLog:
         self._handler.setLevel(logging.INFO)
         self._listener = QueueListener(records, self._file)
         self._listener.start()
-        logger.addHandler(self._handler)
+        for each in self._loggers:
+            each.addHandler(self._handler)
 
     def close(self) -> None:
         """Stop copying, write what is pending and close the file (blocking)."""
-        self._logger.removeHandler(self._handler)
+        for each in self._loggers:
+            each.removeHandler(self._handler)
         self._listener.stop()
         self._file.close()
