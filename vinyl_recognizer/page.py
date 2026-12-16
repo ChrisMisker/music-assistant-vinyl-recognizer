@@ -27,13 +27,14 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .collection import (
     DISPLAY_MAX_AGE_HOURS,
+    STATE_USERNAME,
     is_own,
     parse_tracklist,
     refresh_collection_list,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from .collection import CollectionStore
     from .database import FingerprintDatabase
     from .discogs import DiscogsClient, DiscogsRelease
+    from .guess import RecordGuesser
     from .history import HistoryStore
     from .musicbrainz import MusicBrainzClient
 
@@ -66,6 +68,7 @@ _RECORD = re.compile(r"api/records/(-?\d+)")
 _RECORD_ACTION = re.compile(r"api/records/(-?\d+)/(refresh|edit|delete|merge)")
 _PLAY_FORGET = re.compile(r"api/plays/([0-9a-f]{32})/forget")
 _LINK = re.compile(r"api/(tracks|plays)/(\d+|[0-9a-f]{32})/link")
+_GUESS_ACTION = re.compile(r"api/guess/(pick|save|add)")
 MAX_URL_LENGTH = 2000
 
 
@@ -93,6 +96,7 @@ class PageApi:
         settings_url: str | None = None,
         discogs_reader: DiscogsClient | None = None,
         musicbrainz: MusicBrainzClient | None = None,
+        guesser: RecordGuesser | None = None,
     ) -> None:
         """
         Serve from these stores; Discogs (client and collection) is optional.
@@ -110,6 +114,7 @@ class PageApi:
         self._settings_url = settings_url  # the provider's settings in MA (Discogs token)
         self._discogs_reader = discogs_reader or discogs
         self._musicbrainz = musicbrainz  # fills in an own record without an account
+        self._guesser = guesser  # records guessed for tracks on none of the user's records
         self._html: str | None = None
 
     async def handle(
@@ -144,6 +149,8 @@ class PageApi:
             return PageResponse(200, {**await self._records(), "can_edit": can_edit})
         if found := _RECORD.fullmatch(path):
             return await self._record(int(found[1]))
+        if path == "api/guess/pressings":
+            return await self._pressings(query.get("release_id", ""))
         return PageResponse(404, {"error": "Not found"})
 
     async def _post(self, path: str, body: bytes) -> PageResponse:  # noqa: PLR0911 - per route
@@ -163,6 +170,8 @@ class PageApi:
             return await self._save_own(None, data)
         if path == "api/records/fill-in":
             return await self._fill_in(data)
+        if found := _GUESS_ACTION.fullmatch(path):
+            return await self._guess_action(found[1], data)
         if found := _RECORD_ACTION.fullmatch(path):
             return await self._record_action(int(found[1]), found[2], data)
         return PageResponse(404, {"error": "Not found"})
@@ -456,6 +465,105 @@ class PageApi:
             },
         )
 
+    # --- a guessed record: the user's pick, saving it, adding it to Discogs ---------------------
+
+    def _guessed(self, value: Any) -> tuple[int, DiscogsRelease] | None:
+        """Return a release id the page sent and the guessed record it names, if it is one."""
+        if self._guesser is None or not isinstance(value, int) or isinstance(value, bool):
+            return None
+        release = self._guesser.guessed_release(value)
+        return None if release is None else (value, release)
+
+    async def _guess_action(self, action: str, data: dict[str, Any]) -> PageResponse:
+        guessed = self._guessed(data.get("release_id"))
+        if guessed is None or self._guesser is None:
+            return PageResponse(
+                404, {"error": "That record is no longer guessed (the guess changed or expired)."}
+            )
+        release_id, release = guessed
+        if action == "pick":
+            self._guesser.pick(release_id)
+            return PageResponse(200, {"picked": release_id})
+        if action == "save":
+            return await self._save_guess(release_id, release)
+        return await self._add_guess(release_id, data.get("pressing_id"))
+
+    async def _save_guess(self, release_id: int, release: DiscogsRelease) -> PageResponse:
+        """Store a guessed record as the user's own record; its plays and links move to it."""
+        assert self._guesser is not None
+        cover = release.cover_url if not is_discogs_image(release.cover_url) else None
+        positions = _form_positions(release)
+        tracks = [
+            (position, t.artist[:MAX_NAME_LENGTH], t.title[:MAX_NAME_LENGTH], t.duration_seconds)
+            for position, t in zip(positions, release.tracks, strict=True)
+        ]
+        store = self._collection_store()
+        own_id = await self._run_blocking(
+            store.save_own_record,
+            None,
+            release.title[:MAX_NAME_LENGTH],
+            release.artist[:MAX_NAME_LENGTH],
+            release.year,
+            cover,
+            tracks,
+        )
+        if positions == [t.position for t in release.tracks]:
+            await self._run_blocking(store.adopt_guess, release_id, own_id)
+        self._guesser.forget(release_id)
+        return PageResponse(200, {"release_id": own_id, "tracks": len(tracks)})
+
+    async def _pressings(self, value: str) -> PageResponse:
+        """Return the vinyl pressings of a guessed Discogs record, for the user to pick theirs."""
+        guessed = self._guessed(int(value)) if value.lstrip("-").isdigit() else None
+        if guessed is None or self._guesser is None:
+            return PageResponse(404, {"error": "That record is no longer guessed."})
+        master = self._guesser.master_of(guessed[0])
+        if self._discogs is None:
+            return PageResponse(400, {"error": "Adding to Discogs needs your Discogs token."})
+        try:
+            versions = await self._discogs.vinyl_versions(master) if master is not None else []
+        except DiscogsError:
+            return PageResponse(502, {"error": "Discogs could not be reached; try again later."})
+        pressings = [asdict(v) for v in versions]
+        if not any(v["release_id"] == guessed[0] for v in pressings):
+            release = guessed[1]
+            pressings.insert(  # a release without a master, or beyond the first page
+                0,
+                {
+                    "release_id": guessed[0],
+                    "title": release.title,
+                    "label": "",
+                    "catno": "",
+                    "country": "",
+                    "year": str(release.year or ""),
+                    "format": ", ".join(release.formats),
+                    "have": 0,
+                },
+            )
+        return PageResponse(200, {"guessed": guessed[0], "pressings": pressings})
+
+    async def _add_guess(self, release_id: int, pressing: Any) -> PageResponse:
+        """Add the pressing the user picked to their Discogs collection; the guess moves to it."""
+        assert self._guesser is not None
+        if self._discogs is None or self._collection is None:
+            return PageResponse(400, {"error": "Adding to Discogs needs your Discogs token."})
+        if not isinstance(pressing, int) or isinstance(pressing, bool) or pressing <= 0:
+            return PageResponse(400, {"error": "Choose your pressing first."})
+        store = self._collection_store()
+        try:
+            username = (await self._run_blocking(store.state)).get(STATE_USERNAME)
+            username = username or await self._discogs.username()
+            await self._discogs.add_to_collection(username, pressing)
+        except DiscogsError as err:
+            return PageResponse(502, {"error": f"Discogs did not add it ({err})."})
+        result = await sync_collection(
+            self._discogs, store, None, time.strftime("%Y-%m-%d"), self._run_blocking, force=True
+        )
+        if result.error is None:
+            await self._run_blocking(store.adopt_guess, release_id, pressing)
+        self._guesser.forget(release_id)
+        return PageResponse(200, {"added": pressing, "synced": result.error is None})
+
     async def _history_page(self, query: dict[str, str], *, can_edit: bool) -> dict[str, Any]:
         try:
             before = float(query["before"]) if query.get("before") else None
@@ -482,6 +590,7 @@ class PageApi:
             "now_playing": self._now_playing(),
             "can_edit": can_edit,
             "discogs": self._discogs is not None,
+            "guess": self._guesser.view() if self._guesser is not None else None,
         }
 
     async def _fresh_releases(self, release_ids: set[int]) -> set[int]:
@@ -576,10 +685,27 @@ class PageApi:
         return PageResponse(200, record)
 
 
+_FORM_POSITION = re.compile(r"[A-Za-z]{1,2}\d{1,3}[a-z]?|\d{1,3}")
+
+
+def _form_positions(release: DiscogsRelease) -> list[str]:
+    """
+    Return the positions as an own record keeps them: as printed when they all fit the form.
+
+    A set of discs ("1-2", "CD2-3") is numbered through instead: the form reads only "A1"/"3".
+    """
+    positions = [t.position for t in release.tracks]
+    if all(_FORM_POSITION.fullmatch(p) for p in positions) and len(set(positions)) == len(
+        positions
+    ):
+        return positions
+    return [str(n) for n in range(1, len(positions) + 1)]
+
+
 def _tracklist_text(release: DiscogsRelease) -> str:
     """Return a release's tracklist in the Add a record form's format (see parse_tracklist)."""
     lines = []
-    for track in release.tracks:
+    for position, track in zip(_form_positions(release), release.tracks, strict=True):
         name = (
             track.title
             if track.artist in {"", release.artist}
@@ -589,7 +715,7 @@ def _tracklist_text(release: DiscogsRelease) -> str:
         if track.duration_seconds:
             seconds = round(track.duration_seconds)
             length = f" {seconds // 60}:{seconds % 60:02d}"
-        lines.append(f"{track.position} {name}{length}")
+        lines.append(f"{position} {name}{length}")
     return "\n".join(lines)
 
 

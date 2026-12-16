@@ -32,7 +32,7 @@ import re
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .collection import CollectionTrack, same_artist, similar_title
 from .discogs import DiscogsError, DiscogsRelease
@@ -87,6 +87,8 @@ class _Candidate:
 
     release: DiscogsRelease
     have: int  # how common it is: Discogs users owning it, or MusicBrainz editions of it
+    master_id: int | None  # Discogs: the master (its pressings can be added to the collection)
+    link: str | None  # the release's page, for the user
     tracks: list[CollectionTrack]
     last_index: int  # tracklist index of the last heard track on this record
     chain: int  # heard tracks in a row that fit this record
@@ -141,6 +143,8 @@ class Found:
 
     release: DiscogsRelease
     popularity: int  # larger = more common (picks the one to show among several)
+    master_id: int | None = None  # Discogs only
+    link: str | None = None  # the release's page
 
 
 class RecordFinder(Protocol):
@@ -178,7 +182,15 @@ class DiscogsFinder:
             picked.append(hit)
             if len(picked) >= GUESS_MAX_MASTERS:
                 break
-        return [Found(await self._client.release(h.release_id), h.have) for h in picked]
+        return [
+            Found(
+                await self._client.release(h.release_id),
+                h.have,
+                master_id=h.master_id,
+                link=f"https://www.discogs.com/release/{h.release_id}",
+            )
+            for h in picked
+        ]
 
 
 class MusicBrainzFinder:
@@ -228,7 +240,13 @@ class MusicBrainzFinder:
         found = []
         for editions in ranked:
             edition = next((e for e in editions if is_vinyl(e.format)), editions[0])
-            found.append(Found(await self._client.release(edition.release), len(editions)))
+            found.append(
+                Found(
+                    await self._client.release(edition.release),
+                    len(editions),
+                    link=f"https://musicbrainz.org/release/{edition.release}",
+                )
+            )
         return found
 
 
@@ -374,7 +392,16 @@ class RecordGuesser:
             tracks = _record_tracks(one.release)
             if places := placements(tracks, titles):
                 candidates.append(
-                    _Candidate(one.release, one.popularity, tracks, places[0], len(titles), now)
+                    _Candidate(
+                        one.release,
+                        one.popularity,
+                        one.master_id,
+                        one.link,
+                        tracks,
+                        places[0],
+                        len(titles),
+                        now,
+                    )
                 )
         return candidates
 
@@ -453,6 +480,74 @@ class RecordGuesser:
             if (candidate := self._candidate(track.release_id)) is not None:
                 counts[track.release_id] = candidate.have
         return counts
+
+    # --- what the page shows and the user decides ---------------------------------------------
+
+    def view(self) -> dict[str, Any] | None:
+        """Return the current guess for the page, or None when there is none."""
+        self._expire(self._clock())
+        if not self._candidates:
+            return None
+        ranked = sorted(self._candidates, key=lambda c: c.have, reverse=True)
+        return {
+            "source": self._finder.source,
+            "heard": [h.title for h in self._heard],
+            "decided": len(ranked) == 1 and self._trusted(ranked[0]),
+            "candidates": [
+                {
+                    "release_id": c.release.release_id,
+                    "artist": c.release.artist,
+                    "title": c.release.title,
+                    "year": c.release.year,
+                    "formats": list(c.release.formats),
+                    "cover_url": c.release.cover_url,
+                    "link": c.link,
+                    "popularity": c.have,
+                    "popularity_label": self._finder.popularity,
+                    "position": c.tracks[c.last_index].position,
+                    "next_title": (
+                        c.tracks[c.last_index + 1].title
+                        if c.last_index + 1 < len(c.tracks)
+                        and c.tracks[c.last_index + 1].side == c.tracks[c.last_index].side
+                        else None
+                    ),
+                    "can_add_to_discogs": self._finder.source == "Discogs",
+                }
+                for c in ranked
+            ],
+        }
+
+    def pick(self, release_id: int) -> bool:
+        """Keep only this guessed record and trust it (the user said it is the one)."""
+        candidate = self._candidate(release_id)
+        if candidate is None:
+            return False
+        candidate.chain = max(candidate.chain, GUESS_TRUST_TRACKS)
+        self._candidates = [candidate]
+        self._logger.info(
+            "RECORD GUESS: the user picked %s - %s [%d]",
+            candidate.release.artist,
+            candidate.release.title,
+            release_id,
+        )
+        if self._on_ready is not None:
+            self._on_ready()  # the playing track shows this record's names at once
+        return True
+
+    def guessed_release(self, release_id: int) -> DiscogsRelease | None:
+        """Return a guessed record as read (to save it as the user's own record)."""
+        candidate = self._candidate(release_id)
+        return None if candidate is None else candidate.release
+
+    def master_of(self, release_id: int) -> int | None:
+        """Return the Discogs master of a guessed record (its pressings), if any."""
+        candidate = self._candidate(release_id)
+        return None if candidate is None else candidate.master_id
+
+    def forget(self, release_id: int) -> None:
+        """Drop a guessed record that became the user's own (saved or added to Discogs)."""
+        self._candidates = [c for c in self._candidates if c.release.release_id != release_id]
+        self._heard.clear()
 
     def close(self) -> None:
         """Stop a running search."""

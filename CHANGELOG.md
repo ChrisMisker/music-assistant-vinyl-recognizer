@@ -14,6 +14,12 @@
   without a token **artist and title** go to MusicBrainz; never audio. At most one search a minute and 12 an hour,
   plus reading the tracklists of the best few records. Nothing is added to your collection. Turn it off with the
   advanced setting *Guess records that are not in your collection*.
+- **Keep a guessed record.** While a record is being guessed, the *Played* page shows it at the top ("Probably this
+  one", or "One of these records" with the next track each expects). *This is it* tells the provider which one plays.
+  *Save as my record* keeps it under *My records* with its tracklist, so it is known next time. With your Discogs token,
+  *Add to Discogs…* lists its vinyl pressings: pick yours and it is added to your Discogs collection (the
+  "Uncategorized" folder). Tracks already played move to the saved or added record. **This is the only time the
+  provider writes to your Discogs account, and only when you press the button.**
 - **Track lengths on *My records*.** Each track of a record now shows its length: the record's own (from Discogs or
   as you entered it), else the length measured on your turntable (marked ≈), else the recognition service's (marked ?,
   it can be another edit of the song). Hover a mark to see where a length comes from.

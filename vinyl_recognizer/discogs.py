@@ -213,6 +213,38 @@ def parse_release(data: dict[str, Any]) -> DiscogsRelease:
     )
 
 
+@dataclass(frozen=True)
+class Pressing:
+    """One vinyl version of a master, for the user to pick theirs."""
+
+    release_id: int
+    title: str
+    label: str
+    catno: str
+    country: str
+    year: str
+    format: str
+    have: int
+
+
+def parse_versions(data: dict[str, Any]) -> list[Pressing]:
+    """Return the versions of one /masters/{id}/versions page."""
+    return [
+        Pressing(
+            release_id=int(v["id"]),
+            title=str(v.get("title") or "").strip(),
+            label=str(v.get("label") or "").strip(),
+            catno=str(v.get("catno") or "").strip(),
+            country=str(v.get("country") or "").strip(),
+            year=str(v.get("released") or "").strip()[:4],
+            format=str(v.get("format") or "").strip(),
+            have=int(((v.get("stats") or {}).get("community") or {}).get("in_collection") or 0),
+        )
+        for v in data.get("versions") or []
+        if v.get("id")
+    ]
+
+
 def parse_search_hits(data: dict[str, Any]) -> list[SearchHit]:
     """Return the release hits of one /database/search page, in Discogs' order."""
     hits = []
@@ -261,6 +293,12 @@ class DiscogsClient:
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """GET one API path, paced; raise DiscogsError on anything but a JSON 200."""
+        return await self._request("GET", path, params)
+
+    async def _request(
+        self, method: str, path: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Send one request, paced; raise DiscogsError on anything but a JSON 200/201."""
         async with self._lock:
             await asyncio.sleep(max(0.0, self._next_request - time.monotonic()))
             self._next_request = time.monotonic() + MIN_INTERVAL_SECONDS
@@ -270,7 +308,8 @@ class DiscogsClient:
                 "Accept": "application/json",
             }
             try:
-                async with self._session.get(
+                async with self._session.request(
+                    method,
                     f"{API}{path}",
                     params=params,
                     headers=headers,
@@ -279,7 +318,7 @@ class DiscogsClient:
                     remaining = response.headers.get("X-Discogs-Ratelimit-Remaining")
                     if response.status == 429 or remaining == "0":
                         self._next_request = time.monotonic() + RATE_LIMIT_PAUSE_SECONDS
-                    if response.status != 200:
+                    if response.status not in {200, 201}:
                         msg = f"Discogs answered HTTP {response.status} for {path.split('?', maxsplit=1)[0]}"
                         raise DiscogsError(msg, response.status)
                     data: dict[str, Any] = await response.json()
@@ -319,6 +358,24 @@ class DiscogsClient:
             msg = f"Discogs master {int(master_id)} has no main release"
             raise DiscogsError(msg)
         return int(data["main_release"])
+
+    async def vinyl_versions(self, master_id: int) -> list[Pressing]:
+        """Return the vinyl versions of a master (first 100), most owned first."""
+        data = await self._get(
+            f"/masters/{int(master_id)}/versions",
+            {"format": "Vinyl", "per_page": SEARCH_PAGE_SIZE, "sort": "released"},
+        )
+        return sorted(parse_versions(data), key=lambda v: v.have, reverse=True)
+
+    async def add_to_collection(self, username: str, release_id: int) -> None:
+        """
+        Add a release to the user's collection (folder 1, "Uncategorized").
+
+        Writes to the user's Discogs account: only when the user asks for it on the page.
+        """
+        await self._request(
+            "POST", f"/users/{username}/collection/folders/1/releases/{int(release_id)}"
+        )
 
     async def search_vinyl(self, query: str) -> list[SearchHit]:
         """

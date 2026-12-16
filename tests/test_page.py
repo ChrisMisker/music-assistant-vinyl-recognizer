@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from vinyl_recognizer.collection import (
@@ -13,7 +15,14 @@ from vinyl_recognizer.collection import (
     parse_tracklist,
 )
 from vinyl_recognizer.database import FingerprintDatabase
-from vinyl_recognizer.discogs import CollectionItem, DiscogsError, DiscogsRelease, DiscogsTrack
+from vinyl_recognizer.discogs import (
+    CollectionItem,
+    DiscogsError,
+    DiscogsRelease,
+    DiscogsTrack,
+    Pressing,
+)
+from vinyl_recognizer.guess import Found, RecordGuesser
 from vinyl_recognizer.history import HistoryStore, PlayRecord
 from vinyl_recognizer.musicbrainz import MusicBrainzError, release_number
 from vinyl_recognizer.page import PageApi
@@ -96,6 +105,7 @@ async def test_the_page_and_an_empty_history(db_path: Path) -> None:
         "now_playing": [{"source": "Sendspin: Lenco", "artist": None, "title": None}],
         "can_edit": False,
         "discogs": False,
+        "guess": None,
     }
     missing = await api.handle("GET", "api/nothing", {}, b"", can_edit=True)
     assert missing.status == 404
@@ -569,3 +579,148 @@ async def test_musicbrainz_fills_in_an_own_record_without_an_account(db_path: Pa
     assert (await _fill(api, artist="Jim Croce", title="Nothing Like It")).status == 404
     other = "https://musicbrainz.org/release/a1b2c3d4-0000-4000-8000-00000000ffff"
     assert (await _fill(api, url=other)).status == 404
+
+
+GUESSED = DiscogsRelease(
+    release_id=555,
+    title="Guessed Album",
+    artist="Act",
+    year=1980,
+    formats=("Vinyl",),
+    cover_url=None,
+    tracks=(
+        DiscogsTrack("A1", "A", "Act", "Song One", 180.0),
+        DiscogsTrack("A2", "A", "Act", "Song Two", 190.0),
+        DiscogsTrack("A3", "A", "Act", "Song Three", 200.0),
+    ),
+)
+
+
+class StubFinder:
+    """A finder that knows the guessed album and one other record with the same start."""
+
+    source = "Discogs"
+    popularity = "have"
+
+    async def find(self, heard: list[tuple[str, str]]) -> list[Found]:
+        """Return both records."""
+        other = DiscogsRelease(666, "Other", "Act", 1990, ("Vinyl",), None, GUESSED.tracks[:2])
+        return [Found(GUESSED, 50, master_id=77), Found(other, 10, master_id=88)]
+
+
+class AddingDiscogs(FakeDiscogs):
+    """A Discogs account that gets the guessed pressing added to its collection."""
+
+    def __init__(self) -> None:
+        """Start without the pressing."""
+        super().__init__()
+        self.owned: list[int] = []
+
+    async def vinyl_versions(self, master_id: int) -> list[Pressing]:
+        """Return two pressings of master 77."""
+        self.requests.append(f"versions {master_id}")
+        return [
+            Pressing(556, "Guessed Album", "Label", "LB 1", "NL", "1980", "LP, Album", 30),
+            Pressing(555, "Guessed Album", "Label", "LB 1", "UK", "1980", "LP, Album", 20),
+        ]
+
+    async def add_to_collection(self, username: str, release_id: int) -> None:
+        """Add it."""
+        self.requests.append(f"add {username} {release_id}")
+        self.owned.append(release_id)
+
+    async def collection(self, username: str) -> AsyncIterator[CollectionItem]:
+        """Yield what was added."""
+        self.requests.append(f"collection {username}")
+        for release_id in self.owned:
+            yield CollectionItem(release_id, "Guessed Album", "Act", 1980, ("Vinyl",), None, None)
+
+    async def release(self, release_id: int) -> DiscogsRelease:
+        """Return the pressing (the same tracks)."""
+        self.requests.append(f"release {release_id}")
+        return replace(GUESSED, release_id=release_id)
+
+
+async def _guessing_api(
+    db_path: Path, discogs: FakeDiscogs | None = None
+) -> tuple[PageApi, FingerprintDatabase, RecordGuesser]:
+    db = FingerprintDatabase(db_path)
+    guesser = RecordGuesser(StubFinder(), logging.getLogger("test.page.guess"))
+    guesser.heard_track("Act", "Song One")
+    guesser.heard_track("Act", "Song Two")
+    assert guesser._task is not None
+    await guesser._task
+    api = PageApi(
+        db,
+        HistoryStore(db),
+        CollectionStore(db),
+        discogs,  # type: ignore[arg-type]
+        asyncio.to_thread,
+        list,
+        clock=lambda: NOW,
+        guesser=guesser,
+    )
+    return api, db, guesser
+
+
+async def _send(api: PageApi, path: str, data: dict[str, Any]) -> Any:
+    return await api.handle("POST", path, {}, json.dumps(data).encode(), can_edit=True)
+
+
+async def test_the_played_page_shows_the_guess_and_the_user_picks_one(db_path: Path) -> None:
+    api, _, guesser = await _guessing_api(db_path)
+    data = await _get(api, "api/history")
+    guess = data["guess"]
+    assert guess["source"] == "Discogs"
+    assert [c["release_id"] for c in guess["candidates"]] == [555, 666]  # most owned first
+    first = guess["candidates"][0]
+    assert (first["position"], first["next_title"], first["can_add_to_discogs"]) == (
+        "A2",
+        "Song Three",
+        True,
+    )
+    assert first["link"] is None  # StubFinder gives none
+    assert not guess["decided"]
+    picked = await _send(api, "api/guess/pick", {"release_id": 555})
+    assert picked.status == 200
+    after = (await _get(api, "api/history"))["guess"]
+    assert [c["release_id"] for c in after["candidates"]] == [555]
+    assert after["decided"]
+    (track,) = guesser.lookup("Act", "Song Two")
+    assert not track.guessed  # trusted: learned and placed like a record of the user's
+    assert (await _send(api, "api/guess/pick", {"release_id": 666})).status == 404
+
+
+async def test_a_guessed_record_saved_as_an_own_record_keeps_its_plays(db_path: Path) -> None:
+    api, db, guesser = await _guessing_api(db_path)
+    history = HistoryStore(db)
+    history.add(PlayRecord("p1", NOW - 400, 180.0, title="Song One", release_id=555, position="A1"))
+    saved = await _send(api, "api/guess/save", {"release_id": 555})
+    assert saved.status == 200, saved.payload
+    own_id = saved.payload["release_id"]
+    assert own_id < 0
+    (record,) = [r for r in history.records() if r["release_id"] == own_id]
+    assert [t["title"] for t in record["tracks"]] == ["Song One", "Song Two", "Song Three"]
+    assert record["tracks"][0]["times_played"] == 1  # the play moved to the own record
+    assert guesser.view() is not None  # the other record is still a guess
+    assert [c["release_id"] for c in guesser.view()["candidates"]] == [666]  # type: ignore[index]
+
+
+async def test_a_guessed_pressing_is_added_to_the_discogs_collection(db_path: Path) -> None:
+    discogs = AddingDiscogs()
+    api, db, guesser = await _guessing_api(db_path, discogs)
+    history = HistoryStore(db)
+    history.add(PlayRecord("p1", NOW - 400, 180.0, title="Song Two", release_id=555, position="A2"))
+    pressings = await _get(api, "api/guess/pressings", release_id="555")
+    assert [p["release_id"] for p in pressings["pressings"]] == [556, 555]
+    assert pressings["pressings"][0]["country"] == "NL"
+    assert (await _send(api, "api/guess/add", {"release_id": 555})).status == 400  # no pressing
+    added = await _send(api, "api/guess/add", {"release_id": 555, "pressing_id": 556})
+    assert added.status == 200, added.payload
+    assert added.payload == {"added": 556, "synced": True}
+    assert "add me 556" in discogs.requests
+    (record,) = [r for r in history.records() if r["release_id"] == 556]
+    assert record["tracks"][1]["times_played"] == 1  # the play moved to the pressing added
+    assert 555 not in [
+        c["release_id"] for c in (guesser.view() or {"candidates": []})["candidates"]
+    ]

@@ -63,7 +63,8 @@ Records that are not in your collection are shown with the service's names, as w
   6 hours, as Discogs' terms require. Learned tracks never keep Discogs' cover: it is always shown
   from the record's current copy (a record you remove from your collection loses it).
 - **What is sent to Discogs:** the token reads your own collection. With *Guess records* on (the default), the
-  titles of tracks that are on none of your records are searched too (below). Nothing else about what you play.
+  titles of tracks that are on none of your records are searched too (below). Nothing else about what you play. The
+  provider writes to your account only when you press *Add to Discogs…* (below).
 - The copy lives in the provider's database on your server. Removing the token deletes it
   (records you added yourself stay).
 - A track placed on the wrong record (or on none) can be linked by hand on the page: *Link* next
@@ -95,6 +96,15 @@ that has the two tracks one after the other on one side is kept as a candidate.
 - Measured on 182 real sequences of played tracks: after two tracks the right next track was predicted in about 7 of
   10 cases; after three, the right record was found in 6 of 10 and a wrong one in less than 1 of 10 (mostly a box set
   that repeats a studio album: the track names were right anyway).
+- **On the *Played* page** the guess is shown at the top while it lasts: the record (or the records still in the
+  running, with the next track each expects), its cover and a link to it. Buttons:
+  - **This is it**: when several fit, tell the provider which one plays (it is then used like your own records).
+  - **Save as my record**: keep it under *My records* with its tracklist (and its MusicBrainz cover; never a Discogs
+    one). Tracks already played move to it. Stored only on your server.
+  - **Add to Discogs…** (with a token, for a record found on Discogs): shows the vinyl pressings of the album; pick
+    yours (label, catalogue number and country are on the sleeve) and it is added to your Discogs collection, folder
+    "Uncategorized". The collection is then read again and tracks already played move to it. This is the only thing
+    the provider ever writes to your Discogs account, and only when you press the button.
 - Turn it off with the advanced setting *Guess records that are not in your collection*.
 - **Without a Discogs token** the records are looked up on MusicBrainz (free, no account): per heard track one search
   with its artist and title, then the tracklists of the best few albums (vinyl editions first). It finds the right

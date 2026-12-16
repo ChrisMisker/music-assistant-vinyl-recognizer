@@ -116,6 +116,19 @@
     </div>
   </form>
 </dialog>
+<dialog id="pressing" class="wide">
+  <form method="dialog">
+    <strong>Add to your Discogs collection</strong>
+    <div class="meta" id="pressing-what"></div>
+    <select name="pressing" required size="8"></select>
+    <div class="meta">Choose the pressing you have (label, catalogue number and country are on the sleeve and the
+      label). It is added to your collection's “Uncategorized” folder; nothing else is changed.</div>
+    <div class="buttons">
+      <button class="small" value="cancel" formnovalidate>Cancel</button>
+      <button class="small" value="ok">Add</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="link">
   <form method="dialog">
     <strong>Link to a record</strong>
@@ -304,7 +317,62 @@ let nowBox = null;
 
 function keyOf(data) {
   return JSON.stringify([data.plays.map((p) => [p.passage_id, p.outcome, p.title, p.learned]).slice(0, 5),
-    data.now_playing]);
+    data.now_playing, data.guess && [data.guess.decided, data.guess.candidates.map((c) => [c.release_id, c.position])]]);
+}
+
+// a record guessed for tracks on none of your records (Discogs search, else MusicBrainz)
+function guessBox(guess) {
+  const several = guess.candidates.length > 1;
+  const box = el("div", { class: "now guess" },
+    el("div", { class: "meta" }, several
+      ? `Not among your records. One of these ${guess.candidates.length} records? (found on ${guess.source})`
+      : `Not among your records. Probably this one (found on ${guess.source}):`));
+  for (const c of guess.candidates) {
+    const facts = [c.year, c.formats.join(", ")].filter(Boolean).join(" · ");
+    const actions = el("div", { class: "record-actions" });
+    if (canEdit) {
+      if (several) actions.append(el("button", { class: "small", title: "Use this record from now on",
+        onclick: () => confirmAndPost(`Is “${c.artist} – ${c.title}” the record that plays?`, "api/guess/pick",
+          () => show("history"), { release_id: c.release_id }) }, "This is it"));
+      actions.append(el("button", { class: "small", title: "Keep this record under My records, with its tracklist",
+        onclick: () => confirmAndPost(`Save “${c.artist} – ${c.title}” as your own record (under My records)?`,
+          "api/guess/save", () => show("history"), { release_id: c.release_id }) }, "Save as my record"));
+      if (c.can_add_to_discogs && discogsOn) actions.append(el("button", { class: "small",
+        title: "Add your pressing of it to your Discogs collection", onclick: () => pressingDialog(c) }, "Add to Discogs…"));
+    }
+    box.append(el("div", { class: "row" },
+      cover(c.cover_url),
+      el("div", { class: "grow" },
+        el("div", { class: "name" }, `${c.artist} – ${c.title}`),
+        el("div", { class: "meta" }, facts,
+          c.link ? [" · ", el("a", { href: c.link, target: "_blank", rel: "noopener" }, `on ${guess.source}`)] : ""),
+        el("div", { class: "details" }, `${c.position} just played${c.next_title ? ` · next: ${c.next_title}` : ""}`),
+        actions)));
+  }
+  return box;
+}
+
+async function pressingDialog(candidate) {
+  const dialog = document.getElementById("pressing");
+  const select = dialog.querySelector("select");
+  document.getElementById("pressing-what").textContent = `${candidate.artist} – ${candidate.title}: reading its pressings…`;
+  select.replaceChildren();
+  dialog.showModal();
+  let data;
+  try { data = await api(`api/guess/pressings?release_id=${candidate.release_id}`); }
+  catch (err) { dialog.close(); window.alert(err.message); return; }
+  document.getElementById("pressing-what").textContent = `${candidate.artist} – ${candidate.title}: ${data.pressings.length} vinyl pressings on Discogs`;
+  select.replaceChildren(...data.pressings.map((v) => el("option", { value: v.release_id },
+    [v.year, v.country, [v.label, v.catno].filter(Boolean).join(" "), v.format].filter(Boolean).join(" · ")
+      + (v.have ? ` (${v.have} have it)` : ""))));
+  dialog.onclose = async () => {
+    if (dialog.returnValue !== "ok" || !select.value) return;
+    try {
+      const added = await postJson("api/guess/add", { release_id: candidate.release_id, pressing_id: Number(select.value) });
+      if (!added.synced) window.alert("Added to Discogs. Your collection is read again later (or press Refresh from Discogs).");
+      show("history");
+    } catch (err) { window.alert(err.message); }
+  };
 }
 
 function nowPlaying(data) {
@@ -315,6 +383,7 @@ function nowPlaying(data) {
       el("div", { class: "name" },
         now.title ? `${now.artist} – ${now.title}` : now.listening ? "Listening…" : "Silence")));
   }
+  if (data.guess) box.append(guessBox(data.guess));
   return box;
 }
 

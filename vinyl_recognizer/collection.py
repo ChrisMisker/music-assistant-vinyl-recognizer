@@ -288,6 +288,37 @@ def similar_title(a: str, b: str) -> bool:
     return len(short) >= _MIN_PREFIX_WORDS and long_[: len(short)] == short
 
 
+def _move_release(db: Any, old_id: int, new_id: int) -> None:
+    """Point learned-track links and plays from one release to another (in a transaction)."""
+    positions = {
+        str(row[0]).upper()
+        for row in db.execute("SELECT position FROM discogs_tracks WHERE release_id=?", (new_id,))
+    }
+    linked = db.execute(
+        "SELECT id, metadata_json FROM tracks WHERE json_extract(metadata_json, ?) = ?",
+        (f"$.{DISCOGS_RELEASE_ID}", old_id),
+    ).fetchall()
+    for track_id, metadata_json in linked:
+        metadata = json.loads(str(metadata_json))
+        if str(metadata.get(DISCOGS_POSITION) or "").upper() in positions:
+            metadata[DISCOGS_RELEASE_ID] = new_id
+        else:
+            metadata.pop(DISCOGS_RELEASE_ID, None)
+            metadata.pop(DISCOGS_POSITION, None)
+        db.execute(
+            "UPDATE tracks SET metadata_json=? WHERE id=?",
+            (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")), track_id),
+        )
+    for (position,) in db.execute(
+        "SELECT DISTINCT position FROM plays WHERE release_id=?", (old_id,)
+    ).fetchall():
+        moved = str(position or "").upper() in positions
+        db.execute(
+            "UPDATE plays SET release_id=?, position=? WHERE release_id=? AND position IS ?",
+            (new_id if moved else None, position if moved else None, old_id, position),
+        )
+
+
 class CollectionStore:
     """Blocking access to the cached collection in the fingerprint database."""
 
@@ -720,40 +751,28 @@ class CollectionStore:
                 (own_id, discogs_id),
             ).fetchone()[0]:
                 return False
-            positions = {
-                str(row[0]).upper()
-                for row in db.execute(
-                    "SELECT position FROM discogs_tracks WHERE release_id=?", (discogs_id,)
-                )
-            }
-            linked = db.execute(
-                "SELECT id, metadata_json FROM tracks WHERE json_extract(metadata_json, ?) = ?",
-                (f"$.{DISCOGS_RELEASE_ID}", own_id),
-            ).fetchall()
-            for track_id, metadata_json in linked:
-                metadata = json.loads(str(metadata_json))
-                if str(metadata.get(DISCOGS_POSITION) or "").upper() in positions:
-                    metadata[DISCOGS_RELEASE_ID] = discogs_id
-                else:
-                    metadata.pop(DISCOGS_RELEASE_ID, None)
-                    metadata.pop(DISCOGS_POSITION, None)
-                db.execute(
-                    "UPDATE tracks SET metadata_json=? WHERE id=?",
-                    (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")), track_id),
-                )
-            for (position,) in db.execute(
-                "SELECT DISTINCT position FROM plays WHERE release_id=?", (own_id,)
-            ).fetchall():
-                moved = str(position or "").upper() in positions
-                db.execute(
-                    "UPDATE plays SET release_id=?, position=? WHERE release_id=? AND position IS ?",
-                    (discogs_id if moved else None, position if moved else None, own_id, position),
-                )
+            _move_release(db, own_id, discogs_id)
             db.execute(
                 "DELETE FROM discogs_state WHERE key LIKE ?", (f"{_UNCONFIRMED_PREFIX}{own_id}:%",)
             )
             db.execute("DELETE FROM discogs_tracks WHERE release_id=?", (own_id,))
             db.execute("DELETE FROM discogs_releases WHERE release_id=?", (own_id,))
+        return True
+
+    def adopt_guess(self, guessed_id: int, release_id: int) -> bool:
+        """
+        Move a guessed record's links and plays to a stored record; False if that is missing.
+
+        The user saved a guessed record as their own, or added a pressing of it to Discogs:
+        learned tracks linked to the guess and its plays move to that record where it has the
+        same position (elsewhere the link is dropped, the names stay).
+        """
+        with self._db.transaction() as db:
+            if not db.execute(
+                "SELECT COUNT(*) FROM discogs_releases WHERE release_id=?", (release_id,)
+            ).fetchone()[0]:
+                return False
+            _move_release(db, guessed_id, release_id)
         return True
 
     def merge_own_duplicates(self) -> list[str]:

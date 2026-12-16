@@ -107,7 +107,8 @@ Vinyl Recognizer adds a page to Music Assistant's main menu (*Vinyl Recognizer*;
 2.11 from the Nightly of 19 November 2026 or beta 2.11.0b10). It opens in a new tab, with three
 lists:
 
-- **Played:** every track played on your inputs, with when, which record and side (with Discogs),
+- **Played:** while a record that is not among yours is guessed, it is shown at the top (keep it with *Save as my
+  record* or *Add to Discogs…*). Below: every track played on your inputs, with when, which record and side (with Discogs),
   and how it was recognized (locally, Shazam, AudD, or as the next track on the record).
   Stretches of music that were not recognized are listed too. *Details* shows more: after how many
   seconds, how many requests, what was learned.
@@ -162,6 +163,8 @@ What is **sent**, and to whom:
   token their **titles** go to the Discogs search (no artist); without one their **artist and title** go to
   [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour, plus
   the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
+- **Add to Discogs** (with a token): adds the pressing you pick to your Discogs collection. The only write to your
+  Discogs account, only when you press the button.
 - **Fill in on the page**: *Add a record* → *Fill in* looks the record up on MusicBrainz (the artist and album
   you typed, or a pasted address) or, for a pasted Discogs address and with a token, on Discogs. One or two requests,
   only when you press it.

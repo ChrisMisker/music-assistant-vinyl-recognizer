@@ -303,6 +303,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             self._now_playing,
             settings_url=f"/#/settings/editprovider/{self.instance_id}",
             musicbrainz=self._musicbrainz,
+            guesser=self._guesser,
         )
         # imports and first-call costs now, not during the first track (they stall MA's loop)
         self._load_tasks.append(
