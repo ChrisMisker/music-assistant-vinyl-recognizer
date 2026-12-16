@@ -22,6 +22,8 @@
   vinyl editions first. Or paste a MusicBrainz address, or (with your Discogs token) a Discogs address of the exact
   pressing. Check it and save. This sends one or two requests with what you typed or pasted, only when you press the
   button.
+- **Find the record when linking a track.** *Link* now has a search field instead of a long list: type any part of
+  the artist or title ("vile", "philad") and pick from the suggestions with the mouse or the arrow keys and Enter.
 
 ## 0.1.2 (2026-12-14)
 

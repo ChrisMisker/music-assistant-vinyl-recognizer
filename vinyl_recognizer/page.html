@@ -73,6 +73,11 @@
   dialog form { display: grid; gap: 10px; }
   dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; }
   dialog .inline { display: flex; gap: 8px; }
+  .picker { max-height: 240px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .picker:empty { display: none; }
+  .picker div { padding: 5px 10px; cursor: pointer; }
+  .picker div.active, .picker div:hover { background: var(--line); }
+  .picker .meta { cursor: default; }
   dialog .inline input { flex: 1; }
   dialog .inline[hidden] { display: none; }
   footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
@@ -115,7 +120,10 @@
   <form method="dialog">
     <strong>Link to a record</strong>
     <div class="meta" id="link-what"></div>
-    <select name="record" required><option value="">Choose a record…</option></select>
+    <input type="search" name="record_search" placeholder="Search a record: artist or title…" autocomplete="off"
+      role="combobox" aria-controls="link-results" aria-expanded="false">
+    <input type="hidden" name="record">
+    <div id="link-results" class="picker" role="listbox"></div>
     <select name="position" required disabled><option value="">Choose the track…</option></select>
     <div class="meta">The track is then shown with the record's names and cover, also next time.</div>
     <div class="buttons">
@@ -523,10 +531,78 @@ async function offerMerge(trackId, label, into, name, done) {
   catch (err) { window.alert(err.message); }
 }
 
+// ---------------------------------------------------------------- search as you type
+
+// words for matching: accents, quotes and case ignored; "Vile" finds Kurt Vile, "philad" Philadelphia's
+function searchWords(text) {
+  return String(text || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/['’‘"“”`]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+// the items whose words start with every word typed, best first (the whole text starting with it)
+function searchMatches(items, text, query, limit = 40) {
+  const wanted = searchWords(query);
+  if (!wanted.length) return items.slice(0, limit);
+  const scored = [];
+  for (const item of items) {
+    const words = searchWords(text(item));
+    if (!wanted.every((w) => words.some((word) => word.startsWith(w)))) continue;
+    const leading = wanted.every((w, n) => (words[n] || "").startsWith(w));
+    scored.push([leading ? 0 : 1, item]);
+  }
+  scored.sort((a, b) => a[0] - b[0]);
+  return scored.slice(0, limit).map((pair) => pair[1]);
+}
+
+// a search field with a list of suggestions below it: type, then click or up/down/Enter
+function searchPicker(input, list, items, text, onPick) {
+  let shown = [];
+  let active = -1;
+  let picked = false;
+  const render = () => {
+    shown = searchMatches(items, text, input.value);
+    active = shown.length ? Math.min(Math.max(active, 0), shown.length - 1) : -1;
+    list.replaceChildren(...shown.map((item, n) => el("div", {
+      role: "option", class: n === active ? "active" : "", "aria-selected": n === active ? "true" : "false",
+      onmousedown: (event) => { event.preventDefault(); pick(n); } }, text(item))));
+    if (!shown.length && input.value.trim()) list.replaceChildren(el("div", { class: "meta" }, "No record matches."));
+    input.setAttribute("aria-expanded", shown.length ? "true" : "false");
+  };
+  const pick = (n) => {
+    const item = shown[n];
+    if (!item) return;
+    input.value = text(item);
+    picked = true;
+    list.replaceChildren();
+    input.setAttribute("aria-expanded", "false");
+    onPick(item);
+  };
+  input.oninput = () => { active = 0; picked = false; onPick(null); render(); };
+  input.onfocus = () => { if (!picked) render(); };
+  input.onkeydown = (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!shown.length) render();
+      active = (active + (event.key === "ArrowDown" ? 1 : -1) + shown.length) % Math.max(shown.length, 1);
+      [...list.children].forEach((row, n) => row.classList.toggle("active", n === active));
+      list.children[active]?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && shown.length && list.children.length) {
+      event.preventDefault();  // pick, don't submit the dialog
+      pick(active);
+    } else if (event.key === "Escape" && list.children.length) {
+      event.preventDefault();
+      list.replaceChildren();
+    }
+  };
+  render();
+}
+
 async function linkDialog(what, path, linked, done) {
   const dialog = document.getElementById("link");
   const fields = dialog.querySelector("form").elements;
-  const recordSelect = fields.namedItem("record");
+  const recordField = fields.namedItem("record");
+  const search = fields.namedItem("record_search");
+  const results = document.getElementById("link-results");
   const positionSelect = fields.namedItem("position");
   document.getElementById("link-what").textContent = what;
   document.getElementById("link-unlink").hidden = !linked;
@@ -536,27 +612,32 @@ async function linkDialog(what, path, linked, done) {
     window.alert("No records yet: add one under My records (or set up Discogs).");
     return;
   }
-  recordSelect.replaceChildren(el("option", { value: "" }, "Choose a record…"),
-    ...records.map((r) => el("option", { value: r.release_id }, `${r.artist} – ${r.title}${r.year ? ` (${r.year})` : ""}`)));
+  const label = (r) => `${r.artist} – ${r.title}${r.year ? ` (${r.year})` : ""}`;
+  recordField.value = "";
+  search.value = "";
   positionSelect.replaceChildren(el("option", { value: "" }, "Choose the track…"));
   positionSelect.disabled = true;
-  recordSelect.onchange = async () => {
+  searchPicker(search, results, records, label, async (record) => {
     positionSelect.disabled = true;
     positionSelect.replaceChildren(el("option", { value: "" }, "Choose the track…"));
-    if (!recordSelect.value) return;
+    recordField.value = record ? record.release_id : "";
+    if (!record) return;
     try {
-      const full = await api(`api/records/${recordSelect.value}`);
+      const full = await api(`api/records/${record.release_id}`);
+      if (recordField.value !== String(record.release_id)) return;  // another record picked meanwhile
       positionSelect.append(...full.tracks.map((t) => el("option", { value: t.position },
         `${t.position}  ${t.artist && t.artist !== full.artist ? `${t.artist} – ` : ""}${t.title}`)));
       positionSelect.disabled = false;
+      positionSelect.focus();
     } catch (err) { window.alert(err.message); }
-  };
+  });
   dialog.onclose = async () => {
     if (dialog.returnValue === "cancel" || !dialog.returnValue) return;
     try {
       if (dialog.returnValue === "unlink") await postJson(path, { release_id: null });
       else {
-        const linked = await postJson(path, { release_id: Number(recordSelect.value), position: positionSelect.value });
+        if (!recordField.value) { dialog.showModal(); search.focus(); return; }
+        const linked = await postJson(path, { release_id: Number(recordField.value), position: positionSelect.value });
         if (linked && linked.merge_with && linked.linked) {
           await offerMerge(linked.linked, "this track", linked.merge_with,
             `${linked.artist} – ${linked.title}`, done);
@@ -567,6 +648,7 @@ async function linkDialog(what, path, linked, done) {
     } catch (err) { window.alert(err.message); }
   };
   dialog.showModal();
+  search.focus();
 }
 
 function recordDialog(existing) {
