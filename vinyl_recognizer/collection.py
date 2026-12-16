@@ -759,6 +759,18 @@ class CollectionStore:
             db.execute("DELETE FROM discogs_releases WHERE release_id=?", (own_id,))
         return True
 
+    def record_named(self, artist: str, title: str) -> int | None:
+        """Return a stored record (own or Discogs) with this artist and title, own ones first."""
+        wanted = (artist_key(artist), title_key(title))
+        with self._db.transaction() as db:
+            rows = db.execute("SELECT release_id, artist, title FROM discogs_releases").fetchall()
+        matches = [
+            int(release_id)
+            for release_id, other_artist, other_title in rows
+            if (artist_key(str(other_artist)), title_key(str(other_title))) == wanted
+        ]
+        return min(matches, key=lambda r: (not is_own(r), abs(r)), default=None)
+
     def adopt_guess(self, guessed_id: int, release_id: int) -> bool:
         """
         Move a guessed record's links and plays to a stored record; False if that is missing.

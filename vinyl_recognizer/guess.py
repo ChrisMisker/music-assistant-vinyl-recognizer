@@ -487,11 +487,21 @@ class RecordGuesser:
         """Return the current guess for the page, or None when there is none."""
         self._expire(self._clock())
         if not self._candidates:
+            if self._task is not None and not self._task.done():
+                # the first search runs (a few seconds; MusicBrainz ~1 s per request)
+                return {
+                    "source": self._finder.source,
+                    "heard": [h.title for h in self._heard],
+                    "searching": True,
+                    "decided": False,
+                    "candidates": [],
+                }
             return None
         ranked = sorted(self._candidates, key=lambda c: c.have, reverse=True)
         return {
             "source": self._finder.source,
             "heard": [h.title for h in self._heard],
+            "searching": False,
             "decided": len(ranked) == 1 and self._trusted(ranked[0]),
             "candidates": [
                 {

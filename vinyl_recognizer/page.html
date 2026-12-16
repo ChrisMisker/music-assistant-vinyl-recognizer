@@ -317,11 +317,16 @@ let nowBox = null;
 
 function keyOf(data) {
   return JSON.stringify([data.plays.map((p) => [p.passage_id, p.outcome, p.title, p.learned]).slice(0, 5),
-    data.now_playing, data.guess && [data.guess.decided, data.guess.candidates.map((c) => [c.release_id, c.position])]]);
+    data.now_playing, data.guess && [data.guess.searching, data.guess.decided,
+      data.guess.candidates.map((c) => [c.release_id, c.position])]]);
 }
 
 // a record guessed for tracks on none of your records (Discogs search, else MusicBrainz)
 function guessBox(guess) {
+  if (guess.searching) {
+    return el("div", { class: "now guess" }, el("div", { class: "meta" },
+      `Not among your records: looking up the record with ${guess.heard.join(" / ")} on ${guess.source}…`));
+  }
   const several = guess.candidates.length > 1;
   const box = el("div", { class: "now guess" },
     el("div", { class: "meta" }, several
@@ -336,7 +341,10 @@ function guessBox(guess) {
           () => show("history"), { release_id: c.release_id }) }, "This is it"));
       actions.append(el("button", { class: "small", title: "Keep this record under My records, with its tracklist",
         onclick: () => confirmAndPost(`Save “${c.artist} – ${c.title}” as your own record (under My records)?`,
-          "api/guess/save", () => show("history"), { release_id: c.release_id }) }, "Save as my record"));
+          "api/guess/save", (saved) => {
+            if (saved && saved.existing) window.alert("You have this record already (under My records): the tracks played now go there.");
+            show("history");
+          }, { release_id: c.release_id }) }, "Save as my record"));
       if (c.can_add_to_discogs && discogsOn) actions.append(el("button", { class: "small",
         title: "Add your pressing of it to your Discogs collection", onclick: () => pressingDialog(c) }, "Add to Discogs…"));
     }

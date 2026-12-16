@@ -724,3 +724,59 @@ async def test_a_guessed_pressing_is_added_to_the_discogs_collection(db_path: Pa
     assert 555 not in [
         c["release_id"] for c in (guesser.view() or {"candidates": []})["candidates"]
     ]
+
+
+async def test_saving_a_guessed_record_twice_makes_no_second_copy(db_path: Path) -> None:
+    api, db, guesser = await _guessing_api(db_path)
+    first = await _send(api, "api/guess/save", {"release_id": 555})
+    assert first.payload["existing"] is False
+    # the same record guessed again later (another play of it before the next track placed it)
+    guesser._searches.clear()  # later than the minimum time between searches
+    guesser.heard_track("Act", "Song One")
+    guesser.heard_track("Act", "Song Two")
+    assert guesser._task is not None
+    await guesser._task
+    HistoryStore(db).add(
+        PlayRecord("p2", NOW - 100, 180.0, title="Song Two", release_id=555, position="A2")
+    )
+    second = await _send(api, "api/guess/save", {"release_id": 555})
+    assert second.status == 200
+    assert second.payload == {"release_id": first.payload["release_id"], "existing": True}
+    records = [r for r in HistoryStore(db).records() if r["title"] == "Guessed Album"]
+    assert len(records) == 1
+    assert records[0]["tracks"][1]["times_played"] == 1  # the new play went to the saved record
+
+
+class SlowFinder(StubFinder):
+    """A finder whose search waits until the test lets it go."""
+
+    def __init__(self) -> None:
+        """Hold the search."""
+        self.go = asyncio.Event()
+
+    async def find(self, heard: list[tuple[str, str]]) -> list[Found]:
+        """Wait, then answer."""
+        await self.go.wait()
+        return await super().find(heard)
+
+
+async def test_the_page_says_while_the_first_search_runs(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    finder = SlowFinder()
+    guesser = RecordGuesser(finder, logging.getLogger("test.page.guess"))
+    api = PageApi(
+        db, HistoryStore(db), CollectionStore(db), None, asyncio.to_thread, list, guesser=guesser
+    )
+    assert (await _get(api, "api/history"))["guess"] is None
+    guesser.heard_track("Act", "Song One")
+    guesser.heard_track("Act", "Song Two")
+    guess = (await _get(api, "api/history"))["guess"]
+    assert guess["searching"] is True
+    assert guess["heard"] == ["Song One", "Song Two"]
+    assert guess["candidates"] == []
+    finder.go.set()
+    assert guesser._task is not None
+    await guesser._task
+    done = (await _get(api, "api/history"))["guess"]
+    assert done["searching"] is False
+    assert len(done["candidates"]) == 2

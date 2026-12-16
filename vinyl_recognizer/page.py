@@ -498,6 +498,13 @@ class PageApi:
             for position, t in zip(positions, release.tracks, strict=True)
         ]
         store = self._collection_store()
+        existing = await self._run_blocking(store.record_named, release.artist, release.title)
+        if existing is not None:
+            # already among the user's records (saved before, or in the Discogs collection):
+            # no second copy; the guess's plays move to it where the positions agree
+            await self._run_blocking(store.adopt_guess, release_id, existing)
+            self._guesser.forget(release_id)
+            return PageResponse(200, {"release_id": existing, "existing": True})
         own_id = await self._run_blocking(
             store.save_own_record,
             None,
@@ -510,7 +517,7 @@ class PageApi:
         if positions == [t.position for t in release.tracks]:
             await self._run_blocking(store.adopt_guess, release_id, own_id)
         self._guesser.forget(release_id)
-        return PageResponse(200, {"release_id": own_id, "tracks": len(tracks)})
+        return PageResponse(200, {"release_id": own_id, "tracks": len(tracks), "existing": False})
 
     async def _pressings(self, value: str) -> PageResponse:
         """Return the vinyl pressings of a guessed Discogs record, for the user to pick theirs."""
