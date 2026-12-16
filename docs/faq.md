@@ -25,8 +25,10 @@ Music Assistant's main menu), go to *Learned tracks* and choose *Rename*; or *Fo
 next play is identified again. If only one play went wrong, forget that play under *Played*.
 
 **Do I need Discogs?** No. It adds your own records' names and covers and shows the next track at
-once; see [Discogs](discogs.md). Without Discogs you can add a record yourself on the page (*My
-records* → *Add a record*, with its tracklist); it then works the same way.
+once; see [Discogs](discogs.md). Without Discogs the provider still guesses the record that plays
+from two tracks in a row (on MusicBrainz, no account), and you can add a record yourself on the page
+(*My records* → *Add a record*: type artist and album and press *Fill in*, or type the tracklist); it
+then works the same way.
 
 **A track was put on the wrong record, or on none.** On the page, choose *Link* next to the track
 under *Learned tracks* (or next to one play under *Played*) and pick the record and track.

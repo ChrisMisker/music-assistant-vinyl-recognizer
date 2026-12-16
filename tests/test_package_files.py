@@ -87,3 +87,15 @@ def test_every_setting_has_a_description() -> None:
         if not any(k.arg == "description" for k in entry.keywords)
     ]
     assert missing == []
+
+
+def test_user_agents_name_the_current_version() -> None:
+    # Discogs and MusicBrainz ask clients to identify themselves with their version
+    from vinyl_recognizer import discogs, musicbrainz  # noqa: PLC0415 - MA-free modules
+
+    source = (Path(__file__).parents[1] / DOMAIN / "provider.py").read_text(encoding="utf-8")
+    found = re.search(r'^VERSION = "(\d+)\.(\d+)\.\d+"', source, re.MULTILINE)
+    assert found is not None
+    wanted = f"VinylRecognizer/{found[1]}.{found[2]} "
+    assert wanted in discogs.USER_AGENT
+    assert wanted in musicbrainz.USER_AGENT

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 API = "https://api.discogs.com"
-USER_AGENT = "VinylRecognizer/0.1 +https://github.com/ChrisMisker/music-assistant-vinyl-recognizer"
+USER_AGENT = "VinylRecognizer/0.2 +https://github.com/ChrisMisker/music-assistant-vinyl-recognizer"
 MIN_INTERVAL_SECONDS = 1.5  # ~40 requests a minute at most, well below Discogs' 60
 RATE_LIMIT_PAUSE_SECONDS = 60.0  # after a 429, or when Discogs says no requests remain
 TIMEOUT_SECONDS = 20

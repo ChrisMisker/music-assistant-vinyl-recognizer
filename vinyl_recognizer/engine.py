@@ -70,6 +70,7 @@ from .history import (
     PlayRecord,
     PlayUpdate,
 )
+from .musicbrainz import is_musicbrainz_number
 from .noise_floor import NoiseFloor
 from .recognition import NoMatch, RecognitionError, hit_timecode
 from .speed_calibration import SpeedCalibration, edge_speeds, wall_clock
@@ -4130,7 +4131,7 @@ class RecognitionEngine:
         metadata.update(
             uri=None,
             duration_seconds=track.duration_seconds,
-            source="discogs",
+            source="musicbrainz" if is_musicbrainz_number(track.release_id) else "discogs",
             discogs_release_id=track.release_id,
             discogs_position=track.position,
         )
