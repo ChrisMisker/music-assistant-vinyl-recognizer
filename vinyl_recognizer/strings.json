@@ -17,8 +17,8 @@
       "description": "Optional. Lets the provider read your record collection on Discogs, so it knows the tracklists of your records. Create a token on discogs.com under Settings > Developers > Generate new token. The collection is read once a day. Data provided by Discogs."
     },
     "guess_records": {
-      "label": "Guess records that are not in your Discogs collection",
-      "description": "Needs a Discogs token. After two recognized tracks in a row that are on none of your records, the titles of those tracks are searched on Discogs (only the titles are sent) to find the record that plays; while it fits, the next track is shown as it starts and confirmed by a recognition. Nothing is added to your collection. Data provided by Discogs."
+      "label": "Guess records that are not in your collection",
+      "description": "After two recognized tracks in a row that are on none of your records, the record that plays is looked up: on Discogs with your token (only the titles are sent), else on MusicBrainz (artist and title, no account). While it fits, the next track is shown as it starts and confirmed by a recognition. Nothing is added to your collection."
     },
     "audio_sources": {
       "label": "Only recognize these audio sources",

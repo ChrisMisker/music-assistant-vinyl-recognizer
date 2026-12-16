@@ -14,6 +14,7 @@ from vinyl_recognizer.engine import PREDICTED
 from vinyl_recognizer.guess import (
     GUESS_MIN_SEARCH_INTERVAL_SECONDS,
     GUESS_SEQUENCE_GAP_SECONDS,
+    DiscogsFinder,
     RecordGuesser,
     search_title,
 )
@@ -89,7 +90,7 @@ class Clock:
 def _guesser(client: FakeDiscogs, clock: Clock | None = None) -> tuple[RecordGuesser, list[int]]:
     ready: list[int] = []
     guesser = RecordGuesser(
-        client,  # type: ignore[arg-type]
+        DiscogsFinder(client),  # type: ignore[arg-type]
         LOG,
         on_ready=lambda: ready.append(1),
         clock=clock or Clock(),
@@ -272,7 +273,7 @@ def _engine_with_guess(make_harness: Any, tmp_path: Any, **kwargs: Any) -> tuple
     client = FakeDiscogs(
         [THE_GUESS, OTHER], [SearchHit(100, 1000, "The Guess", 9), SearchHit(200, 2000, "Other", 2)]
     )
-    guesser = RecordGuesser(client, LOG)  # type: ignore[arg-type]
+    guesser = RecordGuesser(DiscogsFinder(client), LOG)  # type: ignore[arg-type]
     db = FingerprintDatabase(tmp_path / "records.sqlite3")
     lookup = RecordLookup(CollectionStore(db), None, _inline, guesser=guesser)
     h = make_harness(records=lookup, **kwargs)
@@ -297,7 +298,7 @@ async def test_a_guessed_record_shows_its_names_and_predicts_the_next_track(
     assert client.queries == ["Song 1 Song 2"]
     # two records fit after songs 1 and 2: the one most owned on Discogs is shown
     assert h.published[-1]["album"] == "The Guess"
-    assert any("owned most on Discogs" in r.getMessage() for r in caplog.records)
+    assert any("the most common guess" in r.getMessage() for r in caplog.records)
     await h.quiet(GAP)
     await h.play(3, 1)
     # the records disagree on what follows song 2: no prediction, song 3 is recognized
@@ -317,7 +318,7 @@ async def test_a_prediction_from_a_guessed_record_needs_a_recognition(
 ) -> None:
     caplog.set_level(logging.INFO)
     client = FakeDiscogs([THE_GUESS])
-    guesser = RecordGuesser(client, LOG)  # type: ignore[arg-type]
+    guesser = RecordGuesser(DiscogsFinder(client), LOG)  # type: ignore[arg-type]
     db = FingerprintDatabase(tmp_path / "records.sqlite3")
     lookup = RecordLookup(CollectionStore(db), None, _inline, guesser=guesser)
     # AudD knows songs 1 and 2 only: song 3 plays exactly its length, but nobody names it
@@ -343,7 +344,7 @@ async def test_a_confirmed_guessed_prediction_is_learned(
 ) -> None:
     caplog.set_level(logging.INFO)
     client = FakeDiscogs([THE_GUESS])
-    guesser = RecordGuesser(client, LOG)  # type: ignore[arg-type]
+    guesser = RecordGuesser(DiscogsFinder(client), LOG)  # type: ignore[arg-type]
     db = FingerprintDatabase(tmp_path / "records.sqlite3")
     lookup = RecordLookup(CollectionStore(db), None, _inline, guesser=guesser)
     h = make_harness(records=lookup, audd_known={1, 2, 3}, durations={1: 60.0, 2: 40.0})

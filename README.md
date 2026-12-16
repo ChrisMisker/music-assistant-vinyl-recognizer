@@ -77,7 +77,7 @@ now and then). After that, tracks are recognized locally, often within 8 seconds
   device or *VBAN Receiver*. Hardware suggestions (a USB turntable on an ESP32-S3, the Apollo
   CAST PRO-1, VBAN from a computer): [Hardware](docs/hardware.md).
 - Internet access from the Music Assistant server for new music (Shazam, Apple's catalogue for
-  track lengths; AudD and Discogs if you use them).
+  track lengths, MusicBrainz to guess records; AudD and Discogs if you use them).
 - Optional: an **AudD API token** ([AudD](docs/audd.md)), a **Discogs personal access token**
   ([Discogs](docs/discogs.md)).
 
@@ -156,10 +156,12 @@ What is **sent**, and to whom:
 - **Discogs** (only with a token): your **collection** is read once a day, and the tracklist of
   each record once; also when a recognized track is on none of your records (a record added
   today), at most once every 10 minutes. Before a record's names and cover are shown, Discogs is asked again if the
-  copy is older than 6 hours (Discogs' rule). **Guessing a record** (on by default, advanced setting): after two
-  recognized tracks in a row that are on none of your records, their **titles** (no artist, no audio) are searched on
-  Discogs to find the record that plays, at most once a minute and 12 times an hour. Turn *Guess records that are not
-  in your Discogs collection* off and nothing about what you play is sent to Discogs.
+  copy is older than 6 hours (Discogs' rule). **Guessing a record**: see the next point.
+- **Guessing a record** (on by default, advanced setting *Guess records that are not in your collection*): after two
+  recognized tracks in a row that are on none of your records, the record that plays is looked up: with a Discogs
+  token their **titles** go to the Discogs search (no artist); without one their **artist and title** go to
+  [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour, plus
+  the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
 - **Discogs address on the page** (with a token): *Add a record* → *Fill in* reads that one release from Discogs
   (one request, two for a master address). Only when you press it.
 - **Record context** (with Discogs): the next track on the side is shown from your collection
@@ -220,6 +222,8 @@ included in that file. Shazam fingerprints are computed with
 
 This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs.
 'Discogs' is a trademark of Zink Media, LLC. Data provided by [Discogs](https://www.discogs.com/).
+Record data without a Discogs token from [MusicBrainz](https://musicbrainz.org/) (CC0), covers from the
+[Cover Art Archive](https://coverartarchive.org/).
 
 Shazam is a trademark of Apple Inc. This project is not affiliated with Shazam or Apple.
 

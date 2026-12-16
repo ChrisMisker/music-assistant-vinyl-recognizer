@@ -75,6 +75,8 @@ Records that are not in your collection are shown with the service's names, as w
 
 ## A record that is not in your collection: the provider guesses it
 
+(Without a Discogs token the same is done with [MusicBrainz](https://musicbrainz.org), see below.)
+
 Playing a record you have not added to Discogs (new, borrowed, a friend's)? After **two recognized tracks in a row**
 that are on none of your records, the provider searches Discogs for vinyl records with those titles together (only
 the titles are sent: no artist, no audio, nothing about you) and reads the tracklists of the best few. Every record
@@ -93,8 +95,11 @@ that has the two tracks one after the other on one side is kept as a candidate.
 - Measured on 182 real sequences of played tracks: after two tracks the right next track was predicted in about 7 of
   10 cases; after three, the right record was found in 6 of 10 and a wrong one in less than 1 of 10 (mostly a box set
   that repeats a studio album: the track names were right anyway).
-- Turn it off with the advanced setting *Guess records that are not in your Discogs collection*. It needs a Discogs
-  token (Discogs allows searching only with one).
+- Turn it off with the advanced setting *Guess records that are not in your collection*.
+- **Without a Discogs token** the records are looked up on MusicBrainz (free, no account): per heard track one search
+  with its artist and title, then the tracklists of the best few albums (vinyl editions first). It finds the right
+  album less often (5 in 10 after two tracks, against 7 in 10 with Discogs) and may pick a CD edition of it: the order
+  of the tracks is what counts. Covers come from the Cover Art Archive.
 
 ## Without Discogs: add records yourself
 

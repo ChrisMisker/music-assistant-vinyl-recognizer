@@ -43,9 +43,10 @@ from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
 from .engine import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER, GapSettings, RecognitionEngine
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
-from .guess import RecordGuesser
+from .guess import DiscogsFinder, MusicBrainzFinder, RecordGuesser
 from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
 from .loopwatch import LoopWatch
+from .musicbrainz import MusicBrainzClient
 from .noise_floor import (
     NOISE_FLOOR_FILENAME,
     NoiseFloor,
@@ -87,6 +88,8 @@ if TYPE_CHECKING:
 
     from music_assistant.mass import MusicAssistant
     from music_assistant.models.audio_analysis import AudioAnalysisData
+
+    from .guess import RecordFinder
 
 VERSION = "0.2.0"
 STORAGE_SUBDIR = "vinyl_recognizer"
@@ -215,6 +218,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._shazam: ShazamClient | None = None  # one client: its Apple lengths are cached
         self._discogs_task: asyncio.Task[None] | None = None
         self._guesser: RecordGuesser | None = None
+        self._musicbrainz: MusicBrainzClient | None = None
         self._resync_task: asyncio.Task[None] | None = None
         self._resync_tried = -RESYNC_MIN_AGE_SECONDS  # time.monotonic() of the last re-read
         self._play_log: PlayLog | None = None  # the play history behind the provider's page
@@ -271,11 +275,16 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             await asyncio.to_thread(self._collection.clear)
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
         # the record context: the Discogs collection and the user's own records (both optional)
-        # records not in the collection, guessed from a Discogs search of the tracks heard
-        if self._discogs is not None and self.config.get_value(CONF_GUESS_RECORDS) is not False:
-            self._guesser = RecordGuesser(
-                self._discogs, self.logger, on_ready=self._records_changed
+        # records not in the collection, guessed from the tracks heard: a Discogs search with
+        # the user's token, else MusicBrainz (no account)
+        self._musicbrainz = MusicBrainzClient(self.mass.http_session)
+        if self.config.get_value(CONF_GUESS_RECORDS) is not False:
+            finder: RecordFinder = (
+                DiscogsFinder(self._discogs)
+                if self._discogs is not None
+                else MusicBrainzFinder(self._musicbrainz)
             )
+            self._guesser = RecordGuesser(finder, self.logger, on_ready=self._records_changed)
         self._records = RecordLookup(
             self._collection,
             self._discogs,
@@ -350,13 +359,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 default_value=True,
                 required=False,
                 advanced=True,
-                label="Guess records that are not in your Discogs collection",
+                label="Guess records that are not in your collection",
                 description=(
-                    "Needs a Discogs token. After two recognized tracks in a row that are on none "
-                    "of your records, the titles of those tracks are searched on Discogs (only the "
-                    "titles are sent) to find the record that plays; while it fits, the next track "
-                    "is shown as it starts and confirmed by a recognition. Nothing is added to "
-                    "your collection. Data provided by Discogs."
+                    "After two recognized tracks in a row that are on none of your records, the "
+                    "record that plays is looked up: on Discogs with your token (only the titles "
+                    "are sent), else on MusicBrainz (artist and title, no account). While it fits, "
+                    "the next track is shown as it starts and confirmed by a recognition. Nothing "
+                    "is added to your collection."
                 ),
             ),
             ConfigEntry(

@@ -2,16 +2,18 @@
 
 ## 0.2.0 (unreleased)
 
-- **A record that is not in your Discogs collection is guessed.** Playing a new or borrowed record you have not added
-  to Discogs yet? After two recognized tracks in a row that are on none of your records, the provider searches Discogs
-  for vinyl records with those titles and keeps every record that has them one after the other on a side. While these
-  candidates agree, the next track is shown the moment it starts, as with your own records; the album and cover appear
-  once one candidate is left. A guessed track is always confirmed by a recognition before it is learned, and after
-  three tracks on the only candidate left the guess is trusted. In a test on 182 real listening sequences the right
-  next track was predicted after two tracks in about 7 of 10 cases.
-  **Privacy:** this sends the **titles** of those tracks to the Discogs search (no artist, no audio), at most once a
-  minute and 12 times an hour. Nothing is added to your collection. It needs a Discogs token and can be turned off
-  with the advanced setting *Guess records that are not in your Discogs collection*.
+- **The record that plays is guessed, also without Discogs.** Playing a record that is not in your Discogs collection
+  or among your own records (or using no Discogs at all)? After two recognized tracks in a row, the provider looks up
+  records with those tracks one after the other on a side: on Discogs with your token, otherwise on MusicBrainz (free,
+  no account). While these candidates agree, the next track is shown the moment it starts, as with your own records;
+  the album and cover appear once one candidate is left (or for the most common one). A guessed track is always
+  confirmed by a recognition before it is learned, and after three tracks on the only candidate left the guess is
+  trusted. In a test on 182 real listening sequences, two tracks found the right album in about 7 of 10 cases with
+  Discogs and 5 of 10 with MusicBrainz.
+  **Privacy:** for tracks that are on none of your records, the **titles** go to the Discogs search (no artist), or
+  without a token **artist and title** go to MusicBrainz; never audio. At most one search a minute and 12 an hour,
+  plus reading the tracklists of the best few records. Nothing is added to your collection. Turn it off with the
+  advanced setting *Guess records that are not in your collection*.
 - **Track lengths on *My records*.** Each track of a record now shows its length: the record's own (from Discogs or
   as you entered it), else the length measured on your turntable (marked ≈), else the recognition service's (marked ?,
   it can be another edit of the song). Hover a mark to see where a length comes from.

@@ -3742,9 +3742,10 @@ class RecognitionEngine:
         if len({track.release_id for track in candidates}) == 1:
             pass  # the side start decided
         elif most and len(top) == 1:
-            # guessed records (guess.py) count how many Discogs users own them, not plays
+            # guessed records (guess.py) count how common they are (Discogs owners, MusicBrainz
+            # editions), not plays
             most_text = (
-                f"owned most on Discogs, {most}x"
+                f"the most common guess, {most}x"
                 if candidates[0].guessed
                 else f"played most, {most}x"
             )

@@ -17,8 +17,8 @@
       "description": "Optioneel. Hiermee leest de provider je platencollectie op Discogs, zodat hij de tracklists van je platen kent. Maak een token op discogs.com onder Settings > Developers > Generate new token. De collectie wordt één keer per dag gelezen. Gegevens afkomstig van Discogs."
     },
     "guess_records": {
-      "label": "Platen raden die niet in je Discogs-collectie staan",
-      "description": "Werkt met een Discogs-token. Na twee herkende nummers achter elkaar die op geen van je platen staan, worden de titels van die nummers op Discogs gezocht (alleen de titels worden verstuurd) om de plaat te vinden die speelt; zolang die klopt, verschijnt het volgende nummer zodra het begint en wordt het bevestigd door een herkenning. Er wordt niets aan je collectie toegevoegd. Gegevens van Discogs."
+      "label": "Platen raden die niet in je collectie staan",
+      "description": "Na twee herkende nummers achter elkaar die op geen van je platen staan, wordt de plaat opgezocht die speelt: op Discogs met je token (alleen de titels worden verstuurd), anders op MusicBrainz (artiest en titel, geen account nodig). Zolang die past, verschijnt het volgende nummer zodra het begint en wordt het bevestigd door een herkenning. Er wordt niets aan je collectie toegevoegd."
     },
     "audio_sources": {
       "label": "Alleen deze audiobronnen herkennen",
