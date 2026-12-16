@@ -247,12 +247,12 @@ def parse_collection_item(entry: dict[str, Any]) -> CollectionItem:
 class DiscogsClient:
     """A paced Discogs API client for one token."""
 
-    def __init__(self, session: aiohttp.ClientSession, token: str | None) -> None:
+    def __init__(self, session: aiohttp.ClientSession, token: str) -> None:
         """
         Remember the session and token; nothing is requested yet.
 
-        Without a token only public data can be read (a release or master by id, at a lower rate
-        limit and without image addresses): used to fill in an own record from a pasted link.
+        Every API request needs the token: since about 2026 Discogs answers 401 without one,
+        even for a public release (checked 2026-12-16).
         """
         self._session = session
         self._token = token
@@ -264,9 +264,11 @@ class DiscogsClient:
         async with self._lock:
             await asyncio.sleep(max(0.0, self._next_request - time.monotonic()))
             self._next_request = time.monotonic() + MIN_INTERVAL_SECONDS
-            headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-            if self._token:
-                headers["Authorization"] = f"Discogs token={self._token}"
+            headers = {
+                "User-Agent": USER_AGENT,
+                "Authorization": f"Discogs token={self._token}",
+                "Accept": "application/json",
+            }
             try:
                 async with self._session.get(
                     f"{API}{path}",
@@ -311,7 +313,7 @@ class DiscogsClient:
         return parse_release(await self._get(f"/releases/{int(release_id)}"))
 
     async def main_release(self, master_id: int) -> int:
-        """Return the main release of a master (public, no token needed)."""
+        """Return the main release of a master."""
         data = await self._get(f"/masters/{int(master_id)}")
         if not data.get("main_release"):
             msg = f"Discogs master {int(master_id)} has no main release"

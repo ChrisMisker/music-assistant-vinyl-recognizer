@@ -467,7 +467,7 @@ async def test_a_discogs_link_fills_in_an_own_record(db_path: Path) -> None:
         db,
         HistoryStore(db),
         CollectionStore(db),
-        None,  # no Discogs token
+        None,  # the collection's client is not used for this
         asyncio.to_thread,
         list,
         clock=lambda: NOW,
@@ -501,3 +501,14 @@ async def test_a_discogs_link_fills_in_an_own_record(db_path: Path) -> None:
     assert (await post("https://www.discogs.com/release/999-Nope")).status == 404
     assert (await post("https://example.com/release/123")).status == 400
     assert (await post("")).status == 400
+    # without a Discogs token nothing can be read: the answer says so
+    no_token = PageApi(db, HistoryStore(db), CollectionStore(db), None, asyncio.to_thread, list)
+    answer = await no_token.handle(
+        "POST",
+        "api/records/from-discogs",
+        {},
+        json.dumps({"url": "https://www.discogs.com/release/123"}).encode(),
+        can_edit=True,
+    )
+    assert answer.status == 400
+    assert "token" in answer.payload["error"]

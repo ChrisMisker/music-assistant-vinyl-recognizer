@@ -94,8 +94,8 @@ class PageApi:
         """
         Serve from these stores; Discogs (client and collection) is optional.
 
-        discogs_reader: reads one public release for a pasted link (a client without a token
-        when the user has none); defaults to the collection's client.
+        discogs_reader: reads the release of a pasted link; defaults to the collection's
+        client (Discogs answers only requests with a token).
         """
         self._db = db
         self._history = history
@@ -364,9 +364,8 @@ class PageApi:
         """
         Read a release for a pasted Discogs link and return it as the Add a record form.
 
-        Nothing is stored: the user checks the form and saves it as an own record. One public
-        request (two for a master link); no cover, since Discogs gives image addresses only to
-        signed-in requests and its images may not be kept.
+        Nothing is stored: the user checks the form and saves it as an own record. One request
+        (two for a master link); no cover: Discogs' images may not be kept.
         """
         link = parse_discogs_link(str(data.get("url") or "")[:MAX_URL_LENGTH])
         if link is None:
@@ -374,7 +373,13 @@ class PageApi:
                 400, {"error": "Paste a Discogs address like https://www.discogs.com/release/123."}
             )
         if self._discogs_reader is None:
-            return PageResponse(503, {"error": "Discogs cannot be reached from here."})
+            return PageResponse(
+                400,
+                {
+                    "error": "Discogs reads a release only with a token: enter your Discogs token "
+                    "in the provider's settings, or type the tracklist yourself."
+                },
+            )
         kind, number = link
         try:
             release_id = (

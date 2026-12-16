@@ -576,10 +576,10 @@ function recordDialog(existing) {
   for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) {
     fields.namedItem(name).value = existing ? (existing[name] ?? "") : "";
   }
-  // a new record can be filled in from a Discogs address (one public request, nothing stored)
+  // a new record can be filled in from a Discogs address (needs the token; nothing stored)
   const fromDiscogs = document.getElementById("record-from-discogs");
   const note = document.getElementById("record-fill-note");
-  fromDiscogs.hidden = Boolean(existing);
+  fromDiscogs.hidden = Boolean(existing) || !discogsOn;
   fields.namedItem("discogs_url").value = "";
   note.textContent = "";
   const fill = document.getElementById("record-fill");
