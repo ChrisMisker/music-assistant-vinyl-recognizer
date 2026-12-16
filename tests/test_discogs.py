@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vinyl_recognizer.discogs import (
     clean_name,
     join_artists,
     parse_collection_item,
+    parse_discogs_link,
     parse_duration,
     parse_release,
     side_of,
@@ -117,3 +120,26 @@ def test_parse_collection_item() -> None:
         None,
         ("Vinyl", "LP", "Album"),
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "https://www.discogs.com/release/1806468-Nat-King-Cole-The-Greatest-Of",
+            ("release", 1806468),
+        ),
+        ("https://www.discogs.com/nl/release/123-Various-Hits?srsltid=x", ("release", 123)),
+        ("www.discogs.com/master/45-Various-Hits", ("master", 45)),
+        ("https://www.discogs.com/Percy-Sledge-Best-Of/release/7", ("release", 7)),
+        ("https://www.discogs.com/sell/release/88", ("release", 88)),
+        ("  [r123] ", ("release", 123)),
+        ("m45", ("master", 45)),
+        ("https://example.com/release/123", None),
+        ("https://www.discogs.com/artist/1-Someone", None),
+        ("123", None),
+        ("", None),
+    ],
+)
+def test_parse_discogs_link(text: str, expected: tuple[str, int] | None) -> None:
+    assert parse_discogs_link(text) == expected

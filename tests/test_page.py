@@ -429,3 +429,75 @@ async def test_an_own_record_on_discogs_too_is_merged_or_offered(db_path: Path) 
     assert merged.status == 200, merged.payload
     assert [r["release_id"] for r in (await _get(api, "api/records"))["records"]] == [7]
     assert (await _post(api, "api/records/7/merge", {"into": 7})).status == 404
+
+
+class FakeReader(FakeDiscogs):
+    """A public Discogs reader: a compilation release, a master pointing at it, 404 otherwise."""
+
+    async def main_release(self, master_id: int) -> int:
+        """Return the master's main release."""
+        self.requests.append(f"master {master_id}")
+        if master_id != 45:
+            raise DiscogsError("no such master", 404)
+        return 123
+
+    async def release(self, release_id: int) -> DiscogsRelease:
+        """Return a compilation (track artists, one track without a length)."""
+        self.requests.append(f"release {release_id}")
+        if release_id != 123:
+            raise DiscogsError("no such release", 404)
+        return DiscogsRelease(
+            release_id=123,
+            title="Hits",
+            artist="Various",
+            year=1975,
+            formats=("Vinyl",),
+            cover_url=None,
+            tracks=(
+                DiscogsTrack("A1", "A", "Paul Williams", "I Won't Last A Day Without You", 270.0),
+                DiscogsTrack("A2", "A", "Various", "Medley", None),
+            ),
+        )
+
+
+async def test_a_discogs_link_fills_in_an_own_record(db_path: Path) -> None:
+    reader = FakeReader()
+    db = FingerprintDatabase(db_path)
+    api = PageApi(
+        db,
+        HistoryStore(db),
+        CollectionStore(db),
+        None,  # no Discogs token
+        asyncio.to_thread,
+        list,
+        clock=lambda: NOW,
+        discogs_reader=reader,  # type: ignore[arg-type]
+    )
+
+    async def post(url: str) -> Any:
+        return await api.handle(
+            "POST", "api/records/from-discogs", {}, json.dumps({"url": url}).encode(), can_edit=True
+        )
+
+    answer = await post("https://www.discogs.com/nl/release/123-Various-Hits")
+    assert answer.status == 200, answer.payload
+    assert answer.payload == {
+        "artist": "Various",
+        "title": "Hits",
+        "year": 1975,
+        "tracklist": "A1 Paul Williams - I Won't Last A Day Without You 4:30\nA2 Medley",
+        "discogs_release_id": 123,
+    }
+    # the form's tracklist reads back as the same tracks
+    assert parse_tracklist(answer.payload["tracklist"], "Various") == [
+        ("A1", "Paul Williams", "I Won't Last A Day Without You", 270.0),
+        ("A2", "Various", "Medley", None),
+    ]
+    # nothing is stored until the user saves the form
+    assert not any(r["title"] == "Hits" for r in HistoryStore(db).records())
+    master = await post("https://www.discogs.com/master/45-Various-Hits")
+    assert master.status == 200
+    assert reader.requests[-2:] == ["master 45", "release 123"]
+    assert (await post("https://www.discogs.com/release/999-Nope")).status == 404
+    assert (await post("https://example.com/release/123")).status == 400
+    assert (await post("")).status == 400

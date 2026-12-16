@@ -293,6 +293,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             asyncio.to_thread,
             self._now_playing,
             settings_url=f"/#/settings/editprovider/{self.instance_id}",
+            # a pasted Discogs link is read without a token when the user has none
+            discogs_reader=self._discogs or DiscogsClient(self.mass.http_session, None),
         )
         # imports and first-call costs now, not during the first track (they stall MA's loop)
         self._load_tasks.append(

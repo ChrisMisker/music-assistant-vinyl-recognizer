@@ -41,14 +41,14 @@ from .collection import (
     sync_collection,
 )
 from .database import is_discogs_image
-from .discogs import DiscogsError
+from .discogs import DiscogsError, parse_discogs_link
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from .collection import CollectionStore
     from .database import FingerprintDatabase
-    from .discogs import DiscogsClient
+    from .discogs import DiscogsClient, DiscogsRelease
     from .history import HistoryStore
 
 PAGE_FILE = Path(__file__).with_name("page.html")
@@ -89,8 +89,14 @@ class PageApi:
         now_playing: Callable[[], list[dict[str, Any]]],
         clock: Callable[[], float] = time.time,
         settings_url: str | None = None,
+        discogs_reader: DiscogsClient | None = None,
     ) -> None:
-        """Serve from these stores; Discogs (client and collection) is optional."""
+        """
+        Serve from these stores; Discogs (client and collection) is optional.
+
+        discogs_reader: reads one public release for a pasted link (a client without a token
+        when the user has none); defaults to the collection's client.
+        """
         self._db = db
         self._history = history
         self._collection = collection
@@ -99,6 +105,7 @@ class PageApi:
         self._now_playing = now_playing
         self._clock = clock
         self._settings_url = settings_url  # the provider's settings in MA (Discogs token)
+        self._discogs_reader = discogs_reader or discogs
         self._html: str | None = None
 
     async def handle(
@@ -150,6 +157,8 @@ class PageApi:
             return await self._refresh_collection()
         if path == "api/records/own":
             return await self._save_own(None, data)
+        if path == "api/records/from-discogs":
+            return await self._from_discogs(data)
         if found := _RECORD_ACTION.fullmatch(path):
             return await self._record_action(int(found[1]), found[2], data)
         return PageResponse(404, {"error": "Not found"})
@@ -351,6 +360,44 @@ class PageApi:
             return PageResponse(400, {"error": str(err)})
         return PageResponse(200, {"release_id": saved, "tracks": len(tracks)})
 
+    async def _from_discogs(self, data: dict[str, Any]) -> PageResponse:
+        """
+        Read a release for a pasted Discogs link and return it as the Add a record form.
+
+        Nothing is stored: the user checks the form and saves it as an own record. One public
+        request (two for a master link); no cover, since Discogs gives image addresses only to
+        signed-in requests and its images may not be kept.
+        """
+        link = parse_discogs_link(str(data.get("url") or "")[:MAX_URL_LENGTH])
+        if link is None:
+            return PageResponse(
+                400, {"error": "Paste a Discogs address like https://www.discogs.com/release/123."}
+            )
+        if self._discogs_reader is None:
+            return PageResponse(503, {"error": "Discogs cannot be reached from here."})
+        kind, number = link
+        try:
+            release_id = (
+                number if kind == "release" else await self._discogs_reader.main_release(number)
+            )
+            release = await self._discogs_reader.release(release_id)
+        except DiscogsError as err:
+            if err.status == 404:
+                return PageResponse(404, {"error": f"Discogs has no {kind} {number}."})
+            return PageResponse(502, {"error": "Discogs could not be reached; try again later."})
+        if not release.tracks:
+            return PageResponse(400, {"error": "That release has no tracklist on Discogs."})
+        return PageResponse(
+            200,
+            {
+                "artist": release.artist[:MAX_NAME_LENGTH],
+                "title": release.title[:MAX_NAME_LENGTH],
+                "year": release.year,
+                "tracklist": _tracklist_text(release),
+                "discogs_release_id": release.release_id,
+            },
+        )
+
     async def _history_page(self, query: dict[str, str], *, can_edit: bool) -> dict[str, Any]:
         try:
             before = float(query["before"]) if query.get("before") else None
@@ -469,6 +516,23 @@ class PageApi:
         if record is None:
             return PageResponse(404, {"error": "That record is not in your collection."})
         return PageResponse(200, record)
+
+
+def _tracklist_text(release: DiscogsRelease) -> str:
+    """Return a release's tracklist in the Add a record form's format (see parse_tracklist)."""
+    lines = []
+    for track in release.tracks:
+        name = (
+            track.title
+            if track.artist in {"", release.artist}
+            else f"{track.artist} - {track.title}"
+        )
+        length = ""
+        if track.duration_seconds:
+            seconds = round(track.duration_seconds)
+            length = f" {seconds // 60}:{seconds % 60:02d}"
+        lines.append(f"{track.position} {name}{length}")
+    return "\n".join(lines)
 
 
 def _json(body: bytes) -> dict[str, Any] | None:

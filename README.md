@@ -121,7 +121,8 @@ lists:
   (the record's lengths, else measured on your turntable). **Refresh
   from Discogs** reads your collection now (otherwise once a day); *Refresh tracklist* re-reads one
   record. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,
-  title and its tracklist, one line per track (`A1 Title 3:45`). Your own records are used just like
+  title and its tracklist, one line per track (`A1 Title 3:45`), or paste the record's Discogs address to fill
+  it in (no account needed). Your own records are used just like
   Discogs ones and are stored only in the provider's local database.
 
 Opened through Home Assistant, the page opens in a new tab on Music Assistant's address on your
@@ -159,6 +160,8 @@ What is **sent**, and to whom:
   recognized tracks in a row that are on none of your records, their **titles** (no artist, no audio) are searched on
   Discogs to find the record that plays, at most once a minute and 12 times an hour. Turn *Guess records that are not
   in your Discogs collection* off and nothing about what you play is sent to Discogs.
+- **Discogs address on the page** (with or without a token): *Add a record* → *Fill in* reads that one release from
+  Discogs (one request, two for a master address). Only when you press it.
 - **Record context** (with Discogs): the next track on the side is shown from your collection
   at once. With Shazam on, **one** Shazam fingerprint of it is sent to check it (no audio), so a
   wrong guess is corrected and nothing is learned under a wrong name; with AudD alone, AudD gets a

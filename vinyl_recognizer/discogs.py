@@ -175,6 +175,28 @@ def _formats(entries: list[dict[str, Any]] | None) -> tuple[str, ...]:
     return tuple(names)
 
 
+_LINK = re.compile(
+    r"discogs\.com/(?:[^\s?#]*/)?(?P<kind>release|master)s?/(?P<id>\d+)"
+    r"|^\s*\[?(?P<short>[rm])(?P<short_id>\d+)\]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_discogs_link(text: str) -> tuple[str, int] | None:
+    """
+    Return ("release" or "master", id) from a pasted Discogs address, or None.
+
+    Accepts https://www.discogs.com/release/123-Artist-Title, language paths (/nl/release/...),
+    the older .../Artist-Title/release/123 form, master addresses and the short [r123] / [m45].
+    """
+    found = _LINK.search(text.strip())
+    if found is None:
+        return None
+    if found["kind"]:
+        return found["kind"].lower(), int(found["id"])
+    return ("release" if found["short"].lower() == "r" else "master"), int(found["short_id"])
+
+
 def parse_release(data: dict[str, Any]) -> DiscogsRelease:
     """Return a release from the JSON of /releases/{id}."""
     artist = join_artists(data.get("artists")) or clean_name(str(data.get("artists_sort") or ""))
@@ -225,8 +247,13 @@ def parse_collection_item(entry: dict[str, Any]) -> CollectionItem:
 class DiscogsClient:
     """A paced Discogs API client for one token."""
 
-    def __init__(self, session: aiohttp.ClientSession, token: str) -> None:
-        """Remember the session and token; nothing is requested yet."""
+    def __init__(self, session: aiohttp.ClientSession, token: str | None) -> None:
+        """
+        Remember the session and token; nothing is requested yet.
+
+        Without a token only public data can be read (a release or master by id, at a lower rate
+        limit and without image addresses): used to fill in an own record from a pasted link.
+        """
         self._session = session
         self._token = token
         self._lock = asyncio.Lock()
@@ -237,11 +264,9 @@ class DiscogsClient:
         async with self._lock:
             await asyncio.sleep(max(0.0, self._next_request - time.monotonic()))
             self._next_request = time.monotonic() + MIN_INTERVAL_SECONDS
-            headers = {
-                "User-Agent": USER_AGENT,
-                "Authorization": f"Discogs token={self._token}",
-                "Accept": "application/json",
-            }
+            headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+            if self._token:
+                headers["Authorization"] = f"Discogs token={self._token}"
             try:
                 async with self._session.get(
                     f"{API}{path}",
@@ -284,6 +309,14 @@ class DiscogsClient:
     async def release(self, release_id: int) -> DiscogsRelease:
         """Return a release with its tracklist."""
         return parse_release(await self._get(f"/releases/{int(release_id)}"))
+
+    async def main_release(self, master_id: int) -> int:
+        """Return the main release of a master (public, no token needed)."""
+        data = await self._get(f"/masters/{int(master_id)}")
+        if not data.get("main_release"):
+            msg = f"Discogs master {int(master_id)} has no main release"
+            raise DiscogsError(msg)
+        return int(data["main_release"])
 
     async def search_vinyl(self, query: str) -> list[SearchHit]:
         """

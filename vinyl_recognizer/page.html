@@ -72,6 +72,9 @@
     max-width: 420px; width: 90vw; }
   dialog form { display: grid; gap: 10px; }
   dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  dialog .inline { display: flex; gap: 8px; }
+  dialog .inline input { flex: 1; }
+  dialog .inline[hidden] { display: none; }
   footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
   footer a { color: inherit; }
   .error { color: var(--bad); }
@@ -127,6 +130,11 @@
     <strong id="record-heading">Add a record</strong>
     <div class="meta">For records that are not on Discogs (or without Discogs). The provider uses the
       tracklist like a Discogs one: the next track at once, and tracks no service knows.</div>
+    <div id="record-from-discogs" class="inline">
+      <input type="text" name="discogs_url" placeholder="Fill in from a Discogs address (optional): https://www.discogs.com/release/…" maxlength="2000">
+      <button class="small" type="button" id="record-fill">Fill in</button>
+    </div>
+    <div class="meta" id="record-fill-note"></div>
     <input type="text" name="artist" placeholder="Artist" required maxlength="300">
     <input type="text" name="title" placeholder="Title" required maxlength="300">
     <input type="text" name="year" placeholder="Year (optional)" maxlength="4" inputmode="numeric">
@@ -568,6 +576,28 @@ function recordDialog(existing) {
   for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) {
     fields.namedItem(name).value = existing ? (existing[name] ?? "") : "";
   }
+  // a new record can be filled in from a Discogs address (one public request, nothing stored)
+  const fromDiscogs = document.getElementById("record-from-discogs");
+  const note = document.getElementById("record-fill-note");
+  fromDiscogs.hidden = Boolean(existing);
+  fields.namedItem("discogs_url").value = "";
+  note.textContent = "";
+  const fill = document.getElementById("record-fill");
+  fill.onclick = async () => {
+    const url = fields.namedItem("discogs_url").value.trim();
+    if (!url) return;
+    fill.disabled = true;
+    note.textContent = "Reading Discogs…";
+    try {
+      const found = await postJson("api/records/from-discogs", { url });
+      for (const name of ["artist", "title", "year", "tracklist"]) fields.namedItem(name).value = found[name] ?? "";
+      note.textContent = `Filled in from Discogs release ${found.discogs_release_id}: check it, add a cover address if you like, then save.`;
+    } catch (err) {
+      note.textContent = err.message;
+    } finally {
+      fill.disabled = false;
+    }
+  };
   dialog.onclose = async () => {
     if (dialog.returnValue !== "ok") return;
     const data = {};
