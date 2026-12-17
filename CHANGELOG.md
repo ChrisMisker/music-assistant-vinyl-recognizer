@@ -38,10 +38,13 @@
 - **A song with a quiet moment is one play.** A quiet passage inside a song (or a quiet intro followed by one) used
   to split it into two or three entries on the *Played* page, each starting at the beginning of the song. When the
   music comes back within 20 seconds, at the spot the first part implies (named by the service or recognized
-  locally), it now counts as the same play: one entry that grows, and *Forget* removes all its parts. Playing the song again from the start is still a new play.
+  locally), it now counts as the same play: one entry that grows, and *Forget* removes all its parts. The same goes
+  for a song that plays on past the length the service gave (another edit): one entry, not two. Playing the song again from the start is still a new play.
 - **A title with another subtitle still finds your record's track.** Shazam's "Going Home: Theme Of The Local Hero"
   is Discogs' "Going Home (Theme From The Local Hero)": by the same act, with lengths that agree within 15 seconds, a
   title that differs only after ":", "(", "[" or " - " now counts as the same track, so it gets its place on the record.
+- **Artists credited with commas.** Discogs' "Bing Crosby, David Bowie" and Shazam's "Bing Crosby & David Bowie"
+  are now the same act, so such tracks find their record (two duets on a Christmas compilation found none).
 - **Learned under your record's name.** When a service adds something to a title that your record does not have
   (Shazam named the piano intro of "Another Love" "Another Love (Instrumental Version)"), the track is now learned as
   the record names it; the service's name still leads to it. If the record's name was learned before, the two become
