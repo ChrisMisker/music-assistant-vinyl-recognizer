@@ -57,6 +57,10 @@ record it is recognized **on your own server**, without asking any online servic
     the right track;
   - a song with a quiet passage stays one song.
 
+  Even a compilation works: Wham!, Elton John, Cher, Wizzard, four artists whose songs are on countless Christmas
+  records. Three songs in, it had pinned down the exact LP (*Now That's What I Call Christmas*, the 12" vinyl), and it
+  announced Wizzard before a note of it had been recognized. With Discogs or without: MusicBrainz finds the same record.
+
   Like the record? Keep it with one click, or add **your pressing** to your Discogs collection right from the page.
   You just play records; the provider does the rest.
 - **More than a title.** It knows the track's length and where you are in the song, so Music
