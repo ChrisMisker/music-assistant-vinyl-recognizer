@@ -2,10 +2,14 @@
 
 *Your records, recognized and remembered.*
 
-A Music Assistant audio-analysis provider that recognizes the records you play on a **live audio
-source**, such as a turntable on a line-in, and shows the title, artist, album, cover, length and
-position on your player. It learns every track it identifies, so the next time you play that
-record it is recognized **on your own server**, without asking any online service.
+**Just put a record on. It does the rest.** Vinyl Recognizer is a Music Assistant audio-analysis provider that
+listens to a **live audio source**, such as a turntable on a line-in. It names every track (title, artist, cover,
+length, where you are in the song), works out which record is spinning, even one you never told it about, and shows
+the next track the moment the needle reaches it. Everything it hears is remembered **on your own server**, so the next
+time you play that record it is recognized in seconds, without asking any online service.
+
+Nothing to set up, no account needed. Want it even smoother? Connect your Discogs collection or keep a record with one
+click, but you don't have to.
 
 > **A recognition service discovers. Local fingerprints remember. Music Assistant displays.**
 
