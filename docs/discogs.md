@@ -29,7 +29,9 @@ makes recognition noticeably better.
 - **Other names, the right record.** Services often name another release of a song: a karaoke or
   cover credit, a solo name for a duo, "Live" or "Alternate Version" added to the title. A track
   with the same (or a very similar) title on the record you are playing counts as that record's
-  track, also afterwards, once the next track shows which record plays. Across your whole
+  track, also afterwards, once the next track shows which record plays. It is then **learned under the record's name**
+  ("Another Love", not the service's "Another Love (Instrumental Version)"); the service's name stays an alias, so it
+  still leads to the same track. Across your whole
   collection only the same title counts (small spelling differences such as "Walkin'" and
   "Walking" or "&" and "and" included, for the same artist), and not when the service's artist has
   records of their own there.

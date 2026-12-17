@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import sqlite3
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -525,6 +527,78 @@ async def test_a_service_naming_the_prediction_differently_confirms_it(make_harn
     await h.quiet(GAP)
     await h.play(3, 10)
     assert ("Song 3", True) in _titles(h)
+
+
+def _instrumental_song_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Shazam, 2026-12-17: the piano intro of "Another Love" is "Another Love (Instrumental Version)"
+    def named(song: int) -> dict[str, Any]:
+        metadata = metadata_for(song)
+        if song == 2:
+            metadata["title"] = "Song 2 (Instrumental Version)"
+        return metadata
+
+    monkeypatch.setattr("tests.conftest.metadata_for", named)
+
+
+def _tracks_named(h: Any) -> dict[str, list[str]]:
+    with sqlite3.connect(h.db.path) as conn:
+        rows = conn.execute("SELECT metadata_json FROM tracks").fetchall()
+    found = [json.loads(row[0]) for row in rows]
+    return {m["title"]: m.get("aliases", []) for m in found}
+
+
+async def test_a_track_is_learned_under_its_name_on_the_record(
+    make_harness: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    _instrumental_song_2(monkeypatch)
+    h = make_harness(
+        audd_known={1, 2},
+        durations={1: 60.0, 2: 40.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    names = _tracks_named(h)
+    assert "Song 2 (Instrumental Version)" not in names
+    # the service's name stays an alias: its next hit still finds this track
+    assert names["Song 2"] == ["artist 2\x1fsong 2 (instrumental version)"]
+    assert any("learned as the record names it: Song 2" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_track_already_learned_under_the_records_name_gets_the_play(
+    make_harness: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 2},
+        durations={1: 60.0, 2: 40.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    # learned as "Song 2" before (here without fingerprints, so the service names it again)
+    kept = h.db.upsert_track(metadata_for(2))
+    _instrumental_song_2(monkeypatch)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    await asyncio.gather(*h.engine.background)
+    assert [m for _, m in _ids_and_titles(h) if m.startswith("Song 2")] == ["Song 2"]
+    with sqlite3.connect(h.db.path) as conn:
+        tracks = {row[0] for row in conn.execute("SELECT DISTINCT track_id FROM reference_windows")}
+    assert kept in tracks
+    assert _tracks_named(h)["Song 2"] == ["artist 2\x1fsong 2 (instrumental version)"]
+    assert any("into the track named as on the record" in r.getMessage() for r in caplog.records)
+
+
+def _ids_and_titles(h: Any) -> list[tuple[int, str]]:
+    with sqlite3.connect(h.db.path) as conn:
+        rows = conn.execute("SELECT id, metadata_json FROM tracks ORDER BY id").fetchall()
+    return [(int(row[0]), json.loads(row[1])["title"]) for row in rows]
 
 
 def _updates(h: Any, passage_id: str) -> dict[str, Any]:

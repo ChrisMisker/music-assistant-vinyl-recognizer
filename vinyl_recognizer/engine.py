@@ -36,7 +36,7 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from . import speed_calibration as calibration_rules
-from .collection import UnconfirmedPlay, similar_title
+from .collection import UnconfirmedPlay, same_artist, similar_title
 from .database import (
     ALIASES,
     DISCOGS_POSITION,
@@ -1202,6 +1202,8 @@ class Passage:
     # a part of an earlier play (the same song after a quiet moment): that play's passage id,
     # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)
     continues: tuple[str, float, int] | None = None
+    # a track already learned under the record's name: merged into it once the passage closes
+    merge_into: int | None = None
     implied_end_at: float | None = None
     end_check_at: float | None = None
     end_check_attempts: int = 0
@@ -1546,6 +1548,7 @@ class RecognitionEngine:
         """Stop the stream and cancel in-flight work."""
         if self.passage is not None:
             self._log_play(self.passage)
+            self._merge_into_record_name(self.passage)
         self._commit_pending_length()
         self.stopped = True
         self.passage = None
@@ -1628,6 +1631,7 @@ class RecognitionEngine:
         self._record_context_at_gap(passage, level, chunk_seconds)
         self._log_play(passage)
         self._release(passage)
+        self._merge_into_record_name(passage)
         self._commit_pending_length()
         self.last_close_at = self.stream_seconds
         self._confirm_needle_drop(passage, level, chunk_seconds)
@@ -1822,6 +1826,7 @@ class RecognitionEngine:
         # into Hold Me, 2026-12-17)
         self._log_play(passage)
         self._release(passage)
+        self._merge_into_record_name(passage)
         # no gap: nothing after it continues a play across a quiet moment
         self._last_entry = None
         self._last_doubted = None
@@ -3716,6 +3721,9 @@ class RecognitionEngine:
             if decided:
                 chosen: CollectionTrack | None = candidates[0]
                 self._record_release = candidates[0].release_id
+                await self._take_record_name(passage, candidates[0])
+                if not self._is_current(passage):
+                    return
                 if not candidates[0].guessed:  # nothing renamed backwards from a guess
                     await self._confirm_backwards(records, candidates[0], passage.short_id)
             else:
@@ -3757,6 +3765,69 @@ class RecognitionEngine:
             raise
         except Exception:
             self.logger.exception("Record context failed (passage %s)", passage.short_id)
+
+    async def _take_record_name(self, passage: Passage, track: CollectionTrack) -> None:
+        """
+        Learn a track under its name on the record when the service added a version to it.
+
+        2026-12-17, Long Way Down A3: Shazam named the piano intro of "Another Love" "Another Love
+        (Instrumental Version)"; it was placed right, but learned under that name. Only the same
+        act with a title that differs from the record's in its brackets, subtitle or spelling
+        (similar_title, as the placing itself); the service's name stays an alias, so it still
+        finds the track. A track already learned under the record's name gets this one merged into
+        it when the passage closes (not while it still learns).
+        """
+        metadata = passage.metadata
+        old_id = passage.track_id
+        if (
+            metadata is None
+            or old_id is None
+            or passage.merge_into is not None
+            or not same_artist(track.artist, str(metadata.get("artist") or ""))
+        ):
+            return
+        title = str(metadata.get("title") or "")
+        if title_key(title) == title_key(track.title) or not similar_title(title, track.title):
+            return
+        other = await self._run_blocking(
+            self._db.rename_track, old_id, str(metadata.get("artist") or ""), track.title
+        )
+        if not self._is_current(passage):
+            return
+        if other is not None:
+            passage.merge_into = other
+        # the passage knows the stored name too (checks compare later hits with it), in place:
+        # the stale-result guards compare this dict by identity
+        old_key = track_key(metadata)
+        old_name = describe(metadata)
+        metadata["title"] = track.title
+        metadata[ALIASES] = sorted({*metadata.get(ALIASES, []), old_key} - {track_key(metadata)})
+        self.logger.info(
+            "RECORD CONTEXT: %s learned as the record names it: %s%s (passage %s)",
+            old_name,
+            track.title,
+            "" if other is None else " (merged into that track when this play ends)",
+            passage.short_id,
+        )
+
+    def _merge_into_record_name(self, passage: Passage) -> None:
+        """Merge a closed passage's track into the one learned under the record's name."""
+        keep, drop = passage.merge_into, passage.track_id
+        if keep is None or drop is None or keep == drop:
+            return
+        passage.merge_into = None
+
+        async def merge() -> None:
+            moved = await self._run_blocking(self._db.merge_tracks, keep, drop)
+            self.logger.info(
+                "RECORD CONTEXT: merged %d learned windows of %s into the track named as on the "
+                "record (passage %s)",
+                moved,
+                describe(passage.metadata),
+                passage.short_id,
+            )
+
+        self._in_background(merge())
 
     async def _in_play_order(
         self, records: RecordSource, candidates: list[CollectionTrack], source_id: str

@@ -40,6 +40,10 @@
 - **A title with another subtitle still finds your record's track.** Shazam's "Going Home: Theme Of The Local Hero"
   is Discogs' "Going Home (Theme From The Local Hero)": by the same act, with lengths that agree within 15 seconds, a
   title that differs only after ":", "(", "[" or " - " now counts as the same track, so it gets its place on the record.
+- **Learned under your record's name.** When a service adds something to a title that your record does not have
+  (Shazam named the piano intro of "Another Love" "Another Love (Instrumental Version)"), the track is now learned as
+  the record names it; the service's name still leads to it. If the record's name was learned before, the two become
+  one track.
 - **Fixed: a track that runs into the next without a pause was missing from *Played*.** When a track ended at its
   known length and the next one followed without silence, the first never appeared in the play history (it was
   recognized and learned, only not listed). It is listed now.
