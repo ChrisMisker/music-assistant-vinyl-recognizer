@@ -2239,11 +2239,16 @@ class RecognitionEngine:
             entry[0][:8],
         )
 
-    def _continuation_start(self, passage: Passage, track_id: int | None) -> float | None:
+    def _continuation_start(
+        self,
+        passage: Passage,
+        track_id: int | None,
+        max_resume: float = CONTINUATION_MAX_RESUME_SECONDS,
+    ) -> float | None:
         """Return the song start if this passage (after a gap) continues the same song, or None."""
         if not passage.after_gap or self.last_play is None or self.last_play[0] != track_id:
             return None
-        if passage.opened_at - self.last_close_at > CONTINUATION_MAX_RESUME_SECONDS:
+        if passage.opened_at - self.last_close_at > max_resume:
             return None  # a longer silence: the needle was lifted, not a quiet moment
         start = self.last_play[1] - passage.opened_at
         return start if start < 0 else None
@@ -2341,10 +2346,14 @@ class RecognitionEngine:
         start, exact = _local_song_start(metadata, coherence)
         track_id = coherence.track_id if coherence is not None else None
         continuation = self._continuation_start(passage, track_id)
+        # A measured position that agrees with the play before the gap needs no quick resume:
+        # the agreement itself shows the song went on (Sense's second quiet moment lasted ~13 s,
+        # 2026-12-17, and became a second history entry), as for a service's timecode.
+        agreeing = self._continuation_start(passage, track_id, REJOIN_MAX_SILENCE_SECONDS)
         if (
-            continuation is not None
+            agreeing is not None
             and start is not None
-            and abs(start - continuation) <= CONTINUATION_TOLERANCE_SECONDS
+            and abs(start - agreeing) <= CONTINUATION_TOLERANCE_SECONDS
         ):
             self.logger.info(
                 "%s continues the play before the gap (song started %.0fs before this "

@@ -2294,6 +2294,25 @@ async def test_a_quiet_moment_inside_a_song_is_one_play(
     assert messages(caplog, "is part of the same play as passage")
 
 
+async def test_a_known_song_after_a_longer_quiet_moment_is_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Sense live, 2026-12-17): a local hit after a 13 s quiet moment joins the play."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(1, 100)  # learned
+    await h.quiet(GAP)
+    await h.play(1, 60)  # played again: recognized locally
+    await h.quiet(13)  # a long quiet moment: longer than a quick resume
+    await h.play(1, 60, start=73)
+    await h.quiet(GAP)
+    assert messages(caplog, "continues the play before the gap")
+    records = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert len(records) == 2  # the first play, and the second play once
+    parts = [p for p in h.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
+    assert {p.passage_id for p in parts} == {records[1].passage_id}
+
+
 async def test_a_quiet_intro_and_a_quiet_moment_are_one_play(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
