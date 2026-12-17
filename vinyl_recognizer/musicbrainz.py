@@ -43,6 +43,9 @@ if TYPE_CHECKING:
 
 API = "https://musicbrainz.org/ws/2"
 COVER_ART = "https://coverartarchive.org/release/{mbid}/front-500"
+# the album's cover across its editions: for an edition without one of its own (Long Way Down: only
+# the vinyl edition has none, 2026-12-17); 404 when no edition has one
+GROUP_COVER_ART = "https://coverartarchive.org/release-group/{mbid}/front-500"
 USER_AGENT = (
     "VinylRecognizer/0.2 ( https://github.com/ChrisMisker/music-assistant-vinyl-recognizer )"
 )

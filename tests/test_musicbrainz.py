@@ -174,6 +174,8 @@ async def test_musicbrainz_finds_the_album_with_the_tracks_in_a_row() -> None:
         "search Act - Song Two",
         f"release {VINYL_LP}",
     ]
+    # the vinyl edition has no cover scan: the album's (release group "album") is shown
+    assert found[0].release.cover_url == "https://coverartarchive.org/release-group/album/front-500"
     # a later search reuses the searches of tracks already heard
     await finder.find([("Act", "Song One"), ("Act", "Song Two")])
     assert client.requests[3:] == [f"release {VINYL_LP}"]

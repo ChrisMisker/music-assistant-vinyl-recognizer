@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from .collection import CollectionTrack, same_artist, similar_title
 from .discogs import DiscogsError, DiscogsRelease
-from .musicbrainz import MusicBrainzError, is_vinyl, side_of_number
+from .musicbrainz import GROUP_COVER_ART, MusicBrainzError, is_vinyl, side_of_number
 
 if TYPE_CHECKING:
     import logging
@@ -260,9 +260,13 @@ class MusicBrainzFinder:
         found = []
         for editions in ranked:
             edition = next((e for e in editions if is_vinyl(e.format)), editions[0])
+            release = await self._client.release(edition.release)
+            if release.cover_url is None and edition.group:
+                # the vinyl edition often has no scan; the album's cover then
+                release = replace(release, cover_url=GROUP_COVER_ART.format(mbid=edition.group))
             found.append(
                 Found(
-                    await self._client.release(edition.release),
+                    release,
                     len(editions),
                     link=f"https://musicbrainz.org/release/{edition.release}",
                 )

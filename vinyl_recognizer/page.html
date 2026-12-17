@@ -224,7 +224,9 @@ async function api(path, options = {}) {
 }
 
 function cover(url) {
-  return url ? el("img", { class: "cover", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
+  // a cover that does not load (e.g. an album without any cover scan) shows as an empty square
+  return url ? el("img", { class: "cover", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+                           onerror: (e) => e.target.replaceWith(el("div", { class: "cover" })) })
              : el("div", { class: "cover" });
 }
 // a record track's length: the record's own; else what was learned, marked as such
