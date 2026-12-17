@@ -157,6 +157,14 @@ def test_find_tracks_by_title_and_any_credited_artist(db_path: Path) -> None:
     found = store.find_tracks("Someone Else", "Tonight, I Celebrate My Love (Karaoke Version)")
     assert [(t.release_id, t.position) for t in found] == [(1, "A2")]
     assert store.find_tracks("Peabo Bryson", "Another Song") == []
+    # ... unless the lengths say it is another song by that name (Tom Odell's "Hold Me", 189 s,
+    # is not Fleetwood Mac's, 225 s); a length within 15 s, or none known, still counts
+    karaoke = "Tonight, I Celebrate My Love (Karaoke Version)"
+    assert store.find_tracks("Someone Else", karaoke, 212.0 - 40) == []
+    assert len(store.find_tracks("Someone Else", karaoke, 212.0 + 10)) == 1
+    assert len(store.find_tracks("Someone Else", karaoke, None)) == 1
+    # the same act is never judged by length (another edit, a live version)
+    assert len(store.find_tracks("Peabo Bryson", "Tonight I Celebrate My Love", 100.0)) == 1
     # not when this act has a record of its own in the collection (its own record plays)
     assert store.find_tracks("Barry White", "Tonight I Celebrate My Love") == []
     assert same_artist("The Love Unlimited Orchestra", "Love Unlimited Orchestra")

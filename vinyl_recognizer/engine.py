@@ -3597,8 +3597,11 @@ class RecognitionEngine:
             if isinstance(linked[0], int) and isinstance(linked[1], str):
                 # linked on the page, or found on the record after an earlier play (see below)
                 track = await records.track_at(linked[0], linked[1])
+            length = metadata.get("duration_seconds")
             candidates = await records.candidates(
-                str(metadata.get("artist") or ""), str(metadata.get("title") or "")
+                str(metadata.get("artist") or ""),
+                str(metadata.get("title") or ""),
+                float(length) if isinstance(length, int | float) and length > 0 else None,
             )
             if track is not None:
                 # a link decides alone only for a track on one record: a track that is also on

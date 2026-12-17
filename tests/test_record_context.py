@@ -60,8 +60,11 @@ class FakeRecords:
         self.kept: dict[tuple[int, int], UnconfirmedPlay] = {}
         self.plays: dict[int, int] = {}  # plays per release in the play history
 
-    async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
+    async def candidates(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
         """Match on the exact title and artist (the fake names are unique)."""
+        del length_seconds  # only for another act's title (CollectionStore.title_only_tracks)
         return [t for t in self.tracks if t.title == title and t.artist == artist]
 
     async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:

@@ -38,6 +38,10 @@ _UNCONFIRMED_PREFIX = "unconfirmed:"
 # release id: Discogs never lists, replaces or deletes them, and no 6-hour rule applies to them.
 OWN_FORMAT = "Own"
 MAX_OWN_TRACKS = 200
+# Another act's track with the same title counts only when its length fits the identified track's
+# (both known). User, 2026-12-17: Tom Odell "Hold Me" (189 s) was shown as Fleetwood Mac "Hold Me"
+# (225 s, Greatest Hits) while Long Way Down was out of the collection for a guess test.
+TITLE_ONLY_LENGTH_TOLERANCE_SECONDS = 15.0
 _OWN_LINE = re.compile(
     r"^\s*(?P<pos>[A-Za-z]{1,2}\d{1,3}[a-z]?|\d{1,3})[.):]?\s+(?P<rest>.+?)"
     r"(?:\s+(?P<len>\d{1,2}:\d\d(?::\d\d)?))?\s*$"
@@ -486,7 +490,9 @@ class CollectionStore:
             duration_seconds=float(row[10]) if row[10] is not None else None,
         )
 
-    def find_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
+    def find_tracks(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
         """
         Return every collection track an identified track can be (same title, same act).
 
@@ -497,7 +503,8 @@ class CollectionStore:
         (title_only_tracks): the music comes from the user's own records, and services often name
         another release of the song (2026-12-10: "Pocket Songs Karaoke - I Write the Songs (In
         the Style Of: Barry Manilow) [Vocal Demo Karaoke Version]" for "David Johnson - I Write
-        The Songs" on a compilation).
+        The Songs" on a compilation), unless both lengths are known and differ (length_seconds:
+        the identified track's, from the service).
         """
         with self._db.transaction() as db:
             rows = db.execute(
@@ -507,7 +514,11 @@ class CollectionStore:
                 (title_key(title),),
             ).fetchall()
         found = [track for track in map(self._track, rows) if same_artist(track.artist, artist)]
-        return found or self.spelled_tracks(artist, title) or self.title_only_tracks(artist, title)
+        return (
+            found
+            or self.spelled_tracks(artist, title)
+            or self.title_only_tracks(artist, title, length_seconds)
+        )
 
     def spelled_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
         """
@@ -528,7 +539,9 @@ class CollectionStore:
             if same_artist(track.artist, artist) and close_title(track.title, title)
         ]
 
-    def title_only_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
+    def title_only_tracks(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
         """
         Return the collection tracks with the same title by another act.
 
@@ -536,6 +549,8 @@ class CollectionStore:
         this title) more likely plays than another act's (on 321 learned tracks, 2026-12-10:
         Roger Whittaker's "Moonshadow" would have shown Cat Stevens' record; the other 16 title-
         only matches were right: Silk Sonic for Bruno Mars, Hall & Oates, a karaoke credit).
+        Nor when both lengths are known and differ by more than TITLE_ONLY_LENGTH_TOLERANCE_SECONDS:
+        then it is another song by that name.
         """
         words = _core_words(title)
         with self._db.transaction() as db:
@@ -549,7 +564,17 @@ class CollectionStore:
             same_artist(t.artist, artist) or same_artist(t.release_artist, artist) for t in tracks
         ):
             return []
-        return [track for track in tracks if _core_words(track.title) == words]
+        return [
+            track
+            for track in tracks
+            if _core_words(track.title) == words
+            and (
+                length_seconds is None
+                or track.duration_seconds is None
+                or abs(track.duration_seconds - length_seconds)
+                <= TITLE_ONLY_LENGTH_TOLERANCE_SECONDS
+            )
+        ]
 
     def tracklist(self, release_id: int) -> list[CollectionTrack]:
         """Return a cached release's tracks in order (empty when unknown)."""
@@ -975,7 +1000,9 @@ async def refresh_for_display(
 class RecordSource(Protocol):
     """What the engine asks about the user's records (see RecordLookup; fakes in tests)."""
 
-    async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
+    async def candidates(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
         """Return the collection tracks an identified track can be."""
         ...
 
@@ -1039,10 +1066,12 @@ class RecordLookup:
     def _guessed(self, release_id: int) -> bool:
         return self._guesser is not None and self._guesser.has(release_id)
 
-    async def candidates(self, artist: str, title: str) -> list[CollectionTrack]:
-        """Return the collection tracks an identified track can be."""
+    async def candidates(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
+        """Return the collection tracks an identified track can be (length: the service's)."""
         found: list[CollectionTrack] = await self._run_blocking(
-            self._store.find_tracks, artist, title
+            self._store.find_tracks, artist, title, length_seconds
         )
         if found:
             if self._guesser is not None:
