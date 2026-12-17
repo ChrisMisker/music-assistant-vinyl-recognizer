@@ -192,6 +192,12 @@ def test_same_artist_is_lenient_about_credits() -> None:
     assert same_artist("Simon & Garfunkel", "simon and garfunkel")
     assert same_artist('Nat "King" Cole', "Nat King Cole")
     assert not same_artist("Barry White", "Barry Manilow")
+    # Discogs credits with commas (Now That's What I Call Christmas, 2026-12-17)
+    assert same_artist("Bing Crosby & David Bowie", "Bing Crosby, David Bowie")
+    assert same_artist(
+        "John Lennon, The Harlem Community Choir, The Plastic Ono Band & Yoko Ono",
+        "John Lennon, The Plastic Ono Band, Yoko Ono & The Harlem Community Choir",
+    )
     assert not same_artist("", "Barry White")
 
 

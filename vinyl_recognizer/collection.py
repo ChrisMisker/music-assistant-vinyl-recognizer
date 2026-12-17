@@ -169,9 +169,11 @@ class SyncResult:
     merged: tuple[str, ...] = ()  # own records replaced by the same record on Discogs
 
 
-def _artists(key: str) -> set[str]:
+def _artists(name: str) -> set[str]:
+    # split before normalizing, which drops the commas ("Bing Crosby, David Bowie", 2026-12-17);
     # "The Love Unlimited Orchestra" and "Love Unlimited Orchestra": one act
-    return {part.removeprefix("the ") for part in _ARTIST_SPLIT.split(key) if part}
+    parts = (artist_key(part) for part in _ARTIST_SPLIT.split(name.casefold()))
+    return {part.removeprefix("the ") for part in parts if part}
 
 
 def same_artist(a: str, b: str) -> bool:
@@ -185,7 +187,7 @@ def same_artist(a: str, b: str) -> bool:
     key_a, key_b = artist_key(a), artist_key(b)
     if not key_a or not key_b:
         return False
-    return key_a == key_b or bool(_artists(key_a) & _artists(key_b))
+    return key_a == key_b or bool(_artists(a) & _artists(b))
 
 
 _BRACKETED = re.compile(r"\([^()]*\)")

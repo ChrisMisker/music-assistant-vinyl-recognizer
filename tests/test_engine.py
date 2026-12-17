@@ -2241,6 +2241,8 @@ async def test_a_local_play_running_past_the_stored_length_drops_it(
     await h.play(1, 115)  # local: soft boundary at 65 s, then the same play goes on
     assert messages(caplog, "Track boundary (no gap)")
     assert messages(caplog, "played on past its stored length")
+    # one history entry for the play that went on (Boney M., 2026-12-17)
+    assert messages(caplog, "(no gap between them): one history entry")
     metadata = h.db.track_metadata(track_id)
     assert "duration_seconds" not in metadata
     assert metadata["short_durations"] == [60]
@@ -2248,6 +2250,25 @@ async def test_a_local_play_running_past_the_stored_length_drops_it(
     caplog.clear()
     await h.play(1, 115)
     assert messages(caplog, "Track boundary (no gap)") == []
+
+
+async def test_a_song_past_its_length_at_another_position_is_still_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Boney M. live, 2026-12-17): a repeating chorus put it 34 s off; one entry."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 60})  # the service's length is too short
+    await h.play(1, 30, start=100)  # learned: the end of the song, positions 100-130
+    await h.quiet(SIDE_END)
+    h.plays.clear()
+    await h.play(1, 64)  # from the start: identified, soft boundary at 60 s
+    await h.play(1, 20, start=100)  # no gap; matches the learned positions 100-120
+    await h.quiet(GAP)
+    assert messages(caplog, "Track boundary (no gap)")
+    records = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert len(records) == 1  # one history entry
+    parts = [p for p in h.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
+    assert {p.passage_id for p in parts} == {records[0].passage_id}
 
 
 async def test_a_shazam_hit_gives_an_exact_start_and_names_the_service(

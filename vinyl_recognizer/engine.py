@@ -1827,8 +1827,15 @@ class RecognitionEngine:
         self._log_play(passage)
         self._release(passage)
         self._merge_into_record_name(passage)
-        # no gap: nothing after it continues a play across a quiet moment
-        self._last_entry = None
+        # no gap: nothing after it continues a play across a quiet moment, but the same song
+        # going on past a length that was too short does (_join_after_soft_boundary)
+        self._last_entry = (
+            None
+            if passage.track_id is None
+            else passage.continues
+            if passage.continues is not None and passage.continues[2] == passage.track_id
+            else (passage.id, passage.started_wall, passage.track_id)
+        )
         self._last_doubted = None
         self.logger.info(
             "Track boundary (no gap): %s should have ended at %.0fs; passage %s closed after %.0fs",
@@ -2235,6 +2242,31 @@ class RecognitionEngine:
         passage.continues = entry
         self.logger.info(
             "Passage %s is part of the same play as passage %s: one history entry",
+            passage.short_id,
+            entry[0][:8],
+        )
+
+    def _join_after_soft_boundary(self, passage: Passage, track_id: int) -> None:
+        """
+        Make the same song, heard right after a soft boundary, part of that play's entry.
+
+        Without a gap the needle stayed down: the song simply ran past a length that was too
+        short (Boney M.'s Mary's Boy Child on a compilation, 2026-12-17: Shazam's 310 s, a
+        repeating chorus put the local position 34 s off, and the play showed twice).
+        """
+        previous, entry = passage.follows, self._last_entry
+        if (
+            previous is None
+            or previous.track_id != track_id
+            or passage.continues is not None
+            or entry is None
+            or entry[2] != track_id
+        ):
+            return
+        passage.continues = entry
+        self.logger.info(
+            "Passage %s is part of the same play as passage %s (no gap between them): one "
+            "history entry",
             passage.short_id,
             entry[0][:8],
         )
@@ -3067,6 +3099,7 @@ class RecognitionEngine:
             )
         passage.track_id = track_id
         passage.metadata = metadata
+        self._join_after_soft_boundary(passage, track_id)
         passage.identified_locally = via == "local"
         passage.via, passage.outcome = via, None
         passage.confirmer.reset()
