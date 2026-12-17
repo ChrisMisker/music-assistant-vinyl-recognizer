@@ -123,7 +123,7 @@ lists:
   from Discogs** reads your collection now (otherwise once a day); *Refresh tracklist* re-reads one
   record. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,
   title and its tracklist, one line per track (`A1 Title 3:45`), or type
-  artist and album and press *Fill in* to get the tracklist from MusicBrainz (no account). Your own records are used just like
+  artist and album (or the barcode) and press *Fill in* to get the tracklist from MusicBrainz (no account). Your own records are used just like
   Discogs ones and are stored only in the provider's local database.
 
 Opened through Home Assistant, the page opens in a new tab on Music Assistant's address on your
@@ -163,11 +163,13 @@ What is **sent**, and to whom:
   token their **titles** go to the Discogs search (no artist); without one their **artist and title** go to
   [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour, plus
   the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
+  MusicBrainz is asked through Music Assistant's own MusicBrainz connection (Music Assistant's MusicBrainz mirror,
+  with its cache); only when that is not available, musicbrainz.org directly.
 - **Add to Discogs** (with a token): adds the pressing you pick to your Discogs collection. The only write to your
   Discogs account, only when you press the button.
 - **Fill in on the page**: *Add a record* → *Fill in* looks the record up on MusicBrainz (the artist and album
-  you typed, or a pasted address) or, for a pasted Discogs address and with a token, on Discogs. One or two requests,
-  only when you press it.
+  you typed, a barcode, or a pasted address; as above, through Music Assistant's MusicBrainz) or, for a pasted Discogs
+  address and with a token, on Discogs. One or two requests, only when you press it or pick another edition.
 - **Record context** (with Discogs): the next track on the side is shown from your collection
   at once. With Shazam on, **one** Shazam fingerprint of it is sent to check it (no audio), so a
   wrong guess is corrected and nothing is learned under a wrong name; with AudD alone, AudD gets a

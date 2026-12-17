@@ -81,6 +81,8 @@ from .speed_calibration import (
 from .switch_interval import SwitchInterval
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from music_assistant_models.config_entries import ProviderConfig
     from music_assistant_models.media_items import AudioFormat
     from music_assistant_models.provider import ProviderManifest
@@ -225,6 +227,21 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._page: PageApi | None = None
         self._source_names: dict[str, str] = {}  # session id -> the source's name
 
+    def _ma_musicbrainz(self) -> Callable[..., Awaitable[Any]] | None:
+        """
+        Return MA's MusicBrainz fetch (its mirror, throttler and cache), or None without one.
+
+        The server's metadata README: a provider that needs MusicBrainz takes it from
+        `mass.metadata.musicbrainz`. The searches the guess needs have no public method, so its
+        client's get_data is used (OK'd by the MA maintainer, 2026-12-16); anything missing or
+        failing sends the request to musicbrainz.org itself (MusicBrainzClient).
+        """
+        musicbrainz = self.mass.metadata.musicbrainz
+        if musicbrainz is None:
+            return None
+        fetch: Callable[..., Awaitable[Any]] = musicbrainz._api_client.get_data  # noqa: SLF001
+        return fetch
+
     async def handle_async_init(self) -> None:
         """Open the persistent fingerprint database off the event loop."""
         storage_dir = self._storage_dir()
@@ -276,8 +293,12 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
         # the record context: the Discogs collection and the user's own records (both optional)
         # records not in the collection, guessed from the tracks heard: a Discogs search with
-        # the user's token, else MusicBrainz (no account)
-        self._musicbrainz = MusicBrainzClient(self.mass.http_session)
+        # the user's token, else MusicBrainz (no account; through MA's own MusicBrainz)
+        self._musicbrainz = MusicBrainzClient(
+            self.mass.http_session,
+            via_music_assistant=self._ma_musicbrainz,
+            logger=self.logger,
+        )
         if self.config.get_value(CONF_GUESS_RECORDS) is not False:
             finder: RecordFinder = (
                 DiscogsFinder(self._discogs)

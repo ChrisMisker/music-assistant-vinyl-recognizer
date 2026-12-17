@@ -13,7 +13,9 @@
   **Privacy:** for tracks that are on none of your records, the **titles** go to the Discogs search (no artist), or
   without a token **artist and title** go to MusicBrainz; never audio. At most one search a minute and 12 an hour,
   plus reading the tracklists of the best few records. Nothing is added to your collection. Turn it off with the
-  advanced setting *Guess records that are not in your collection*.
+  advanced setting *Guess records that are not in your collection*. MusicBrainz is asked through Music Assistant's
+  own MusicBrainz connection (its mirror and cache, so it is quick); only when that is not available, musicbrainz.org
+  directly.
 - **Keep a guessed record.** While a record is being guessed, the *Played* page shows it at the top ("Probably this
   one", or "One of these records" with the next track each expects). *This is it* tells the provider which one plays.
   *Save as my record* keeps it under *My records* with its tracklist, so it is known next time. With your Discogs token,
@@ -25,9 +27,10 @@
   it can be another edit of the song). Hover a mark to see where a length comes from.
 - **Add a record without typing its tracklist.** On *My records* → *Add a record*, type the artist and album title
   and press *Fill in*: the tracklist with lengths, the year and the cover come from MusicBrainz (free, no account),
-  vinyl editions first. Or paste a MusicBrainz address, or (with your Discogs token) a Discogs address of the exact
-  pressing. Check it and save. This sends one or two requests with what you typed or pasted, only when you press the
-  button.
+  vinyl editions first; when there are more editions, pick yours from the list (year, country, format, label and
+  catalogue number). Or type the **barcode** from the sleeve, paste a MusicBrainz address, or (with your Discogs
+  token) a Discogs address of the exact pressing. Check it and save. This sends one or two requests with what you
+  typed or pasted, only when you press the button or pick an edition.
 - **Find the record when linking a track.** *Link* now has a search field instead of a long list: type any part of
   the artist or title ("vile", "philad") and pick from the suggestions with the mouse or the arrow keys and Enter.
 

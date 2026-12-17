@@ -109,7 +109,9 @@ that has the two tracks one after the other on one side is kept as a candidate.
 - **Without a Discogs token** the records are looked up on MusicBrainz (free, no account): per heard track one search
   with its artist and title, then the tracklists of the best few albums (vinyl editions first). It finds the right
   album less often (5 in 10 after two tracks, against 7 in 10 with Discogs) and may pick a CD edition of it: the order
-  of the tracks is what counts. Covers come from the Cover Art Archive.
+  of the tracks is what counts. Covers come from the Cover Art Archive. MusicBrainz is asked through Music
+  Assistant's own MusicBrainz connection (its mirror and cache, so it is quick); only when that is not available,
+  musicbrainz.org directly (one request a second, so a guess can take a few seconds more).
 
 ## Without Discogs: add records yourself
 
@@ -123,10 +125,12 @@ without one, each track shows the recognition service's cover, if any.
 
 **Fill in** (no typing the tracklist): type the artist and album title and press **Fill in**: the tracklist (with
 lengths), year and cover are looked up on [MusicBrainz](https://musicbrainz.org) (free, no account), vinyl editions
-first. Or paste a release address: a MusicBrainz one, or with a Discogs token a Discogs one (Discogs answers nothing
-without a token). Check what was filled in (another edition can have other sides or lengths) and save. This sends one
-or two requests to MusicBrainz or Discogs with what you typed or pasted, only when you press the button. A Discogs
-cover is never filled in (Discogs' images may not be kept).
+first. When MusicBrainz knows more editions, a list below lets you pick yours (year, country, format, label and
+catalogue number, number of tracks): the form is filled in again from the one you pick. Or type the **barcode** from
+the sleeve, or paste a release address: a MusicBrainz one, or with a Discogs token a Discogs one (Discogs answers
+nothing without a token). Check what was filled in (another edition can have other sides or lengths) and save. This
+sends one or two requests to MusicBrainz or Discogs with what you typed or pasted, only when you press the button or
+pick an edition. A Discogs cover is never filled in (Discogs' images may not be kept).
 
 Added the same record to your Discogs collection later? When the collection is read (daily, or
 with **Refresh from Discogs**) your own record is merged into the Discogs one when artist, title

@@ -154,10 +154,11 @@
     <input type="text" name="artist" placeholder="Artist" required maxlength="300">
     <input type="text" name="title" placeholder="Title" required maxlength="300">
     <div id="record-from-online" class="inline">
-      <input type="text" name="source_url" placeholder="Optional: a MusicBrainz or Discogs release address" maxlength="2000">
-      <button class="small" type="button" id="record-fill" title="Look the record up and fill in the rest: from the address, else from the artist and title above (MusicBrainz)">Fill in</button>
+      <input type="text" name="source_url" placeholder="Optional: a MusicBrainz or Discogs release address, or the barcode" maxlength="2000">
+      <button class="small" type="button" id="record-fill" title="Look the record up and fill in the rest: from the address or barcode, else from the artist and title above (MusicBrainz)">Fill in</button>
     </div>
-    <div class="meta" id="record-fill-note">Type the artist and title and press <em>Fill in</em> to get the tracklist from MusicBrainz (no account), or paste a release address.</div>
+    <div class="meta" id="record-fill-note">Type the artist and title and press <em>Fill in</em> to get the tracklist from MusicBrainz (no account), or paste a release address or type the barcode from the sleeve.</div>
+    <select id="record-edition" hidden title="Other editions MusicBrainz found: pick yours"></select>
     <input type="text" name="year" placeholder="Year (optional)" maxlength="4" inputmode="numeric">
     <input type="text" name="cover_url" placeholder="Cover image address, https://… (optional)" maxlength="2000">
     <textarea name="tracklist" required placeholder="One track per line, side and number first:
@@ -744,25 +745,39 @@ function recordDialog(existing) {
   fields.namedItem("source_url").value = "";
   note.innerHTML = hint;
   const fill = document.getElementById("record-fill");
-  fill.onclick = async () => {
-    fill.disabled = true;
+  const edition = document.getElementById("record-edition");
+  edition.hidden = true;
+  edition.replaceChildren();
+  const fillFrom = async (url, keepEditions) => {
+    fill.disabled = edition.disabled = true;
     note.textContent = "Looking it up…";
     try {
       const found = await postJson("api/records/fill-in", {
-        url: fields.namedItem("source_url").value.trim(),
+        url,
         artist: fields.namedItem("artist").value.trim(),
         title: fields.namedItem("title").value.trim(),
       });
       for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) fields.namedItem(name).value = found[name] ?? "";
       note.replaceChildren(`Filled in from ${found.source}: `,
         el("a", { href: found.link, target: "_blank", rel: "noopener" }, found.found),
-        ". Check it (another edition can have other sides or lengths), then save.");
+        found.editions || keepEditions
+          ? ". Not your pressing? Pick it below (editions can have other sides or lengths), then save."
+          : ". Check it (another edition can have other sides or lengths), then save.");
+      if (found.editions) {
+        edition.replaceChildren(...found.editions.map((e) => el("option", { value: e.link }, e.text)));
+        edition.hidden = false;
+      } else if (!keepEditions) {
+        edition.hidden = true;
+      }
+      if (!edition.hidden) edition.value = found.link;
     } catch (err) {
       note.textContent = err.message;
     } finally {
-      fill.disabled = false;
+      fill.disabled = edition.disabled = false;
     }
   };
+  fill.onclick = () => fillFrom(fields.namedItem("source_url").value.trim(), false);
+  edition.onchange = () => fillFrom(edition.value, true);
   dialog.onclose = async () => {
     if (dialog.returnValue !== "ok") return;
     const data = {};

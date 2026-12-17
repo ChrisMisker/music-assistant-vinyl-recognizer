@@ -43,7 +43,7 @@ from .collection import (
 )
 from .database import is_discogs_image
 from .discogs import DiscogsError, parse_discogs_link
-from .musicbrainz import MusicBrainzError, parse_mbid
+from .musicbrainz import Edition, MusicBrainzError, parse_barcode, parse_mbid
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -373,46 +373,58 @@ class PageApi:
             return PageResponse(400, {"error": str(err)})
         return PageResponse(200, {"release_id": saved, "tracks": len(tracks)})
 
-    async def _fill_in(self, data: dict[str, Any]) -> PageResponse:  # noqa: PLR0911 - per case
+    async def _fill_in(self, data: dict[str, Any]) -> PageResponse:
         """
         Find a release for the Add a record form and return it filled in; nothing is stored.
 
         From a pasted Discogs address (needs the token: Discogs answers nothing without one), a
-        pasted MusicBrainz address, or else the artist and title typed in the form (a
-        MusicBrainz release search, vinyl editions first; no account). The user checks the form
-        and saves it as an own record. No cover from Discogs (its images may not be kept); one
-        from the Cover Art Archive for a MusicBrainz release that has one.
+        pasted MusicBrainz address, a typed barcode, or else the artist and title typed in the
+        form (a MusicBrainz release search, vinyl editions first; no account). A search or a
+        barcode also returns the other editions it found, to pick another one. The user checks
+        the form and saves it as an own record. No cover from Discogs (its images may not be
+        kept); one from the Cover Art Archive for a MusicBrainz release that has one.
         """
         url = str(data.get("url") or "").strip()[:MAX_URL_LENGTH]
         artist = str(data.get("artist") or "").strip()[:MAX_NAME_LENGTH]
         title = str(data.get("title") or "").strip()[:MAX_NAME_LENGTH]
+        if url and (link := parse_discogs_link(url)) is not None:
+            return await self._fill_in_from_discogs(*link)
+        mbid = parse_mbid(url) if url else None
+        barcode = parse_barcode(url) if url and mbid is None else None
+        if url and mbid is None and barcode is None:
+            return PageResponse(
+                400,
+                {
+                    "error": "Paste a Discogs or MusicBrainz release address or type the "
+                    "barcode, or leave it empty and type the artist and album title."
+                },
+            )
+        if not url and not title:
+            return PageResponse(
+                400, {"error": "Type the artist and the album title first, or paste an address."}
+            )
+        return await self._fill_in_from_musicbrainz(mbid, barcode, artist, title)
+
+    async def _fill_in_from_musicbrainz(
+        self, mbid: str | None, barcode: str | None, artist: str, title: str
+    ) -> PageResponse:
+        if self._musicbrainz is None:
+            return PageResponse(503, {"error": "MusicBrainz cannot be reached from here."})
+        editions: list[Edition] = []
         try:
-            if url and (link := parse_discogs_link(url)) is not None:
-                return await self._fill_in_from_discogs(*link)
-            mbid: str | None = None
-            if url:
-                mbid = parse_mbid(url)
-                if mbid is None:
+            if barcode is not None:
+                editions = await self._musicbrainz.find_by_barcode(barcode)
+                if not editions:
                     return PageResponse(
-                        400,
-                        {
-                            "error": "Paste a Discogs or MusicBrainz release address, or leave it "
-                            "empty and type the artist and album title."
-                        },
+                        404, {"error": f"MusicBrainz knows no record with barcode {barcode}."}
                     )
-            elif not title:
-                return PageResponse(
-                    400,
-                    {"error": "Type the artist and the album title first, or paste an address."},
-                )
-            if self._musicbrainz is None:
-                return PageResponse(503, {"error": "MusicBrainz cannot be reached from here."})
-            if mbid is None:
-                mbid = await self._musicbrainz.find_release(artist, title)
-                if mbid is None:
+            elif mbid is None:
+                editions = await self._musicbrainz.find_editions(artist, title)
+                if not editions:
                     return PageResponse(
                         404, {"error": f"MusicBrainz knows no album “{title}” by “{artist}”."}
                     )
+            mbid = mbid or editions[0].mbid
             release = await self._musicbrainz.release(mbid)
         except MusicBrainzError as err:
             if err.status in {400, 404}:
@@ -420,7 +432,16 @@ class PageApi:
             return PageResponse(
                 502, {"error": "MusicBrainz could not be reached; try again later."}
             )
-        return self._filled(release, "MusicBrainz", f"https://musicbrainz.org/release/{mbid}")
+        answer = self._filled(release, "MusicBrainz", f"https://musicbrainz.org/release/{mbid}")
+        if answer.status == 200 and len(editions) > 1:
+            answer.payload["editions"] = [
+                {
+                    "link": f"https://musicbrainz.org/release/{e.mbid}",
+                    "text": f"{e.artist} - {e.title}: {e.describe()}",
+                }
+                for e in editions
+            ]
+        return answer
 
     async def _fill_in_from_discogs(self, kind: str, number: int) -> PageResponse:
         if self._discogs_reader is None:

@@ -2,9 +2,15 @@
 MusicBrainz client: find the records a run of heard tracks is on, without an account.
 
 Used by the record guesser (guess.py) when the user has no Discogs token, and to fill in an
-own record on the page. MusicBrainz needs no account or key; its rules are a meaningful
-User-Agent and at most one request a second (https://musicbrainz.org/doc/MusicBrainz_API/
-Rate_Limiting). Its data is CC0 (core data); covers come from the Cover Art Archive.
+own record on the page. MusicBrainz needs no account or key. Its data is CC0 (core data); covers
+come from the Cover Art Archive.
+
+Every request goes through Music Assistant's own MusicBrainz provider when it is there
+(`mass.metadata.musicbrainz`, as the server's metadata README says a provider should; its
+`_api_client.get_data`, OK'd by the MA maintainer on 2026-12-16): MA's mirror, throttler and
+30-day cache. When that is missing (an older MA) or fails, the request goes to musicbrainz.org
+itself: a meaningful User-Agent and at most one request a second
+(https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting).
 
 A release is returned as a DiscogsRelease (the record shape the rest of the provider knows) with
 a synthetic integer id (MUSICBRAINZ_ID_BASE + 52 bits of the MBID), so it never collides with a
@@ -29,7 +35,11 @@ import aiohttp
 from .discogs import DiscogsRelease, DiscogsTrack
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    import logging
+    from collections.abc import Awaitable, Callable
+
+    # MA's MusicBrainzAPIClient.get_data(endpoint, **params): JSON, or None for 400/401/404
+    MaFetch = Callable[..., Awaitable[Any]]
 
 API = "https://musicbrainz.org/ws/2"
 COVER_ART = "https://coverartarchive.org/release/{mbid}/front-500"
@@ -41,9 +51,13 @@ BUSY_PAUSE_SECONDS = 5.0  # after a 503 (rate limited or busy)
 BUSY_TRIES = 4
 TIMEOUT_SECONDS = 20.0
 SEARCH_LIMIT = 100
+EDITION_LIMIT = 10  # editions offered when filling in a record
+VIA_MA = "Music Assistant's MusicBrainz"
+DIRECT = "musicbrainz.org"
 MUSICBRAINZ_ID_BASE = 10**12
 _MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 _SIDE = re.compile(r"^([A-Za-z]+)\d")
+_BARCODE = re.compile(r"^\d{8,14}$")
 
 
 class MusicBrainzError(Exception):
@@ -65,6 +79,29 @@ class Placement:
     offset: int  # 0-based index of the track on its medium
     number: str  # as printed: "A1", "3"
     format: str  # "12\" Vinyl", "CD", ...
+
+
+@dataclass(frozen=True)
+class Edition:
+    """One edition of an album, from a release search: to pick from when filling in a record."""
+
+    mbid: str
+    artist: str
+    title: str
+    year: int | None
+    country: str
+    formats: str  # "2x12\" Vinyl", "CD"
+    label: str  # "Vertigo 6360 700"
+    tracks: int
+    vinyl: bool
+    score: int
+
+    def describe(self) -> str:
+        """Return one line to tell the editions apart."""
+        parts = [str(self.year) if self.year else "", self.country, self.formats, self.label]
+        if self.tracks:
+            parts.append(f"{self.tracks} tracks")
+        return " · ".join(p for p in parts if p)
 
 
 def release_number(mbid: str) -> int:
@@ -164,23 +201,63 @@ def parse_release(data: dict[str, Any]) -> DiscogsRelease:
     )
 
 
-def best_release(data: dict[str, Any]) -> str | None:
+def _formats(media: list[dict[str, Any]]) -> str:
+    counts: dict[str, int] = {}
+    for medium in media:
+        name = str(medium.get("format") or "")
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return ", ".join(f"{n}x{name}" if n > 1 else name for name, n in counts.items())
+
+
+def _label(label_info: list[dict[str, Any]] | None) -> str:
+    for info in label_info or []:
+        name = str((info.get("label") or {}).get("name") or "")
+        number = str(info.get("catalog-number") or "")
+        if number.casefold() == "[none]":
+            number = ""
+        if name or number:
+            return f"{name} {number}".strip()
+    return ""
+
+
+def parse_editions(data: dict[str, Any]) -> list[Edition]:
     """
-    Return the MBID of the best hit of a release search: the best score, vinyl first.
+    Return the editions of a release search, the best first: the best score, vinyl first.
 
     Among equal scores a vinyl edition wins; a non-vinyl hit wins only with a clearly better
     score (an album that was never on vinyl, or a misspelled vinyl entry).
     """
-    best: tuple[int, int, str] | None = None
+    editions = []
     for release in data.get("releases") or []:
         if not release.get("id"):
             continue
-        vinyl = any(is_vinyl(m.get("format")) for m in release.get("media") or [])
-        score = int(release.get("score") or 0)
-        key = (score + (10 if vinyl else 0), int(vinyl), str(release["id"]))
-        if best is None or key[:2] > best[:2]:
-            best = key
-    return best[2] if best else None
+        media = release.get("media") or []
+        date = str(release.get("date") or "")
+        editions.append(
+            Edition(
+                mbid=str(release["id"]),
+                artist=_credit(release.get("artist-credit")),
+                title=str(release.get("title") or ""),
+                year=int(date[:4]) if date[:4].isdigit() else None,
+                country=str(release.get("country") or ""),
+                formats=_formats(media),
+                label=_label(release.get("label-info")),
+                tracks=int(release.get("track-count") or 0)
+                or sum(int(m.get("track-count") or 0) for m in media),
+                vinyl=any(is_vinyl(m.get("format")) for m in media),
+                score=int(release.get("score") or 0),
+            )
+        )
+    # stable: equal keys keep MusicBrainz's own order
+    editions.sort(key=lambda e: (e.score + (10 if e.vinyl else 0), e.vinyl), reverse=True)
+    return editions
+
+
+def parse_barcode(text: str) -> str | None:
+    """Return the digits of a typed barcode (EAN/UPC, 8 to 14 digits; spaces, dashes allowed)."""
+    digits = re.sub(r"[\s-]", "", text)
+    return digits if _BARCODE.match(digits) else None
 
 
 def parse_mbid(text: str) -> str | None:
@@ -192,25 +269,58 @@ def parse_mbid(text: str) -> str | None:
 
 
 class MusicBrainzClient:
-    """A paced MusicBrainz client (no account)."""
+    """A MusicBrainz client (no account): through MA's MusicBrainz, else paced to musicbrainz.org."""
 
     def __init__(
-        self, session: aiohttp.ClientSession, clock: Callable[[], float] = time.monotonic
+        self,
+        session: aiohttp.ClientSession,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        via_music_assistant: Callable[[], MaFetch | None] | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
-        """Remember the session; nothing is requested yet."""
+        """
+        Remember the session; nothing is requested yet.
+
+        via_music_assistant returns MA's MusicBrainz fetch (get_data) at the time of a request,
+        or None while MA has none.
+        """
         self._session = session
         self._clock = clock
+        self._via_ma = via_music_assistant
+        self._logger = logger
         self._lock = asyncio.Lock()
         self._next_request = 0.0
         self._mbids: dict[int, str] = {}  # release_number -> MBID, for releases seen
+        self.route: str | None = None  # where the last answer came from (VIA_MA or DIRECT)
+
+    def _ma_fetch(self) -> MaFetch | None:
+        if self._via_ma is None:
+            return None
+        try:
+            return self._via_ma()
+        except Exception:  # noqa: BLE001 - MA's internals may change: then ask MusicBrainz itself
+            return None
+
+    def _note_route(self, route: str, reason: str = "") -> None:
+        if route != self.route and self._logger is not None:
+            self._logger.info("MusicBrainz: asking %s%s", route, reason)
+        self.route = route
 
     async def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         """
-        GET one API path as JSON, paced; raise MusicBrainzError on anything but a 200.
+        GET one API path as JSON; raise MusicBrainzError when there is no answer.
 
-        A 503 (MusicBrainz busy or our rate exceeded, common: seen on about 1 in 10 requests on
-        2026-12-15) is tried again after a pause, up to BUSY_TRIES times.
+        Through MA's MusicBrainz when it is there (its throttler, retries and cache; None, its
+        answer for 400/401/404, becomes a 404). Anything else it raises sends the request to
+        musicbrainz.org itself, paced; a 503 there (busy or our rate exceeded, common: about
+        1 in 10 requests on 2026-12-15) is tried again after a pause, up to BUSY_TRIES times.
         """
+        if (fetch := self._ma_fetch()) is not None:
+            if (data := await self._get_via_ma(fetch, path, params)) is not None:
+                return data
+        elif self.route != DIRECT:
+            self._note_route(DIRECT)
         for attempt in range(1, BUSY_TRIES + 1):
             try:
                 return await self._get_once(path, params)
@@ -219,6 +329,27 @@ class MusicBrainzClient:
                     raise
         msg = "unreachable"
         raise AssertionError(msg)
+
+    async def _get_via_ma(
+        self, fetch: MaFetch, path: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Return MA's answer; None to ask musicbrainz.org itself; a 404 MusicBrainzError."""
+        try:
+            data = await fetch(path.lstrip("/"), **{k: str(v) for k, v in params.items()})
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - MA's internals: fall back, never fail
+            self._note_route(DIRECT, f" (Music Assistant's failed: {type(err).__name__})")
+            return None
+        if data is None:  # MA's answer to a 400/401/404
+            self._note_route(VIA_MA)
+            msg = f"MusicBrainz has no answer for {path}"
+            raise MusicBrainzError(msg, 404)
+        if not isinstance(data, dict):
+            self._note_route(DIRECT, " (Music Assistant's answer was not JSON)")
+            return None
+        self._note_route(VIA_MA)
+        return data
 
     async def _get_once(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         async with self._lock:
@@ -263,8 +394,19 @@ class MusicBrainzClient:
 
     async def find_release(self, artist: str, title: str) -> str | None:
         """Return the MBID of the release that best fits an artist and album title, or None."""
+        editions = await self.find_editions(artist, title)
+        return editions[0].mbid if editions else None
+
+    async def find_editions(self, artist: str, title: str) -> list[Edition]:
+        """Return the editions that fit an artist and album title, the best first (at most 10)."""
         query = f"release:{_quote(title)}" + (f" AND artist:{_quote(artist)}" if artist else "")
-        return best_release(await self._get("/release", {"query": query, "limit": 25}))
+        found = parse_editions(await self._get("/release", {"query": query, "limit": 25}))
+        return found[:EDITION_LIMIT]
+
+    async def find_by_barcode(self, barcode: str) -> list[Edition]:
+        """Return the editions with a barcode (digits only), the best first."""
+        found = parse_editions(await self._get("/release", {"query": f"barcode:{barcode}"}))
+        return found[:EDITION_LIMIT]
 
     async def release(self, release: int | str) -> DiscogsRelease:
         """Return a release with its tracklist, by MBID or by the provider's id for it."""

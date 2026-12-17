@@ -24,7 +24,7 @@ from vinyl_recognizer.discogs import (
 )
 from vinyl_recognizer.guess import Found, RecordGuesser
 from vinyl_recognizer.history import HistoryStore, PlayRecord
-from vinyl_recognizer.musicbrainz import MusicBrainzError, release_number
+from vinyl_recognizer.musicbrainz import Edition, MusicBrainzError, release_number
 from vinyl_recognizer.page import PageApi
 
 if TYPE_CHECKING:
@@ -480,15 +480,50 @@ class FakeMusicBrainz:
         """Count requests."""
         self.requests: list[str] = []
 
-    async def find_release(self, artist: str, title: str) -> str | None:
-        """Find the one album."""
+    OTHER_EDITION = "a1b2c3d4-0000-4000-8000-000000000002"
+
+    def _editions(self) -> list[Edition]:
+        return [
+            Edition(
+                self.MBID,
+                "Jim Croce",
+                "Life And Times",
+                1973,
+                "US",
+                '12" Vinyl',
+                "ABC ABCX-769",
+                11,
+                vinyl=True,
+                score=100,
+            ),
+            Edition(
+                self.OTHER_EDITION,
+                "Jim Croce",
+                "Life And Times",
+                1990,
+                "DE",
+                "CD",
+                "",
+                11,
+                vinyl=False,
+                score=100,
+            ),
+        ]
+
+    async def find_editions(self, artist: str, title: str) -> list[Edition]:
+        """Find the one album, in two editions."""
         self.requests.append(f"find {artist} - {title}")
-        return self.MBID if title.casefold() == "life and times" else None
+        return self._editions() if title.casefold() == "life and times" else []
+
+    async def find_by_barcode(self, barcode: str) -> list[Edition]:
+        """Find the vinyl edition by its barcode."""
+        self.requests.append(f"barcode {barcode}")
+        return self._editions()[:1] if barcode == "076732076925" else []
 
     async def release(self, release: int | str) -> DiscogsRelease:
         """Return the album, or fail like MusicBrainz for another id."""
         self.requests.append(f"release {release}")
-        if release != self.MBID:
+        if release not in {self.MBID, self.OTHER_EDITION}:
             raise MusicBrainzError("not found", 404)
         return DiscogsRelease(
             release_id=release_number(self.MBID),
@@ -579,6 +614,30 @@ async def test_musicbrainz_fills_in_an_own_record_without_an_account(db_path: Pa
     assert (await _fill(api, artist="Jim Croce", title="Nothing Like It")).status == 404
     other = "https://musicbrainz.org/release/a1b2c3d4-0000-4000-8000-00000000ffff"
     assert (await _fill(api, url=other)).status == 404
+
+
+async def test_fill_in_offers_the_other_editions_and_takes_a_barcode(db_path: Path) -> None:
+    api, musicbrainz = _fill_api(FingerprintDatabase(db_path), None)
+    found = (await _fill(api, artist="Jim Croce", title="Life and Times")).payload
+    assert [e["link"] for e in found["editions"]] == [
+        f"https://musicbrainz.org/release/{FakeMusicBrainz.MBID}",
+        f"https://musicbrainz.org/release/{FakeMusicBrainz.OTHER_EDITION}",
+    ]
+    assert found["editions"][0]["text"] == (
+        'Jim Croce - Life And Times: 1973 · US · 12" Vinyl · ABC ABCX-769 · 11 tracks'
+    )
+    # picking another edition fills in from its address: no list again
+    picked = (await _fill(api, url=found["editions"][1]["link"])).payload
+    assert "editions" not in picked
+    # a barcode from the sleeve (spaces allowed); one edition: no list
+    by_barcode = await _fill(api, url="0 76732 07692 5")
+    assert by_barcode.status == 200
+    assert "editions" not in by_barcode.payload
+    assert musicbrainz.requests[-2:] == ["barcode 076732076925", f"release {FakeMusicBrainz.MBID}"]
+    unknown = await _fill(api, url="12345678")
+    assert unknown.status == 404
+    assert "barcode 12345678" in unknown.payload["error"]
+    assert (await _fill(api, url="1234")).status == 400  # too short for a barcode
 
 
 GUESSED = DiscogsRelease(
