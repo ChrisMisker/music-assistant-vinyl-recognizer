@@ -385,8 +385,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 label="Guess records that are not in your collection",
                 description=(
                     "After two recognized tracks in a row that are on none of your records, the "
-                    "record that plays is looked up: on Discogs with your token (only the titles "
-                    "are sent), else on MusicBrainz (artist and title, no account). While it fits, "
+                    "record that plays is looked up: on Discogs with your token (the titles; the "
+                    "artist too only when the titles alone find nothing), else on MusicBrainz (artist and title, no account). While it fits, "
                     "the next track is shown as it starts and confirmed by a recognition. Nothing "
                     "is added to your collection."
                 ),

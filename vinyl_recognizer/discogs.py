@@ -377,15 +377,21 @@ class DiscogsClient:
             "POST", f"/users/{username}/collection/folders/1/releases/{int(release_id)}"
         )
 
-    async def search_vinyl(self, query: str) -> list[SearchHit]:
+    async def search_vinyl(self, query: str, artist: str | None = None) -> list[SearchHit]:
         """
         Return the vinyl releases a free-text database search finds (first page, Discogs' order).
 
         Used to guess a record that is not in the collection from the titles of the tracks heard
-        (guess.py). Only the titles are sent; the search needs a token (checked 2026-12-15).
+        (guess.py): the titles, and only when they find no record with the tracks in a row, the
+        artist too. The search needs a token (checked 2026-12-15).
         """
-        data = await self._get(
-            "/database/search",
-            {"q": query, "type": "release", "format": "Vinyl", "per_page": SEARCH_PAGE_SIZE},
-        )
+        params: dict[str, Any] = {
+            "q": query,
+            "type": "release",
+            "format": "Vinyl",
+            "per_page": SEARCH_PAGE_SIZE,
+        }
+        if artist:
+            params["artist"] = artist
+        data = await self._get("/database/search", params)
         return parse_search_hits(data)

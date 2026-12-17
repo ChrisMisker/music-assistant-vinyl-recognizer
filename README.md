@@ -160,9 +160,10 @@ What is **sent**, and to whom:
   copy is older than 6 hours (Discogs' rule). **Guessing a record**: see the next point.
 - **Guessing a record** (on by default, advanced setting *Guess records that are not in your collection*): after two
   recognized tracks in a row that are on none of your records, the record that plays is looked up: with a Discogs
-  token their **titles** go to the Discogs search (no artist); without one their **artist and title** go to
-  [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour, plus
-  the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
+  token their **titles** go to the Discogs search, and only when the titles alone find no record with them in a row
+  a second search adds the **artist**; without a token their **artist and title** go to
+  [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour (each
+  one or two requests), plus the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
   MusicBrainz is asked through Music Assistant's own MusicBrainz connection (Music Assistant's MusicBrainz mirror,
   with its cache); only when that is not available, musicbrainz.org directly.
 - **Add to Discogs** (with a token): adds the pressing you pick to your Discogs collection. The only write to your

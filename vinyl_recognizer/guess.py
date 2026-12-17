@@ -4,7 +4,9 @@ Guess the record that plays from the tracks heard, when it is not in the user's 
 After two recognized tracks in a row that are on none of the user's records, a finder looks for
 records with them: with the user's Discogs token one Discogs search with their titles together
 (no artist: compilations are credited to "Various") finds vinyl releases and the tracklists of
-the top masters are read (DiscogsFinder); without a token MusicBrainz is searched per track
+the top masters are read (DiscogsFinder); when none of them has the tracks in a row, one more
+search adds the artist (short, common titles drown in other records: Tom Odell's "Another Love"
+and "I Know", 2026-12-17); without a token MusicBrainz is searched per track
 (MusicBrainzFinder, no account). Every record that has the heard tracks consecutively on one side
 becomes a candidate. Each later recognized track keeps the candidates
 where it comes next (or opens the next side) and drops the others; when it drops all of them,
@@ -30,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -42,7 +44,7 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Callable, Hashable
 
-    from .discogs import DiscogsClient
+    from .discogs import DiscogsClient, SearchHit
     from .musicbrainz import MusicBrainzClient, Placement
 
 GUESS_MIN_TRACKS = 2  # heard tracks in a row before the first search
@@ -169,11 +171,29 @@ class DiscogsFinder:
         self._client = client
 
     async def find(self, heard: list[tuple[str, str]]) -> list[Found]:
-        """Return one release of each of the top masters for the titles (no artist sent)."""
+        """
+        Return one release of each of the top masters for the titles.
+
+        First the titles alone (compilations are credited to "Various", so an artist would miss
+        them); when no release read has the heard titles in a row on one side, the titles with
+        the artist heard most (the last one on a tie) once more.
+        """
         query = " ".join(search_title(title) for _, title in heard)
-        hits = await self._client.search_vinyl(query)
-        picked = []
         seen: set[int] = set()
+        found = await self._read(await self._client.search_vinyl(query), seen)
+        titles = [title for _, title in heard]
+        if any(placements(_record_tracks(f.release), titles) for f in found):
+            return found
+        artists = [artist for artist, _ in heard if artist]
+        if not artists:
+            return found
+        counts = Counter(artists)
+        artist = max(reversed(artists), key=lambda a: counts[a])
+        return found + await self._read(await self._client.search_vinyl(query, artist), seen)
+
+    async def _read(self, hits: list[SearchHit], seen: set[int]) -> list[Found]:
+        """Read one release of each of the top masters not read yet."""
+        picked = []
         for hit in hits:
             key = hit.master_id if hit.master_id is not None else -hit.release_id
             if key in seen:

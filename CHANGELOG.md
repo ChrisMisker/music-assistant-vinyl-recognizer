@@ -10,8 +10,9 @@
   confirmed by a recognition before it is learned, and after three tracks on the only candidate left the guess is
   trusted. In a test on 182 real listening sequences, two tracks found the right album in about 7 of 10 cases with
   Discogs and 5 of 10 with MusicBrainz.
-  **Privacy:** for tracks that are on none of your records, the **titles** go to the Discogs search (no artist), or
-  without a token **artist and title** go to MusicBrainz; never audio. At most one search a minute and 12 an hour,
+  **Privacy:** for tracks that are on none of your records, the **titles** go to the Discogs search (the **artist**
+  too, in a second request, only when the titles alone find no record with them in a row), or without a token
+  **artist and title** go to MusicBrainz; never audio. At most one search a minute and 12 an hour,
   plus reading the tracklists of the best few records. Nothing is added to your collection. Turn it off with the
   advanced setting *Guess records that are not in your collection*. MusicBrainz is asked through Music Assistant's
   own MusicBrainz connection (its mirror and cache, so it is quick); only when that is not available, musicbrainz.org

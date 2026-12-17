@@ -79,8 +79,10 @@ Records that are not in your collection are shown with the service's names, as w
 (Without a Discogs token the same is done with [MusicBrainz](https://musicbrainz.org), see below.)
 
 Playing a record you have not added to Discogs (new, borrowed, a friend's)? After **two recognized tracks in a row**
-that are on none of your records, the provider searches Discogs for vinyl records with those titles together (only
-the titles are sent: no artist, no audio, nothing about you) and reads the tracklists of the best few. Every record
+that are on none of your records, the provider searches Discogs for vinyl records with those titles together (the
+titles only: no audio, nothing about you) and reads the tracklists of the best few. Short, common titles can drown in
+other records ("Another Love", "I Know"): when none of the records found has the tracks one after the other, one more
+search adds the artist. (Not first, because compilations are credited to "Various".) Every record
 that has the two tracks one after the other on one side is kept as a candidate.
 
 - While the candidates agree on what comes next, the **next track is shown as it starts**, like a record from your

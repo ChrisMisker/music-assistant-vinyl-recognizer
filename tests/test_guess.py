@@ -55,13 +55,16 @@ class FakeDiscogs:
             else [SearchHit(r.release_id, r.release_id * 10, r.title, 5) for r in releases]
         )
         self.queries: list[str] = []
+        self.artist_hits: list[SearchHit] = []  # answered to a search with the artist
         self.fetched: list[int] = []
         self.fail = False
         self.gate: asyncio.Event | None = None
 
-    async def search_vinyl(self, query: str) -> list[SearchHit]:
-        """Return the hits (or fail), after the gate."""
-        self.queries.append(query)
+    async def search_vinyl(self, query: str, artist: str | None = None) -> list[SearchHit]:
+        """Return the hits (or fail), after the gate; with an artist the artist_hits."""
+        self.queries.append(f"{query} [artist={artist}]" if artist else query)
+        if artist:
+            return self.artist_hits
         if self.gate is not None:
             await self.gate.wait()
         if self.fail:
@@ -179,7 +182,12 @@ async def test_a_track_on_none_of_the_records_searches_again() -> None:
     clock.now += GUESS_MIN_SEARCH_INTERVAL_SECONDS
     guesser.heard_track("Artist 7", "Song 7")
     await _settle(guesser)
-    assert client.queries == ["Song 1 Song 2", "Song 1 Song 2 Song 7"]
+    # no record has song 7 after song 2: the titles are searched with the artist as well
+    assert client.queries == [
+        "Song 1 Song 2",
+        "Song 1 Song 2 Song 7",
+        "Song 1 Song 2 Song 7 [artist=Artist 7]",
+    ]
     assert guesser.lookup("Artist 7", "Song 7") == []
 
 
@@ -192,7 +200,7 @@ async def test_searches_are_spaced() -> None:
     await _settle(guesser)
     guesser.heard_track("Artist 3", "Song 3")  # nothing found, but too soon for another search
     await _settle(guesser)
-    assert len(client.queries) == 1
+    assert client.queries == ["Song 1 Song 2", "Song 1 Song 2 [artist=Artist 2]"]  # one search
 
 
 async def test_a_long_pause_starts_a_new_sequence() -> None:
@@ -363,3 +371,17 @@ async def test_a_confirmed_guessed_prediction_is_learned(
 
 def test_metadata_helper_names_match_the_fake_records() -> None:
     assert metadata_for(2)["title"] == THE_GUESS.tracks[1].title
+
+
+async def test_titles_that_find_no_record_in_order_are_searched_with_the_artist() -> None:
+    # Tom Odell, 2026-12-17: "Another Love I Know" found 100 records, none of them Long Way Down
+    client = FakeDiscogs([APART, THE_GUESS], hits=[SearchHit(300, 3000, "Apart", 900)])
+    client.artist_hits = [SearchHit(300, 3000, "Apart", 900), SearchHit(100, 1000, "Guess", 5)]
+    found = await DiscogsFinder(client).find([("Artist 1", "Song 1"), ("Artist 1", "Song 2")])  # type: ignore[arg-type]
+    assert client.queries == ["Song 1 Song 2", "Song 1 Song 2 [artist=Artist 1]"]
+    assert [f.release.release_id for f in found] == [300, 100]
+    assert client.fetched == [300, 100]  # a master read once
+    # titles that find the record in order: no second search (compilations: "Various")
+    client = FakeDiscogs([THE_GUESS])
+    await DiscogsFinder(client).find([("Artist 1", "Song 1"), ("Artist 2", "Song 2")])  # type: ignore[arg-type]
+    assert client.queries == ["Song 1 Song 2"]
