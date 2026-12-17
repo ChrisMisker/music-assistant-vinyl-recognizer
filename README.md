@@ -12,7 +12,7 @@ record it is recognized **on your own server**, without asking any online servic
 > **Status: beta (0.2.0).**
 > Developed and tested on many hours of real vinyl on one setup. Feedback is very welcome.
 >
-> **It requires Music Assistant 2.11 or later** (until 2.11.0 is out: the 2.11 beta or Nightly).
+> **It requires Music Assistant 2.11 or later.**
 
 ## What's new in 0.2
 
