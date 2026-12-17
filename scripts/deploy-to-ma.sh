@@ -2,7 +2,7 @@
 # Deploy the local working tree to the Music Assistant Nightly add-on on Home Assistant.
 #
 #   scripts/deploy-to-ma.sh [--skip-checks] [--skip-perf] [--restart] [--logs]
-#   scripts/deploy-to-ma.sh --remove [--logs]   # back to the Marketplace version
+#   scripts/deploy-to-ma.sh --remove [--logs]   # remove the deployed copy (then reinstall from the Marketplace)
 #
 # 1. run local tests + ruff (unless --skip-checks)
 # 2. copy the source to $REMOTE_SRC on the HA host
@@ -20,9 +20,14 @@
 # Marketplace (2026-12-13): with Vinyl Recognizer installed from the Marketplace too, the copy
 # deployed here wins: MA registers the server's own providers first and then does not load a
 # community provider of the same name ("Not loading community provider vinyl_recognizer"; checked
-# in the server's community_catalog/controller.py _gate_installed). The Marketplace copy in
-# /data/community_providers stays installed and untouched, with the same settings and database,
-# and loads again once the deployed copy is gone: --remove (or an add-on update / HA restart).
+# in the server's community_catalog/controller.py _gate_installed).
+# SINCE server #9060 (Nightly 2.12.0.dev2026121703, 2026-12-17) MA REMOVES the Marketplace copy at
+# start when it ships a provider of that name itself, and a deployed copy counts as shipped
+# ("Removing community provider vinyl_recognizer: Music Assistant now ships it itself"). Settings
+# entries and the database (/data/vinyl_recognizer) stay. So after --remove, an add-on update or
+# an HA restart there is no Vinyl Recognizer until the user installs it from the Marketplace again
+# (Settings -> Marketplace: Install; the existing settings and database are used).
+# The server's --dev-providers-dir would avoid this but cannot be passed to the add-on.
 
 source "$(dirname "$0")/_common.sh"
 
@@ -45,7 +50,8 @@ if [[ $REMOVE == 1 ]]; then
   resolve_container
   resolve_runtime
   [[ "$PROVIDER_DEST" == */music_assistant/providers/$PACKAGE ]] || die "refusing dest $PROVIDER_DEST"
-  log "Removing the deployed copy from $MA_CONTAINER, then restarting (the Marketplace copy loads)"
+  log "Removing the deployed copy from $MA_CONTAINER, then restarting"
+  log "Since MA #9060 a deploy removed the Marketplace copy: install Vinyl Recognizer from the Marketplace again"
   remote "$DOCKER exec '$MA_CONTAINER' rm -rf '$PROVIDER_DEST' && $DOCKER restart '$MA_CONTAINER'" >/dev/null
   [[ $LOGS == 1 ]] && exec "$(dirname "$0")/logs.sh" --follow
   log "Done."
@@ -112,10 +118,9 @@ if [[ $RESTART == 1 ]]; then
   log "Restarting $MA_CONTAINER"
   remote "$DOCKER restart '$MA_CONTAINER'" >/dev/null
   # sh -c: a bare `test` in the container is Python's unittest runner (2026-12-13)
-  if remote "$DOCKER exec '$MA_CONTAINER' sh -c 'test -d /data/community_providers/$PACKAGE'"; then
-    log "The Marketplace copy stays installed but does not load while this copy is deployed;"
-    log "scripts/deploy-to-ma.sh --remove goes back to it."
-  fi
+  warn "MA (since #9060) removes a Marketplace copy of a provider it ships, and this deployed copy"
+  warn "counts as shipped. After --remove / an add-on update / an HA restart: install Vinyl Recognizer"
+  warn "from the Marketplace again (settings and database stay)."
 else
   log "Not restarted. Run with --restart (or restart the add-on) to load the new code."
 fi
