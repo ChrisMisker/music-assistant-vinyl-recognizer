@@ -39,6 +39,9 @@
 - **A title with another subtitle still finds your record's track.** Shazam's "Going Home: Theme Of The Local Hero"
   is Discogs' "Going Home (Theme From The Local Hero)": by the same act, with lengths that agree within 15 seconds, a
   title that differs only after ":", "(", "[" or " - " now counts as the same track, so it gets its place on the record.
+- **Fixed: a track that runs into the next without a pause was missing from *Played*.** When a track ended at its
+  known length and the next one followed without silence, the first never appeared in the play history (it was
+  recognized and learned, only not listed). It is listed now.
 - **Find the record when linking a track.** *Link* now has a search field instead of a long list: type any part of
   the artist or title ("vile", "philad") and pick from the suggestions with the mouse or the arrow keys and Enter.
 
