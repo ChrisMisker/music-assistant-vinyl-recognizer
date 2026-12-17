@@ -770,6 +770,17 @@ async def test_the_played_page_shows_the_guess_and_the_user_picks_one(db_path: P
     assert (await _send(api, "api/guess/pick", {"release_id": 666})).status == 404
 
 
+async def test_the_guess_card_can_be_closed_and_the_guess_goes_on(db_path: Path) -> None:
+    # user, 2026-12-17: the card stayed after the side ended, with no way to close it
+    api, _, guesser = await _guessing_api(db_path)
+    assert (await _get(api, "api/history"))["guess"] is not None
+    assert (await _send(api, "api/guess/hide", {})).status == 200
+    assert (await _get(api, "api/history"))["guess"] is None
+    assert guesser.lookup("Act", "Song Two")  # still placed on the guessed records
+    guesser.pick(555)  # fewer candidates of the closed ones: still closed
+    assert (await _get(api, "api/history"))["guess"] is None
+
+
 async def test_a_guessed_record_saved_as_an_own_record_keeps_its_plays(db_path: Path) -> None:
     api, db, guesser = await _guessing_api(db_path)
     history = HistoryStore(db)

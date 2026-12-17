@@ -224,6 +224,27 @@ async def test_a_collection_record_ends_the_guess() -> None:
     assert not guesser.has(100)
 
 
+async def test_a_closed_guess_goes_on_and_another_record_shows_again() -> None:
+    clock = Clock()
+    client = FakeDiscogs([THE_GUESS, APART])
+    guesser, _ = _guesser(client, clock)
+    guesser.heard_track("Artist 1", "Song 1")
+    guesser.heard_track("Artist 2", "Song 2")
+    await _settle(guesser)
+    assert guesser.view() is not None
+    guesser.hide()
+    assert guesser.view() is None
+    assert guesser.has(100)  # the guess itself goes on
+    guesser.note_known()  # one of the user's own records played
+    clock.now += GUESS_MIN_SEARCH_INTERVAL_SECONDS + 1
+    guesser.heard_track("Artist 5", "Song 5")
+    guesser.heard_track("Artist 1", "Song 1")
+    await _settle(guesser)
+    view = guesser.view()
+    assert view is not None
+    assert [c["release_id"] for c in view["candidates"]] == [300]
+
+
 async def test_tracks_heard_during_the_search_must_fit_too() -> None:
     client = FakeDiscogs([THE_GUESS, OTHER])
     client.gate = asyncio.Event()

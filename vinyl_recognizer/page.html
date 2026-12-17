@@ -51,6 +51,8 @@
   button.small.danger { color: var(--bad); }
   .now { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
     margin-bottom: 8px; }
+  .now.guess { position: relative; }
+  .now.guess .close { position: absolute; top: 6px; right: 6px; }
   .empty, .note { color: var(--muted); padding: 20px 0; }
   .more { margin: 16px auto; display: block; }
   input[type="search"], input[type="text"] { font: inherit; padding: 6px 10px; border-radius: 6px;
@@ -330,6 +332,10 @@ function guessBox(guess) {
   }
   const several = guess.candidates.length > 1;
   const box = el("div", { class: "now guess" },
+    canEdit ? el("button", { class: "small close", title: "Close (the guess goes on; another record shows again)",
+      "aria-label": "Close", onclick: async () => {
+        try { await postJson("api/guess/hide", {}); show("history"); } catch (err) { window.alert(err.message); }
+      } }, "✕") : "",
     el("div", { class: "meta" }, several
       ? `Not among your records. One of these ${guess.candidates.length} records? (found on ${guess.source})`
       : `Not among your records. Probably this one (found on ${guess.source}):`));

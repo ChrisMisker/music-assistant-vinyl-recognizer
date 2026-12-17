@@ -68,7 +68,7 @@ _RECORD = re.compile(r"api/records/(-?\d+)")
 _RECORD_ACTION = re.compile(r"api/records/(-?\d+)/(refresh|edit|delete|merge)")
 _PLAY_FORGET = re.compile(r"api/plays/([0-9a-f]{32})/forget")
 _LINK = re.compile(r"api/(tracks|plays)/(\d+|[0-9a-f]{32})/link")
-_GUESS_ACTION = re.compile(r"api/guess/(pick|save|add)")
+_GUESS_ACTION = re.compile(r"api/guess/(pick|save|add|hide)")
 MAX_URL_LENGTH = 2000
 
 
@@ -501,6 +501,9 @@ class PageApi:
         return None if release is None else (value, release)
 
     async def _guess_action(self, action: str, data: dict[str, Any]) -> PageResponse:
+        if action == "hide" and self._guesser is not None:
+            self._guesser.hide()
+            return PageResponse(200, {"hidden": True})
         guessed = self._guessed(data.get("release_id"))
         if guessed is None or self._guesser is None:
             return PageResponse(

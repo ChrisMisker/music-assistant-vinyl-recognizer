@@ -21,7 +21,8 @@
   one", or "One of these records" with the next track each expects). *This is it* tells the provider which one plays.
   *Save as my record* keeps it under *My records* with its tracklist, so it is known next time. With your Discogs token,
   *Add to Discogs…* lists its vinyl pressings: pick yours and it is added to your Discogs collection (the
-  "Uncategorized" folder). Tracks already played move to the saved or added record. **This is the only time the
+  "Uncategorized" folder). Tracks already played move to the saved or added record. The card stays until another
+  record plays (people don't watch the page all the time); close it with ✕ if you like (the guess goes on). **This is the only time the
   provider writes to your Discogs account, and only when you press the button.**
 - **Track lengths on *My records*.** Each track of a record now shows its length: the record's own (from Discogs or
   as you entered it), else the length measured on your turntable (marked ≈), else the recognition service's (marked ?,

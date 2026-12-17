@@ -289,6 +289,7 @@ class RecordGuesser:
         self._candidates: list[_Candidate] = []
         self._task: asyncio.Task[None] | None = None
         self._searches: list[float] = []
+        self._hidden: frozenset[int] = frozenset()  # records the user closed the card for
         self.searches = 0  # for tests and logs
 
     # --- what the engine heard -------------------------------------------------------------
@@ -517,6 +518,8 @@ class RecordGuesser:
                     "candidates": [],
                 }
             return None
+        if {c.release.release_id for c in self._candidates} <= self._hidden:
+            return None  # closed by the user; it keeps working, and a new guess shows again
         ranked = sorted(self._candidates, key=lambda c: c.have, reverse=True)
         return {
             "source": self._finder.source,
@@ -563,6 +566,16 @@ class RecordGuesser:
         if self._on_ready is not None:
             self._on_ready()  # the playing track shows this record's names at once
         return True
+
+    def hide(self) -> None:
+        """
+        Stop showing the current guess on the page (the user closed it, 2026-12-17).
+
+        The guess itself goes on: the playing record's tracks are still placed on it. Another
+        record guessed later is shown again.
+        """
+        self._hidden = frozenset(c.release.release_id for c in self._candidates)
+        self._logger.info("RECORD GUESS: the user closed the card")
 
     def guessed_release(self, release_id: int) -> DiscogsRelease | None:
         """Return a guessed record as read (to save it as the user's own record)."""
