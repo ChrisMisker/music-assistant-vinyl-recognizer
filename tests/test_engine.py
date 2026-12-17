@@ -2307,11 +2307,15 @@ async def test_a_quiet_intro_and_a_quiet_moment_are_one_play(
     assert messages(caplog, "probably another edit's timecode")
     await h.quiet(QUIET_MOMENT)
     await h.play(1, 60, start=70 + QUIET_MOMENT)
+    await h.quiet(QUIET_MOMENT)  # live there was a second quiet moment: three parts
+    await h.play(1, 40, start=130 + 2 * QUIET_MOMENT)
     await h.quiet(GAP)
     assert messages(caplog, "as the timecode before the gap said")
-    records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
-    assert len(records) == 1
-    assert [p for p in h.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
+    records = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert len(records) == 2  # the song before, and Sense once
+    parts = [p for p in h.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
+    assert len(parts) == 2
+    assert {p.passage_id for p in parts} == {records[1].passage_id}
 
 
 async def test_the_same_song_from_the_start_again_is_a_new_play(
