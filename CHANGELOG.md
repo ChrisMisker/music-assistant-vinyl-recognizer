@@ -36,6 +36,9 @@
   to split it into two or three entries on the *Played* page, each starting at the beginning of the song. When the
   music comes back within 20 seconds, at the spot the first part implies, it now counts as the same play: one entry
   that grows, and *Forget* removes all its parts. Playing the song again from the start is still a new play.
+- **A title with another subtitle still finds your record's track.** Shazam's "Going Home: Theme Of The Local Hero"
+  is Discogs' "Going Home (Theme From The Local Hero)": by the same act, with lengths that agree within 15 seconds, a
+  title that differs only after ":", "(", "[" or " - " now counts as the same track, so it gets its place on the record.
 - **Find the record when linking a track.** *Link* now has a search field instead of a long list: type any part of
   the artist or title ("vile", "philad") and pick from the suggestions with the mouse or the arrow keys and Enter.
 
