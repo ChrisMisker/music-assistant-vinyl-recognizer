@@ -153,11 +153,16 @@ class PageApi:
             return await self._pressings(query.get("release_id", ""))
         return PageResponse(404, {"error": "Not found"})
 
+    def _forget_play(self, passage_id: str) -> int:
+        """Forget what a play taught, also its parts after a quiet moment (blocking)."""
+        passages = [passage_id, *self._history.parts(passage_id)]
+        return sum(self._db.forget_passage(p) for p in passages)
+
     async def _post(self, path: str, body: bytes) -> PageResponse:  # noqa: PLR0911 - per route
         if found := _TRACK_ACTION.fullmatch(path):
             return await self._track_action(int(found[1]), found[2], body)
         if found := _PLAY_FORGET.fullmatch(path):
-            deleted = await self._run_blocking(self._db.forget_passage, found[1])
+            deleted = await self._run_blocking(self._forget_play, found[1])
             return PageResponse(200, {"forgotten": found[1], "references": deleted})
         data = _json(body)
         if data is None:

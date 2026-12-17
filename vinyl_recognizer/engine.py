@@ -473,6 +473,11 @@ END_REACHED_SECONDS = 30.0
 # A soft boundary followed by the same song from (about) the same song start: one play that ran
 # past its stored AudD length (another edit). Within this many seconds of the previous play's start.
 CONTINUED_PLAY_SECONDS = 10.0
+# A passage after a gap that continues the same song (its song start matches the play before the
+# gap) is one play with it: the history keeps one entry that grows, not one per part (user,
+# 2026-12-17: Tom Odell's Sense showed three times after two quiet moments; Private Investigations
+# B2 twice, 2026-12-13). Only when the silence was at most this long (longer: a side change).
+REJOIN_MAX_SILENCE_SECONDS = 20.0
 CONTINUATION_PATIENCE_LOOKUPS = 5
 POSITION_LEAD_FACTOR = 2
 POSITION_RIVAL_SECONDS = 5
@@ -1194,6 +1199,9 @@ class Passage:
     title_checks_unanswered: int = 0
     # a distrusted AudD timecode: the song start it gave, and when to ask whether the song ended
     doubted_start: float | None = None
+    # a part of an earlier play (the same song after a quiet moment): that play's passage id,
+    # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)
+    continues: tuple[str, float, int] | None = None
     implied_end_at: float | None = None
     end_check_at: float | None = None
     end_check_attempts: int = 0
@@ -1370,6 +1378,11 @@ class RecognitionEngine:
         self.soft_boundaries = 0
         # the last identified play that closed: (track id, song start in stream seconds)
         self.last_play: tuple[int, float] | None = None
+        # the history entry the last identified play belongs to: (passage id, wall start, track)
+        self._last_entry: tuple[str, float, int] | None = None
+        # the last play's distrusted AudD song start (track id, stream seconds): a part after a
+        # quiet moment that agrees with it shows that it was right (Sense's quiet intro)
+        self._last_doubted: tuple[int, float] | None = None
         self.last_close_at = 0.0  # stream seconds when the last passage closed
         # a length measured at a gap, kept until the next passage shows the gap was not a quiet
         # moment inside the same song (Hard Day's 0:25 noted 22.6 and 18.8 s, 2026-11-21)
@@ -1621,6 +1634,20 @@ class RecognitionEngine:
         start_from_gap = self._confirm_local_start(passage, level, chunk_seconds)
         if passage.track_id is not None and passage.song_start_at is not None:
             self.last_play = (passage.track_id, passage.opened_at + passage.song_start_at)
+        self._last_entry = (
+            None
+            if passage.track_id is None
+            else passage.continues
+            if passage.continues is not None and passage.continues[2] == passage.track_id
+            else (passage.id, passage.started_wall, passage.track_id)
+        )
+        self._last_doubted = (
+            (passage.track_id, passage.opened_at + passage.doubted_start)
+            if passage.track_id is not None
+            and passage.doubted_start is not None
+            and not passage.song_start_exact
+            else None
+        )
         self.logger.info(
             "Track boundary: %.1f dBFS for %.1fs; passage %s closed after %.0fs (%s)",
             level,
@@ -2185,6 +2212,22 @@ class RecognitionEngine:
                 return True
         return await self._judge_timeline(passage)
 
+    def _join_last_entry(self, passage: Passage, track_id: int | None) -> None:
+        """Make this passage a part of the last play's history entry (one entry, REJOIN_*)."""
+        entry = self._last_entry
+        if (
+            entry is None
+            or entry[2] != track_id
+            or passage.opened_at - self.last_close_at > REJOIN_MAX_SILENCE_SECONDS
+        ):
+            return
+        passage.continues = entry
+        self.logger.info(
+            "Passage %s is part of the same play as passage %s: one history entry",
+            passage.short_id,
+            entry[0][:8],
+        )
+
     def _continuation_start(self, passage: Passage, track_id: int | None) -> float | None:
         """Return the song start if this passage (after a gap) continues the same song, or None."""
         if not passage.after_gap or self.last_play is None or self.last_play[0] != track_id:
@@ -2220,19 +2263,27 @@ class RecognitionEngine:
             return None, False
         start = window_end - timecode * self._passage_factor(passage)
         if passage.after_gap and start < -LOCAL_START_PRIOR_SECONDS:
-            if (
+            at = passage.opened_at + start
+            doubted = self._last_doubted
+            as_doubted = (
+                doubted is not None
+                and doubted[0] == track_id
+                and abs(at - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
+            )
+            if as_doubted or (
                 self.last_play is not None
                 and self.last_play[0] == track_id
-                and abs(passage.opened_at + start - self.last_play[1])
-                <= CONTINUATION_TOLERANCE_SECONDS
+                and abs(at - self.last_play[1]) <= CONTINUATION_TOLERANCE_SECONDS
             ):
                 self.logger.info(
                     "%s continues the play before the gap (song started %.0fs before this "
-                    "passage) (passage %s)",
+                    "passage%s) (passage %s)",
                     describe(metadata),
                     -start,
+                    ", as the timecode before the gap said" if as_doubted else "",
                     passage.short_id,
                 )
+                self._join_last_entry(passage, track_id)
                 return start, True
             self.logger.info(
                 "AudD places %s %.0fs before this passage began, which began after a gap: "
@@ -2291,6 +2342,7 @@ class RecognitionEngine:
                 -start,
                 passage.short_id,
             )
+            self._join_last_entry(passage, track_id)
             return start, True
         if (
             start is not None
@@ -3094,6 +3146,18 @@ class RecognitionEngine:
         if self._play_log is None:
             return
         if passage.via is None and passage.seconds < MIN_UNKNOWN_SECONDS:
+            return
+        if (part_of := passage.continues) is not None and part_of[2] == passage.track_id:
+            # a part of an earlier play: that entry grows (from its start to this part's end)
+            self._play_log(
+                PlayUpdate(
+                    part_of[0],
+                    {
+                        "seconds": round(passage.started_wall + passage.seconds - part_of[1], 1),
+                        "parts": [passage.id],
+                    },
+                )
+            )
             return
         shown = passage.shown or passage.metadata or {}
         record = passage.record_tracks[0] if len(passage.record_tracks) == 1 else None

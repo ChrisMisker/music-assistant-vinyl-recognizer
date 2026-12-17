@@ -23,7 +23,7 @@ from vinyl_recognizer.discogs import (
     Pressing,
 )
 from vinyl_recognizer.guess import Found, RecordGuesser
-from vinyl_recognizer.history import HistoryStore, PlayRecord
+from vinyl_recognizer.history import HistoryStore, PlayRecord, PlayUpdate
 from vinyl_recognizer.musicbrainz import Edition, MusicBrainzError, release_number
 from vinyl_recognizer.page import PageApi
 
@@ -128,8 +128,13 @@ async def test_rename_and_forget_need_the_right_to_edit(db_path: Path) -> None:
     body = json.dumps({"artist": "Nat King Cole", "title": "Memphis Blues Two"}).encode()
     taken = await api.handle("POST", f"api/tracks/{track}/rename", {}, body, can_edit=True)
     assert (taken.status, taken.payload["id"]) == (409, other)
+    # a play continued after a quiet moment: its parts are forgotten with it
+    db.add_references(track, "b" * 32, [(0.0, {"bb": [1]})], [None])
+    history = HistoryStore(db)
+    history.add(PlayRecord(passage_id="a" * 32, started_at=NOW - 300, seconds=60.0))
+    history.update(PlayUpdate("a" * 32, {"seconds": 130.0, "parts": ["b" * 32]}))
     forgot = await api.handle("POST", f"api/plays/{'a' * 32}/forget", {}, b"", can_edit=True)
-    assert forgot.payload["references"] == 1
+    assert forgot.payload["references"] == 2
     gone = await api.handle("POST", f"api/tracks/{track}/forget", {}, b"", can_edit=True)
     assert gone.status == 200
     assert [t["id"] for t in (await _get(api, "api/tracks"))["tracks"]] == [other]

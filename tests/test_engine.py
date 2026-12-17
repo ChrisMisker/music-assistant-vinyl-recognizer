@@ -23,6 +23,7 @@ from vinyl_recognizer.engine import (
     TimelineEvidence,
 )
 from vinyl_recognizer.fingerprints import QueryMatch
+from vinyl_recognizer.history import PlayRecord, PlayUpdate
 
 GAP = 3  # seconds of silence between tracks (min gap is 2 s)
 LIFT = 6  # seconds without music when the needle is lifted and put down again
@@ -2267,3 +2268,60 @@ async def test_a_shazam_hit_gives_an_exact_start_and_names_the_service(
     assert messages(caplog, "Shazam attempt 1/")
     assert messages(caplog, "Shazam HIT: Artist 1 - Song 1")
     assert not [r.getMessage() for r in caplog.records if "AudD" in r.getMessage()]
+
+
+async def test_a_quiet_moment_inside_a_song_is_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """User, 2026-12-17 (Sense in three entries): a part after a quiet moment joins the play."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(1, 30)
+    await h.quiet(QUIET_MOMENT)
+    h.now += 40.0  # wall clock: the second part starts 40 s after the first
+    await h.play(1, 80, start=30 + QUIET_MOMENT)
+    await h.quiet(GAP)
+    records = [p for p in h.plays if isinstance(p, PlayRecord)]
+    updates = [p for p in h.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
+    assert len(records) == 1  # one history entry
+    (update,) = updates
+    assert update.passage_id == records[0].passage_id
+    assert update.changes["seconds"] == pytest.approx(40.0 + 80, abs=2)
+    assert messages(caplog, "is part of the same play as passage")
+
+
+async def test_a_quiet_intro_and_a_quiet_moment_are_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    A quiet intro and a quiet moment in one song make one play (Sense, 2026-12-17).
+
+    The passage opened 20 s into the song, so the first timecode was distrusted; the part after
+    a quiet moment agrees with it: one play, and the song start the first timecode gave is used.
+    """
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    await h.play(1, 50, start=20)  # the first 20 s were too quiet to open the passage
+    assert messages(caplog, "probably another edit's timecode")
+    await h.quiet(QUIET_MOMENT)
+    await h.play(1, 60, start=70 + QUIET_MOMENT)
+    await h.quiet(GAP)
+    assert messages(caplog, "as the timecode before the gap said")
+    records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
+    assert len(records) == 1
+    assert [p for p in h.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
+
+
+async def test_the_same_song_from_the_start_again_is_a_new_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(1, 60)
+    await h.quiet(LIFT)
+    await h.play(1, 40)  # the needle put back at the start of the song
+    await h.quiet(GAP)
+    assert len([p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]) == 2
+    assert messages(caplog, "is part of the same play") == []

@@ -97,6 +97,19 @@ def test_the_store_keeps_plays_newest_first_and_prunes_after_a_year(db_path: Pat
     assert [p["title"] for p in store.recent(before=now - 45)] == ["A"]
 
 
+def test_a_play_continued_after_a_quiet_moment_grows(db_path: Path) -> None:
+    store = HistoryStore(FingerprintDatabase(db_path))
+    now = 2_000_000_000.0
+    store.add(_play("a", now - 300, title="Sense", details={"passage": "a"}))
+    store.update(PlayUpdate("a", {"seconds": 190.0, "parts": ["b"]}))
+    store.update(PlayUpdate("a", {"seconds": 240.0, "parts": ["c"]}))
+    (play,) = store.recent(before=now)
+    assert play["seconds"] == 240.0
+    assert play["details"] == {"passage": "a", "parts": ["b", "c"]}
+    assert store.parts("a") == ["b", "c"]
+    assert store.parts("nope") == []
+
+
 def test_rename_keeps_the_old_name_as_an_alias(db_path: Path) -> None:
     db = FingerprintDatabase(db_path)
     store = HistoryStore(db)

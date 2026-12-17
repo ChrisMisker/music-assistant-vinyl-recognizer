@@ -74,8 +74,22 @@ class PlayUpdate:
 
 
 _UPDATABLE = frozenset(
-    {"track_id", "artist", "title", "album", "artwork", "release_id", "position", "via", "outcome"}
+    {
+        "track_id",
+        "artist",
+        "title",
+        "album",
+        "artwork",
+        "release_id",
+        "position",
+        "via",
+        "outcome",
+        "seconds",
+    }
 )
+# details_json["parts"]: the passages that continued this play after a quiet moment (engine
+# REJOIN_*); a PlayUpdate with "parts" adds to the list, and forgetting the play forgets them too
+PARTS = "parts"
 
 
 class HistoryStore:
@@ -100,14 +114,33 @@ class HistoryStore:
     def update(self, update: PlayUpdate) -> None:
         """Apply a later change to a stored play; unknown fields are ignored."""
         changes = {k: v for k, v in update.changes.items() if k in _UPDATABLE}
-        if not changes:
-            return
-        assignments = ", ".join(f"{column}=?" for column in changes)
+        parts = [str(p) for p in update.changes.get(PARTS) or []]
         with self._db.transaction() as db:
+            if parts and (
+                row := db.execute(
+                    "SELECT details_json FROM plays WHERE passage_id=?", (update.passage_id,)
+                ).fetchone()
+            ):
+                details = json.loads(row[0] or "{}")
+                details[PARTS] = [*details.get(PARTS, []), *parts]
+                changes["details_json"] = json.dumps(details, ensure_ascii=False)
+            if not changes:
+                return
+            assignments = ", ".join(f"{column}=?" for column in changes)
             db.execute(
                 f"UPDATE plays SET {assignments} WHERE passage_id=?",  # noqa: S608 - fixed columns
                 (*changes.values(), update.passage_id),
             )
+
+    def parts(self, passage_id: str) -> list[str]:
+        """Return the passages that continued a play after a quiet moment (see PARTS)."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT details_json FROM plays WHERE passage_id=?", (passage_id,)
+            ).fetchone()
+        if row is None:
+            return []
+        return [str(p) for p in json.loads(row[0] or "{}").get(PARTS, [])]
 
     def relabel(
         self, *, track_id: int | None, passage_id: str | None, changes: dict[str, Any]
