@@ -9,10 +9,20 @@ record it is recognized **on your own server**, without asking any online servic
 
 > **A recognition service discovers. Local fingerprints remember. Music Assistant displays.**
 
-> **Status: beta (0.1.1).**
+> **Status: beta (0.2.0).**
 > Developed and tested on many hours of real vinyl on one setup. Feedback is very welcome.
 >
 > **It requires Music Assistant 2.11 or later** (until 2.11.0 is out: the 2.11 beta or Nightly).
+
+## What's new in 0.2
+
+- **Your records, also when they are not in your collection.** After two recognized tracks in a row the provider
+  works out which record plays (on Discogs, or free on MusicBrainz), shows the next track as it starts, and offers to
+  keep the record: *Save as my record*, or *Add to Discogs…* with your pressing.
+- **Add a record without typing it:** *Fill in* reads the tracklist from MusicBrainz (pick your edition, or type the
+  barcode) or from a Discogs address. *My records* now shows each track's length.
+- **Fewer loose ends in *Played*:** a song with a quiet moment is one play, a track that runs into the next without a
+  pause is listed, and a title with another subtitle still finds its place on your record.
 
 ## Why this recognizer
 
@@ -38,6 +48,11 @@ record it is recognized **on your own server**, without asking any online servic
     the right record.
 
   Without Discogs everything else works the same. If you keep your records on Discogs, connect it.
+- **Also records you don't have listed.** Playing a record that is not in your collection, or using no Discogs at
+  all? After two recognized tracks in a row the provider looks up which record has them one after the other (on
+  Discogs, or free on MusicBrainz). From then on it shows the next track the moment it starts, puts the tracks before
+  it in their place afterwards, and offers to keep the record for next time. A service's name that is a little off
+  (another release, a live or instrumental version) still lands on the right track of the record.
 - **More than a title.** It knows the track's length and where you are in the song, so Music
   Assistant and players that support it show a progress bar, also after you drop the needle in
   the middle of a track. Records without silence between tracks are handled too.
