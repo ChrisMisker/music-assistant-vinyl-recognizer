@@ -165,7 +165,7 @@ def parse_placements(data: dict[str, Any]) -> list[Placement]:
 
 
 def parse_release(data: dict[str, Any]) -> DiscogsRelease:
-    """Return a release from the JSON of /release/{mbid}?inc=recordings+artist-credits."""
+    """Return a release from /release/{mbid}?inc=recordings+artist-credits+release-groups."""
     mbid = str(data["id"])
     artist = _credit(data.get("artist-credit"))
     media = data.get("media") or []
@@ -193,13 +193,22 @@ def parse_release(data: dict[str, Any]) -> DiscogsRelease:
     date = str(data.get("date") or "")
     formats = tuple(dict.fromkeys(str(m.get("format")) for m in media if m.get("format")))
     front = bool((data.get("cover-art-archive") or {}).get("front"))
+    group = (data.get("release-group") or {}).get("id")
+    # an edition without a scan of its own (often the vinyl) shows the album's cover
+    cover = (
+        COVER_ART.format(mbid=mbid)
+        if front
+        else GROUP_COVER_ART.format(mbid=group)
+        if group
+        else None
+    )
     return DiscogsRelease(
         release_id=release_number(mbid),
         title=str(data.get("title") or "").strip(),
         artist=artist,
         year=int(date[:4]) if date[:4].isdigit() else None,
         formats=formats,
-        cover_url=COVER_ART.format(mbid=mbid) if front else None,
+        cover_url=cover,
         tracks=tuple(tracks),
     )
 
@@ -418,7 +427,7 @@ class MusicBrainzClient:
             msg = f"unknown MusicBrainz release {release}"
             raise MusicBrainzError(msg)
         record = parse_release(
-            await self._get(f"/release/{mbid}", {"inc": "recordings+artist-credits"})
+            await self._get(f"/release/{mbid}", {"inc": "recordings+artist-credits+release-groups"})
         )
         self._mbids[record.release_id] = mbid
         return record

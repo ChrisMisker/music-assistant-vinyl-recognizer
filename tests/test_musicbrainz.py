@@ -97,6 +97,20 @@ def test_parse_a_vinyl_release() -> None:
     assert record.tracks[0].artist == "Jim Croce"
 
 
+def test_an_edition_without_a_scan_shows_the_albums_cover() -> None:
+    """The vinyl edition of Long Way Down has no scan (2026-12-17): its release group's cover."""
+    record = parse_release(
+        {
+            "id": VINYL_LP,
+            "title": "Long Way Down",
+            "release-group": {"id": "album"},
+            "cover-art-archive": {"front": False},
+            "media": [_medium(1, '12" Vinyl', ["A1"])],
+        }
+    )
+    assert record.cover_url == "https://coverartarchive.org/release-group/album/front-500"
+
+
 def test_parse_a_two_cd_release_keeps_each_disc_apart() -> None:
     record = parse_release(
         {
