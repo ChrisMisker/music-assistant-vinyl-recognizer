@@ -273,6 +273,29 @@ def close_words(wa: list[str], wb: list[str]) -> bool:
     )
 
 
+# where a subtitle starts: "Going Home: Theme Of The Local Hero", "Going Home (Theme From ...)"
+_SUBTITLE = re.compile(r"\s*(?::|\(|\[|\s-\s)")
+
+
+def main_title(title: str) -> str:
+    """Return a title without its subtitle (the part from ':', '(', '[' or ' - ' on)."""
+    return _SUBTITLE.split(title.strip(), maxsplit=1)[0]
+
+
+def same_main_title(a: str, b: str) -> bool:
+    """
+    Return whether two titles are one song named with different subtitles.
+
+    Mark Knopfler, 2026-12-15: Shazam's "Going Home: Theme Of The Local Hero" for Discogs' "Going
+    Home (Theme From The Local Hero)". Only when at least one of them has a subtitle, and only used
+    with the same act and fitting lengths (spelled_tracks).
+    """
+    main_a, main_b = main_title(a), main_title(b)
+    if main_a == a.strip() and main_b == b.strip():
+        return False
+    return close_words(_loose_words(main_a), _loose_words(main_b))
+
+
 def similar_title(a: str, b: str) -> bool:
     """
     Return whether two titles name the same song, leniently (only within one record).
@@ -282,10 +305,11 @@ def similar_title(a: str, b: str) -> bool:
     of the Street" / "The Dark End Of The Street", "(I Love You) For Sentimental Reasons" / "For
     Sentimental Reasons", "Just Out of Reach" / "Just Out Of Reach (Of My Two Empty Arms)".
     Bracketed parts and "the/a/and" are ignored; a title of 3+ words may be the start of the other;
-    spelling differences count as the same (close_title).
+    spelling differences count as the same (close_title), and so do other subtitles ("Going Home:
+    Theme Of The Local Hero" / "Going Home (Theme From The Local Hero)", same_main_title).
     Too loose for the whole collection; used for the record that plays.
     """
-    if title_key(a) == title_key(b) or close_title(a, b):
+    if title_key(a) == title_key(b) or close_title(a, b) or same_main_title(a, b):
         return True
     wa, wb = _loose_words(a), _loose_words(b)
     short, long_ = sorted((wa, wb), key=len)
@@ -516,16 +540,20 @@ class CollectionStore:
         found = [track for track in map(self._track, rows) if same_artist(track.artist, artist)]
         return (
             found
-            or self.spelled_tracks(artist, title)
+            or self.spelled_tracks(artist, title, length_seconds)
             or self.title_only_tracks(artist, title, length_seconds)
         )
 
-    def spelled_tracks(self, artist: str, title: str) -> list[CollectionTrack]:
+    def spelled_tracks(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
         """
         Return the collection tracks of this act whose title differs only in spelling.
 
         "Romeo and Juliet" for Discogs' "Romeo & Juliet", "Walking" for "Walkin'" (close_title).
-        Only the same act: the title alone is not enough for the whole collection.
+        Only the same act: the title alone is not enough for the whole collection. A title that
+        differs only in its subtitle counts too when both lengths are known and fit
+        (same_main_title, within TITLE_ONLY_LENGTH_TOLERANCE_SECONDS).
         """
         with self._db.transaction() as db:
             rows = db.execute(
@@ -536,7 +564,17 @@ class CollectionStore:
         return [
             track
             for track in map(self._track, rows)
-            if same_artist(track.artist, artist) and close_title(track.title, title)
+            if same_artist(track.artist, artist)
+            and (
+                close_title(track.title, title)
+                or (
+                    length_seconds is not None
+                    and track.duration_seconds is not None
+                    and abs(track.duration_seconds - length_seconds)
+                    <= TITLE_ONLY_LENGTH_TOLERANCE_SECONDS
+                    and same_main_title(track.title, title)
+                )
+            )
         ]
 
     def title_only_tracks(

@@ -16,6 +16,7 @@ from vinyl_recognizer.collection import (
     refresh_for_display,
     resync_for_unknown,
     same_artist,
+    same_main_title,
     similar_title,
     sync_collection,
 )
@@ -59,6 +60,7 @@ RELEASES = {
         4,
         ("A3", "Dire Straits", "Romeo & Juliet", 360.0),
         ("C2", "Nat King Cole", "Walking My Baby Back Home", None),
+        ("D1", "Mark Knopfler", "Going Home (Theme From The Local Hero)", 301.0),
     ),
 }
 
@@ -306,6 +308,25 @@ def test_find_tracks_by_the_same_act_despite_spelling(db_path: Path) -> None:
     # a spelling difference by another act: not across the whole collection (the same title by
     # another act still counts, see title_only_tracks)
     assert store.find_tracks("Roger Whittaker", "Romeo and Juliett") == []
+
+
+def test_a_title_with_another_subtitle_needs_fitting_lengths(db_path: Path) -> None:
+    # 2026-12-15: Shazam's "Going Home: Theme Of The Local Hero" (299 s) stayed without its
+    # place on Private Investigations, where Discogs has "Going Home (Theme From ...)" (301 s)
+    store = CollectionStore(FingerprintDatabase(db_path))
+    _sync(FakeClient([_item(4)]), store, "2026-12-13")
+    shazam = "Going Home: Theme Of The Local Hero"
+    assert [t.position for t in store.find_tracks("Mark Knopfler", shazam, 298.7)] == ["D1"]
+    # not without both lengths, nor when they differ (another song with that main title)
+    assert store.find_tracks("Mark Knopfler", shazam, None) == []
+    assert store.find_tracks("Mark Knopfler", shazam, 240.0) == []
+    # nor for another act
+    assert store.find_tracks("Someone Else", "Going Home: Live", 301.0) == []
+    assert same_main_title(shazam, "Going Home (Theme From The Local Hero)")
+    assert same_main_title("Going Home", "Going Home - Live")
+    assert not same_main_title("Going Home", "Going Home")  # no subtitle: close_title decides
+    assert not same_main_title("Going Home: Theme", "Coming Home (Theme)")
+    assert similar_title(shazam, "Going Home (Theme From The Local Hero)")  # on the record playing
 
 
 def _percy(release_id: int, *titles: str) -> DiscogsRelease:
