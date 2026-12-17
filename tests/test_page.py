@@ -396,6 +396,7 @@ async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path
         ("a" * 32, "A1", "https://example.invalid/service.jpg"),
         ("b" * 32, "A2", "https://i.discogs.com/x/R-1.jpeg"),
         ("c" * 32, None, "https://i.discogs.com/x/R-2.jpeg"),
+        ("d" * 32, None, "https://i.discogs.com/x/R-3.jpeg"),
     ):
         history.add(
             PlayRecord(
@@ -408,6 +409,10 @@ async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path
                 release_id=release_id if position else None,
                 position=position,
                 via="local",
+                # d: shown from a record without keeping it (on several records): its service cover
+                details={"service_metadata": {"artwork": "https://example.invalid/d.jpg"}}
+                if passage[0] == "d"
+                else {},
             )
         )
 
@@ -416,10 +421,20 @@ async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path
         return {p["passage_id"][0]: p["artwork"] for p in plays}
 
     # no cover on the record: the service's cover stays, a Discogs image is never shown
-    assert await artworks() == {"a": "https://example.invalid/service.jpg", "b": None, "c": None}
+    assert await artworks() == {
+        "a": "https://example.invalid/service.jpg",
+        "b": None,
+        "c": None,
+        "d": "https://example.invalid/d.jpg",
+    }
     edited = await _post(api, f"api/records/{release_id}/edit", OWN)  # the user adds a cover
     assert edited.status == 200, edited.payload
-    assert await artworks() == {"a": OWN["cover_url"], "b": OWN["cover_url"], "c": None}
+    assert await artworks() == {
+        "a": OWN["cover_url"],
+        "b": OWN["cover_url"],
+        "c": None,
+        "d": "https://example.invalid/d.jpg",
+    }
 
 
 async def test_an_own_record_on_discogs_too_is_merged_or_offered(db_path: Path) -> None:

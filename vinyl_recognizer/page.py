@@ -612,7 +612,11 @@ class PageApi:
             if is_discogs_image(play["artwork"]) and (
                 play["release_id"] not in fresh or is_own(play["release_id"])
             ):
-                play["artwork"] = None  # Discogs' content only from a fresh copy of that record
+                # Discogs' content only from a fresh copy of that record; the service's cover
+                # instead (a track on several records shown from the one played most: the play
+                # keeps no record, Jim Croce 2026-12-17)
+                service = (play["details"].get("service_metadata") or {}).get("artwork")
+                play["artwork"] = None if is_discogs_image(service) else service
         return {
             "plays": plays,
             "now_playing": self._now_playing(),
