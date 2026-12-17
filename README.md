@@ -16,9 +16,9 @@ record it is recognized **on your own server**, without asking any online servic
 
 ## What's new in 0.2
 
-- **Your records, also when they are not in your collection.** After two recognized tracks in a row the provider
-  works out which record plays (on Discogs, or free on MusicBrainz), shows the next track as it starts, and offers to
-  keep the record: *Save as my record*, or *Add to Discogs…* with your pressing.
+- **It figures out the record, also one that is not in your collection.** Two tracks in, it knows which record is
+  spinning (on Discogs, or free on MusicBrainz), shows each next track the moment it starts, and offers to keep the
+  record: *Save as my record*, or *Add to Discogs…* with your own pressing.
 - **Add a record without typing it:** *Fill in* reads the tracklist from MusicBrainz (pick your edition, or type the
   barcode) or from a Discogs address. *My records* now shows each track's length.
 - **Fewer loose ends in *Played*:** a song with a quiet moment is one play, a track that runs into the next without a
@@ -48,11 +48,17 @@ record it is recognized **on your own server**, without asking any online servic
     the right record.
 
   Without Discogs everything else works the same. If you keep your records on Discogs, connect it.
-- **Also records you don't have listed.** Playing a record that is not in your collection, or using no Discogs at
-  all? After two recognized tracks in a row the provider looks up which record has them one after the other (on
-  Discogs, or free on MusicBrainz). From then on it shows the next track the moment it starts, puts the tracks before
-  it in their place afterwards, and offers to keep the record for next time. A service's name that is a little off
-  (another release, a live or instrumental version) still lands on the right track of the record.
+- **It figures out the record, even one you never told it about.** Put on any LP: one that is not in your Discogs
+  collection, or no Discogs at all. After two tracks it works out which record is spinning (on Discogs, or free on
+  MusicBrainz), and from then on it is one step ahead of you:
+  - the next track appears **the moment the needle reaches it**;
+  - the tracks you already heard **snap into their place** on the record, the first one too;
+  - a name a service gets slightly wrong (a live release, an "Instrumental Version", a compilation) still lands on
+    the right track;
+  - a song with a quiet passage stays one song.
+
+  Like the record? Keep it with one click, or add **your pressing** to your Discogs collection right from the page.
+  You just play records; the provider does the rest.
 - **More than a title.** It knows the track's length and where you are in the song, so Music
   Assistant and players that support it show a progress bar, also after you drop the needle in
   the middle of a track. Records without silence between tracks are handled too.
