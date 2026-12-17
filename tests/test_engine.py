@@ -937,6 +937,10 @@ async def test_gapless_next_track_is_not_learned_under_the_previous_one(
     assert max(second for _, second in learned(h)[1]) < 60 - eng.TRACK_END_GUARD_SECONDS
     assert len(messages(caplog, "Track boundary (no gap)")) == 2  # after song 1 and song 2
     assert messages(caplog, "Expected end of Artist 1 - Song 1 at 60s")
+    # both plays are in the history (2026-12-17: one closed by a soft boundary was missing)
+    played = [p.passage_id for p in h.plays if isinstance(p, PlayRecord)]
+    assert len(played) == 2
+    assert len(set(played)) == 2
 
 
 async def test_without_a_duration_there_is_no_soft_boundary(

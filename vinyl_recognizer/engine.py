@@ -1818,7 +1818,13 @@ class RecognitionEngine:
     def _end_at_track_end(self, passage: Passage) -> None:
         """Soft boundary: the track should have ended, but no gap came (a gapless record)."""
         self.passage = None  # in-flight tasks for it now discard their results
+        # in the play history too (until 0.2 a play closed here was missing: Grow Old With Me
+        # into Hold Me, 2026-12-17)
+        self._log_play(passage)
         self._release(passage)
+        # no gap: nothing after it continues a play across a quiet moment
+        self._last_entry = None
+        self._last_doubted = None
         self.logger.info(
             "Track boundary (no gap): %s should have ended at %.0fs; passage %s closed after %.0fs",
             describe(passage.metadata),
