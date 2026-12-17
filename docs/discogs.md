@@ -134,7 +134,9 @@ catalogue number, number of tracks): the form is filled in again from the one yo
 the sleeve, or paste a release address: a MusicBrainz one, or with a Discogs token a Discogs one (Discogs answers
 nothing without a token). Check what was filled in (another edition can have other sides or lengths) and save. This
 sends one or two requests to MusicBrainz or Discogs with what you typed or pasted, only when you press the button or
-pick an edition. A Discogs cover is never filled in (Discogs' images may not be kept).
+pick an edition. A Discogs cover is never filled in (Discogs' images may not be kept). A vinyl edition without a
+cover scan of its own gets the album's cover. *Fill in* works in *Edit* too: to complete a record you saved earlier
+(a cover, lengths, another edition).
 
 Added the same record to your Discogs collection later? When the collection is read (daily, or
 with **Refresh from Discogs**) your own record is merged into the Discogs one when artist, title

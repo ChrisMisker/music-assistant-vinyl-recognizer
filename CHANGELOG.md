@@ -33,7 +33,8 @@
   catalogue number). Or type the **barcode** from the sleeve, paste a MusicBrainz address, or (with your Discogs
   token) a Discogs address of the exact pressing. Check it and save. This sends one or two requests with what you
   typed or pasted, only when you press the button or pick an edition. A vinyl edition without a cover scan of its
-  own gets the album's cover (for a guessed record too).
+  own gets the album's cover (for a guessed record too). *Fill in* also works when you *Edit* a record you saved
+  earlier, e.g. to give it a cover.
 - **A song with a quiet moment is one play.** A quiet passage inside a song (or a quiet intro followed by one) used
   to split it into two or three entries on the *Played* page, each starting at the beginning of the song. When the
   music comes back within 20 seconds, at the spot the first part implies (named by the service or recognized

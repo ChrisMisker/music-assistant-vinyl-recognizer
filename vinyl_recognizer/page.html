@@ -744,12 +744,10 @@ function recordDialog(existing) {
   for (const name of ["artist", "title", "year", "cover_url", "tracklist"]) {
     fields.namedItem(name).value = existing ? (existing[name] ?? "") : "";
   }
-  // a new record can be filled in from MusicBrainz or Discogs (nothing stored until saved)
-  const fromOnline = document.getElementById("record-from-online");
+  // a record can be filled in from MusicBrainz or Discogs, a new one or one to complete (a cover,
+  // lengths, another edition; 2026-12-17); nothing is stored until saved
   const note = document.getElementById("record-fill-note");
   const hint = note.dataset.hint || (note.dataset.hint = note.innerHTML);
-  fromOnline.hidden = Boolean(existing);
-  note.hidden = Boolean(existing);
   fields.namedItem("source_url").value = "";
   note.innerHTML = hint;
   const fill = document.getElementById("record-fill");
