@@ -1662,10 +1662,16 @@ class RecognitionEngine:
             and not passage.song_start_exact
             else None
         )
+        # an inexact play keeps where its first part began (a quiet intro is before that part)
+        inexact = self._last_inexact
         self._last_inexact = (
-            (passage.track_id, passage.opened_at)
-            if passage.track_id is not None and not passage.song_start_exact
-            else None
+            None
+            if passage.track_id is None or passage.song_start_exact
+            else (passage.track_id, inexact[1])
+            if passage.continues is not None
+            and inexact is not None
+            and inexact[0] == passage.track_id
+            else (passage.track_id, passage.opened_at)
         )
         self.logger.info(
             "Track boundary: %.1f dBFS for %.1fs; passage %s closed after %.0fs (%s)",
@@ -2464,7 +2470,12 @@ class RecognitionEngine:
                 passage.short_id,
             )
             self._join_last_entry(passage, track_id)
-            return start, True
+            # exact only with evidence of its own: agreeing with a play whose start was only
+            # assumed keeps it assumed (Sense, 2026-12-18 18:18: a part that joined the first one
+            # took its assumed start as exact, so the next part no longer saw the quiet intro)
+            inexact = self._last_inexact
+            before_inexact = inexact is not None and inexact[0] == track_id
+            return start, exact or as_doubted or in_intro or not before_inexact
         if (
             start is not None
             and coherence is not None

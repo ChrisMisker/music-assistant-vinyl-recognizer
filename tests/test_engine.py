@@ -28,6 +28,7 @@ from vinyl_recognizer.history import PlayRecord, PlayUpdate
 GAP = 3  # seconds of silence between tracks (min gap is 2 s)
 LIFT = 6  # seconds without music when the needle is lifted and put down again
 QUIET_MOMENT = 2  # a quiet moment inside a song: the gap is confirmed and the music is back
+LONG_QUIET_MOMENT = 18  # a longer one, still within REJOIN_MAX_SILENCE_SECONDS
 SIDE_END = 24  # a silence long enough to settle a measured length as an end (no song follows)
 
 
@@ -2432,6 +2433,34 @@ async def test_a_local_part_in_a_quiet_intro_then_a_quiet_moment_is_one_play(
     await h.play(1, 30, start=20)  # local, assumed to start with the passage (not exact)
     await h.quiet(QUIET_MOMENT)
     await h.play(1, 50, start=50 + QUIET_MOMENT)  # local from the positioned middle
+    await h.quiet(GAP)
+    assert messages(caplog, "the play before the gap began in its quiet intro")
+    records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
+    assert len(records) == 1  # one history entry
+
+
+async def test_a_quiet_intro_song_with_two_quiet_moments_is_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Sense live, 2026-12-18 18:17): part 2 joined part 1 on its assumed start."""
+    caplog.set_level(logging.INFO)
+    # the third answer has no timecode: that play of the first minute is learned without a start
+    h = make_harness(durations={1: 300}, audd_script=[PLAYING, PLAYING, metadata_for(1)])
+    await h.play(1, 70, start=100)  # learned earlier: the middle of the song, exact start
+    await h.quiet(SIDE_END)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    await h.play(1, 70, start=20)  # learned earlier: the first minute after the intro, no start
+    await h.quiet(SIDE_END)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    h.plays.clear()
+    await h.play(1, 30, start=20)  # local, assumed to start with the passage
+    await h.quiet(QUIET_MOMENT)
+    await h.play(1, 30, start=50 + QUIET_MOMENT)  # local, agrees with that assumed start
+    await h.quiet(LONG_QUIET_MOMENT)
+    # local from the positioned middle: the song started 20 s before the first part
+    await h.play(1, 50, start=80 + QUIET_MOMENT + LONG_QUIET_MOMENT)
     await h.quiet(GAP)
     assert messages(caplog, "the play before the gap began in its quiet intro")
     records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
