@@ -142,6 +142,14 @@ class HistoryStore:
             return []
         return [str(p) for p in json.loads(row[0] or "{}").get(PARTS, [])]
 
+    def delete(self, passage_ids: list[str]) -> int:
+        """Remove plays from the history (a play the user forgot); return how many."""
+        with self._db.transaction() as db:
+            return sum(
+                db.execute("DELETE FROM plays WHERE passage_id=?", (p,)).rowcount
+                for p in passage_ids
+            )
+
     def relabel(
         self, *, track_id: int | None, passage_id: str | None, changes: dict[str, Any]
     ) -> int:

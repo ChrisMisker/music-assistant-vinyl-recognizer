@@ -135,6 +135,12 @@ async def test_rename_and_forget_need_the_right_to_edit(db_path: Path) -> None:
     history.update(PlayUpdate("a" * 32, {"seconds": 130.0, "parts": ["b" * 32]}))
     forgot = await api.handle("POST", f"api/plays/{'a' * 32}/forget", {}, b"", can_edit=True)
     assert forgot.payload["references"] == 2
+    assert history.recent() == []  # gone from Played too
+    # a play that taught nothing can be removed from Played as well (2026-12-18)
+    history.add(PlayRecord(passage_id="c" * 32, started_at=NOW - 200, seconds=18.0))
+    removed = await api.handle("POST", f"api/plays/{'c' * 32}/forget", {}, b"", can_edit=True)
+    assert (removed.status, removed.payload["references"]) == (200, 0)
+    assert history.recent() == []
     gone = await api.handle("POST", f"api/tracks/{track}/forget", {}, b"", can_edit=True)
     assert gone.status == 200
     assert [t["id"] for t in (await _get(api, "api/tracks"))["tracks"]] == [other]

@@ -22,7 +22,7 @@ official API: Shazam's is unofficial.
 
 **A track was learned under the wrong name.** Open the provider's page (*Vinyl Recognizer* in
 Music Assistant's main menu), go to *Learned tracks* and choose *Rename*; or *Forget* it, so the
-next play is identified again. If only one play went wrong, forget that play under *Played*.
+next play is identified again. If only one play went wrong, forget that play under *Played*: it disappears from the list too.
 
 **Do I need Discogs?** No. It adds your own records' names and covers and shows the next track at
 once; see [Discogs](discogs.md). Without Discogs the provider still guesses the record that plays

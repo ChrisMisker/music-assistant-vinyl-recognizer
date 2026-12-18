@@ -52,6 +52,8 @@
 - **Fixed: a track that runs into the next without a pause was missing from *Played*.** When a track ended at its
   known length and the next one followed without silence, the first never appeared in the play history (it was
   recognized and learned, only not listed). It is listed now.
+- ***Forget play* removes the play from *Played*.** Until now it only forgot what the play taught, and a play that
+  taught nothing (e.g. a service's wrong name for a few seconds of applause) could not be removed at all.
 - **Find the record when linking a track.** *Link* now has a search field instead of a long list: type any part of
   the artist or title ("vile", "philad") and pick from the suggestions with the mouse or the arrow keys and Enter.
 

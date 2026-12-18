@@ -493,10 +493,12 @@ function playRow(play) {
         play.track_id ? `api/tracks/${play.track_id}/link` : `api/plays/${play.passage_id}/link`,
         false, () => show("history")) }, "Link"));
   }
-  if (canEdit && play.learned) {
-    actions.append(el("button", { class: "small danger", title: "Forget what this play taught",
+  if (canEdit) {
+    actions.append(el("button", { class: "small danger", title: "Remove this play from Played and forget what it taught",
       onclick: () => confirmAndPost(
-        "Forget what was learned from this play? The track stays; only this play's fingerprints go.",
+        play.learned
+          ? "Forget this play? It is removed from Played and its fingerprints go; the track stays."
+          : "Remove this play from Played? (Nothing was learned from it.)",
         `api/plays/${play.passage_id}/forget`, () => show("history")) }, "Forget play"));
   }
   return el("div", { class: "row" },
