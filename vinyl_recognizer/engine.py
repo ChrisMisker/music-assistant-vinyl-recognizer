@@ -1202,6 +1202,9 @@ class Passage:
     # a part of an earlier play (the same song after a quiet moment): that play's passage id,
     # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)
     continues: tuple[str, float, int] | None = None
+    # the exact song start (passage time) of the play this passage continues without a gap: a
+    # gap's length is measured from it, not from this part's own local position
+    play_song_start_at: float | None = None
     # a track already learned under the record's name: merged into it once the passage closes
     merge_into: int | None = None
     implied_end_at: float | None = None
@@ -1664,21 +1667,23 @@ class RecognitionEngine:
             if passage.prediction is not None
             else "unidentified",
         )
+        play_start = (
+            passage.play_song_start_at
+            if passage.play_song_start_at is not None
+            else passage.song_start_at
+            if passage.song_start_exact
+            else None
+        )
         if (
             passage.track_id is not None
-            and passage.song_start_at is not None
-            and passage.song_start_exact
+            and play_start is not None
             and level > DROPOUT_DBFS
             and not start_from_gap
         ):
             # the chunk that confirmed the gap is not part of the passage
             song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
             self._commit_pending_length()
-            self.pending_length = (
-                passage.track_id,
-                song_end - passage.song_start_at,
-                self.gap.silence_dbfs,
-            )
+            self.pending_length = (passage.track_id, song_end - play_start, self.gap.silence_dbfs)
         elif (tail_of := self._soft_boundary_tail(passage, level)) is not None:
             # the previous track went on past its expected end and stopped here
             previous = tail_of
@@ -2270,28 +2275,7 @@ class RecognitionEngine:
             passage.short_id,
             entry[0][:8],
         )
-        if previous.song_start_at is None:
-            return None
-        # nothing to correct in the previous part (it was this song all along); the length that
-        # ended it was too short: no longer used, the one measured at the real end will be
-        passage.follows = None
-        self._in_background(self._distrust_length(track_id, passage.short_id))
         return previous
-
-    async def _distrust_length(self, track_id: int, short_id: str) -> None:
-        """Stop using a track's stored length: the same play ran past it without a gap."""
-        try:
-            if await self._run_blocking(self._db.distrust_duration, track_id, None):
-                self.logger.info(
-                    "Track %d played on past its stored length: that length is no longer used; "
-                    "a length measured at its real end will be (passage %s)",
-                    track_id,
-                    short_id,
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            self.logger.exception("Could not drop a track's length (passage %s)", short_id)
 
     def _agrees_with_doubted(
         self, passage: Passage, track_id: int | None, start: float | None
@@ -3141,11 +3125,18 @@ class RecognitionEngine:
         passage.track_id = track_id
         passage.metadata = metadata
         previous = self._join_after_soft_boundary(passage, track_id)
-        if previous is not None and previous.song_start_at is not None:
-            # the same play went on: its song start, not this part's own position (a repeating
-            # chorus put Boney M. 34 s off, and its length was then measured 37 s short)
-            song_start_at = previous.song_start_at - previous.closed_at
-            song_start_exact = previous.song_start_exact
+        if (
+            previous is not None
+            and previous.song_start_at is not None
+            and previous.song_start_exact
+            and via == "local"
+        ):
+            # the same play went on. Its length is measured from the play's song start, not from
+            # this part's own local position (a repeating chorus put Boney M. 34 s off, and its
+            # length was then measured 37 s short). The timing keeps the local position: a live
+            # medley goes on into the next song without a gap, and the end it predicts splits
+            # them (Bee Gees live, 2026-11-25: How Deep Is Your Love into You Should Be Dancing).
+            passage.play_song_start_at = previous.song_start_at - previous.closed_at
         passage.identified_locally = via == "local"
         passage.via, passage.outcome = via, None
         passage.confirmer.reset()

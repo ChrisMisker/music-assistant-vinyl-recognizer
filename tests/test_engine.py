@@ -2280,6 +2280,27 @@ async def test_a_song_past_its_length_at_another_position_is_still_one_play(
     assert {p.passage_id for p in parts} == {records[0].passage_id}
 
 
+async def test_a_live_medley_past_its_length_still_splits_at_the_next_song(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Bee Gees live, 2026-11-25): How Deep Is Your Love into the next song."""
+    caplog.set_level(logging.INFO)
+    # the service's length is the studio edit's; the earlier play got no timecode, so its
+    # positions are its own (a live play from another evening, positioned differently)
+    h = make_harness(durations={1: 60}, audd_script=[metadata_for(1)])
+    await h.play(1, 40, start=50)  # an earlier play learned the live ending, positions 50-90
+    await h.quiet(SIDE_END)
+    h.plays.clear()
+    await h.play(1, 64)  # from the start: identified, soft boundary at 60 s
+    await h.play(1, 26, start=64)  # no gap: the live song goes on to 90 s...
+    await h.play(2, 80)  # ...and into the next song, still without a gap
+    await h.quiet(SIDE_END)
+    assert messages(caplog, "is part of the same play")
+    # the joined part's own position predicted an end, and the next song got its own entry
+    records = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert [r.title for r in records] == ["Song 1", "Song 2"]
+
+
 async def test_a_shazam_hit_gives_an_exact_start_and_names_the_service(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
