@@ -87,6 +87,29 @@ def test_compare_lists_changed_passages(tmp_path: Path) -> None:
     assert "A - Song (AudD @24s, 1 AudD) → A - Song (local @18s, 0 AudD)" in report
 
 
+def test_a_part_joined_into_an_earlier_play_counts_once_and_a_change_shows() -> None:
+    regression = _module()
+    lines = _lines(
+        ("10:00:00", "Passage aaaaaaaa started (stream started)"),
+        ("10:00:12", "Identified A - Song via local after 12s (passage aaaaaaaa, AudD calls 0)"),
+        ("10:01:00", "Track boundary: -50.0 dBFS for 2.0s; passage aaaaaaaa closed after 60s"),
+        ("10:01:10", "Passage bbbbbbbb started (audio resumed at -30.0 dBFS)"),
+        ("10:01:18", "Passage bbbbbbbb is part of the same play as passage aaaaaaaa: one history"),
+        ("10:01:18", "Identified A - Song via local after 8s (passage bbbbbbbb, AudD calls 0)"),
+        ("10:03:00", "Track boundary: -50.0 dBFS for 2.0s; passage bbbbbbbb closed after 110s"),
+    )
+    first, second = regression.summarize(lines, None)
+    assert (first.joins, second.joins) == (None, "10:00:00")
+    joined = regression.FolderResult(passages=[first, second])
+    assert joined.totals()["plays"] == 1
+    split = regression.FolderResult(
+        passages=[first, regression.PassageResult(**{**regression.asdict(second), "joins": None})]
+    )
+    report = "\n".join(regression.compare({"rec": joined}, {"rec": split}))
+    assert "plays 2→1" in report
+    assert "one play with 10:00:00" in report
+
+
 def test_truth_uses_its_own_session_and_the_track_key_rules(tmp_path: Path) -> None:
     """An earlier session's open last passage and an edition suffix are no WRONG."""
     regression = _module()

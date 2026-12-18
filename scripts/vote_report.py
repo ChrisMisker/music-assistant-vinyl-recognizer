@@ -37,6 +37,9 @@ BETWEEN = re.compile(
     r"RECORD CONTEXT: unidentified passage (\w{8}) lies between .*: it is \S+ (.+?) \(found"
 )
 PLACED = re.compile(r"RECORD CONTEXT: .+ after all: .*\(passage (\w{8}), found from")
+# one history entry for several passages (a quiet moment, a song past its length): logged when a
+# passage joins the play of an earlier one
+JOINED = re.compile(r"Passage (\w{8}) is part of the same play as passage (\w{8})")
 LOADED = re.compile(r"AudD \+ Local Fingerprints v([\d.]+):")
 MIN_PASSAGE_SECONDS = 12
 
@@ -64,6 +67,7 @@ class Passage:
     audd_calls: int = 0
     candidates: list[Candidate] = field(default_factory=list)
     record: str | None = None  # predicted / confirmed / between / placed (record context)
+    joins: datetime | None = None  # start of the passage whose history entry this one joined
 
 
 @dataclass
@@ -73,10 +77,14 @@ class Log:
     passages: dict[str, Passage] = field(default_factory=dict)
     versions: list[str] = field(default_factory=list)
 
-    def line(self, when: datetime, text: str) -> None:  # noqa: C901 - flat dispatch per line type
+    def line(self, when: datetime, text: str) -> None:  # noqa: C901, PLR0912 - flat dispatch per line type
         """Apply one log line."""
         if loaded := LOADED.search(text):
             self.versions.append(f"{when:%m-%d %H:%M} v{loaded.group(1)}")
+        elif joined := JOINED.search(text):
+            passage, entry = self.passages.get(joined.group(1)), self.passages.get(joined.group(2))
+            if passage is not None and entry is not None:
+                passage.joins = entry.started
         elif started := STARTED.search(text):
             self.passages[started.group(1)] = Passage(started.group(1), when)
         elif closed := CLOSED.search(text):

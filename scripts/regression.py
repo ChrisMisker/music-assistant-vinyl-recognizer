@@ -90,6 +90,7 @@ class PassageResult:
     max_other_votes: int
     truth: str | None = None  # what the live log says played then (None: unknown)
     record: str | None = None  # record context: predicted / confirmed / between / placed
+    joins: str | None = None  # HH:MM:SS of the passage whose history entry (Played) it joined
 
     @property
     def wrong(self) -> bool:
@@ -111,6 +112,8 @@ class FolderResult:
         times = [p.after for p in local if p.after is not None]
         return {
             "passages": len(self.passages),
+            # entries on the Played page: passages joined into an earlier one's entry add none
+            "plays": sum(1 for p in self.passages if p.joins is None),
             "local": len(local),
             "audd": sum(1 for p in self.passages if p.via == "AudD"),
             # shown from the record (Discogs runs): confirmed by length/neighbour/side end, named
@@ -256,6 +259,7 @@ def summarize(
                 audd_calls=p.audd_calls,
                 max_other_votes=max(others, default=0),
                 truth=known,
+                joins=f"{p.joins:%H:%M:%S}" if p.joins is not None else None,
             )
         )
     return results
@@ -323,6 +327,7 @@ def group_totals(
 
 
 COMPARED = (
+    "plays",
     "local",
     "audd",
     "unidentified",
@@ -343,7 +348,7 @@ def compare(
     """Render totals per folder and the passages whose outcome changed."""
     out = [
         (
-            f"{'folder':16} {'pass':>4} {'local':>5} {'AudD':>4} {'none':>4} {'calls':>5} "
+            f"{'folder':16} {'pass':>4} {'plays':>5} {'local':>5} {'AudD':>4} {'none':>4} {'calls':>5} "
             f"{'med':>4} {'wrong':>5} {'acc':>3}  vs baseline"
         )
     ]
@@ -360,7 +365,7 @@ def compare(
         med = f"{now['median_local_s']:.0f}s" if now["median_local_s"] is not None else "-"
         note = ", ".join(diff) if diff else ("same" if then else "new")
         out.append(
-            f"{name:16} {now['passages']:>4} {now['local']:>5} {now['audd']:>4} "
+            f"{name:16} {now['passages']:>4} {now['plays']:>5} {now['local']:>5} {now['audd']:>4} "
             f"{now['unidentified']:>4} {now['audd_calls']:>5} {med:>4} {now['wrong']:>5} "
             f"{now['max_other_votes']:>3}  {note}"
         )
@@ -378,7 +383,7 @@ def compare(
         diff = [f"{k} {then[k]}→{now[k]}" for k in keys if then and now[k] != then[k]]
         med = f"{now['median_local_s']:.0f}s" if now["median_local_s"] is not None else "-"
         out.append(
-            f"{label:16} {now['passages']:>4} {now['local']:>5} {now['audd']:>4} "
+            f"{label:16} {now['passages']:>4} {now['plays']:>5} {now['local']:>5} {now['audd']:>4} "
             f"{now['unidentified']:>4} {now['audd_calls']:>5} {med:>4} {now['wrong']:>5} "
             f"{now['max_other_votes']:>3}  {', '.join(diff) if diff else ''}"
         )
@@ -389,9 +394,10 @@ def compare(
 
 
 def _describe(p: PassageResult) -> str:
+    joined = f", one play with {p.joins}" if p.joins is not None else ""
     if p.track is None:
-        return f"not identified, {p.audd_calls} AudD"
-    return f"{p.track[:40]} ({p.via} @{p.after}s, {p.audd_calls} AudD)"
+        return f"not identified, {p.audd_calls} AudD{joined}"
+    return f"{p.track[:40]} ({p.via} @{p.after}s, {p.audd_calls} AudD{joined})"
 
 
 def _passage_changes(
@@ -547,7 +553,8 @@ def main() -> None:
     for line in unused_corrections(results):
         print(line)
     print()
-    print("columns: pass(ages), local / AudD / none = how identified, calls = AudD calls,")
+    print("columns: pass(ages), plays = entries on the Played page (parts of one play count once),")
+    print("local / AudD / none = how identified, calls = AudD calls,")
     print("med = median local time, wrong = named another track than live, acc = highest")
     print("accidental vote count (accepting needs >= 3 twice, or >= 6 at once)")
     print(f"Saved: {saved}")
