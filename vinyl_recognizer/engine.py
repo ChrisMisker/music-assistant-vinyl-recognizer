@@ -2246,7 +2246,7 @@ class RecognitionEngine:
             entry[0][:8],
         )
 
-    def _join_after_soft_boundary(self, passage: Passage, track_id: int) -> None:
+    def _join_after_soft_boundary(self, passage: Passage, track_id: int) -> ClosedPlay | None:
         """
         Make the same song, heard right after a soft boundary, part of that play's entry.
 
@@ -2262,7 +2262,7 @@ class RecognitionEngine:
             or entry is None
             or entry[2] != track_id
         ):
-            return
+            return None
         passage.continues = entry
         self.logger.info(
             "Passage %s is part of the same play as passage %s (no gap between them): one "
@@ -2270,6 +2270,28 @@ class RecognitionEngine:
             passage.short_id,
             entry[0][:8],
         )
+        if previous.song_start_at is None:
+            return None
+        # nothing to correct in the previous part (it was this song all along); the length that
+        # ended it was too short: no longer used, the one measured at the real end will be
+        passage.follows = None
+        self._in_background(self._distrust_length(track_id, passage.short_id))
+        return previous
+
+    async def _distrust_length(self, track_id: int, short_id: str) -> None:
+        """Stop using a track's stored length: the same play ran past it without a gap."""
+        try:
+            if await self._run_blocking(self._db.distrust_duration, track_id, None):
+                self.logger.info(
+                    "Track %d played on past its stored length: that length is no longer used; "
+                    "a length measured at its real end will be (passage %s)",
+                    track_id,
+                    short_id,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception("Could not drop a track's length (passage %s)", short_id)
 
     def _continuation_start(
         self,
@@ -3099,7 +3121,12 @@ class RecognitionEngine:
             )
         passage.track_id = track_id
         passage.metadata = metadata
-        self._join_after_soft_boundary(passage, track_id)
+        previous = self._join_after_soft_boundary(passage, track_id)
+        if previous is not None and previous.song_start_at is not None:
+            # the same play went on: its song start, not this part's own position (a repeating
+            # chorus put Boney M. 34 s off, and its length was then measured 37 s short)
+            song_start_at = previous.song_start_at - previous.closed_at
+            song_start_exact = previous.song_start_exact
         passage.identified_locally = via == "local"
         passage.via, passage.outcome = via, None
         passage.confirmer.reset()
