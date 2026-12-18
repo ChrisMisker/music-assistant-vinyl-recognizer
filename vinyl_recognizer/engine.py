@@ -478,6 +478,10 @@ CONTINUED_PLAY_SECONDS = 10.0
 # 2026-12-17: Tom Odell's Sense showed three times after two quiet moments; Private Investigations
 # B2 twice, 2026-12-13). Only when the silence was at most this long (longer: a side change).
 REJOIN_MAX_SILENCE_SECONDS = 20.0
+# A play without an exact start (its passage began after a quiet intro, below the silence
+# threshold) is continued by a part whose exact position puts the song start at most this long
+# before that play's passage began (Sense: a ~26 s quiet intro, 2026-12-18).
+QUIET_INTRO_MAX_SECONDS = 60.0
 CONTINUATION_PATIENCE_LOOKUPS = 5
 POSITION_LEAD_FACTOR = 2
 POSITION_RIVAL_SECONDS = 5
@@ -1388,6 +1392,9 @@ class RecognitionEngine:
         # the last play's distrusted AudD song start (track id, stream seconds): a part after a
         # quiet moment that agrees with it shows that it was right (Sense's quiet intro)
         self._last_doubted: tuple[int, float] | None = None
+        # the last play when its song start was not exact: (track id, stream seconds its passage
+        # opened); a part after a quiet moment may show it began in a quiet intro
+        self._last_inexact: tuple[int, float] | None = None
         self.last_close_at = 0.0  # stream seconds when the last passage closed
         # a length measured at a gap, kept until the next passage shows the gap was not a quiet
         # moment inside the same song (Hard Day's 0:25 noted 22.6 and 18.8 s, 2026-11-21)
@@ -1655,6 +1662,11 @@ class RecognitionEngine:
             and not passage.song_start_exact
             else None
         )
+        self._last_inexact = (
+            (passage.track_id, passage.opened_at)
+            if passage.track_id is not None and not passage.song_start_exact
+            else None
+        )
         self.logger.info(
             "Track boundary: %.1f dBFS for %.1fs; passage %s closed after %.0fs (%s)",
             level,
@@ -1842,6 +1854,7 @@ class RecognitionEngine:
             else (passage.id, passage.started_wall, passage.track_id)
         )
         self._last_doubted = None
+        self._last_inexact = None
         self.logger.info(
             "Track boundary (no gap): %s should have ended at %.0fs; passage %s closed after %.0fs",
             describe(passage.metadata),
@@ -2291,6 +2304,26 @@ class RecognitionEngine:
             and abs(passage.opened_at + start - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
         )
 
+    def _began_in_quiet_intro(
+        self, passage: Passage, track_id: int | None, start: float | None
+    ) -> bool:
+        """Return whether an exact song start puts the inexact play before the gap in its intro."""
+        inexact = self._last_inexact
+        if (
+            start is None
+            or inexact is None
+            or inexact[0] != track_id
+            or not passage.after_gap
+            or passage.opened_at - self.last_close_at > REJOIN_MAX_SILENCE_SECONDS
+        ):
+            return False
+        began = passage.opened_at + start  # where this part puts the song start
+        return (
+            inexact[1] - QUIET_INTRO_MAX_SECONDS
+            <= began
+            <= inexact[1] + CONTINUATION_TOLERANCE_SECONDS
+        )
+
     def _continuation_start(
         self,
         passage: Passage,
@@ -2405,10 +2438,17 @@ class RecognitionEngine:
         # or the start a distrusted timecode gave before the gap (a quiet intro; Sense live,
         # 2026-12-18: the local hit after the quiet moment put the start where Shazam had)
         as_doubted = self._agrees_with_doubted(passage, track_id, start)
-        if as_doubted or (
-            agreeing is not None
-            and start is not None
-            and abs(start - agreeing) <= CONTINUATION_TOLERANCE_SECONDS
+        # or an exact position that puts the song start in a quiet intro just before a play
+        # without an exact start (Sense, 2026-12-18: the first part was a local hit too)
+        in_intro = exact and self._began_in_quiet_intro(passage, track_id, start)
+        if (
+            as_doubted
+            or in_intro
+            or (
+                agreeing is not None
+                and start is not None
+                and abs(start - agreeing) <= CONTINUATION_TOLERANCE_SECONDS
+            )
         ):
             assert start is not None  # both checks need it
             self.logger.info(
@@ -2416,7 +2456,11 @@ class RecognitionEngine:
                 "passage%s) (passage %s)",
                 describe(metadata),
                 -start,
-                ", as the timecode before the gap said" if as_doubted else "",
+                ", as the timecode before the gap said"
+                if as_doubted
+                else ", so the play before the gap began in its quiet intro"
+                if in_intro
+                else "",
                 passage.short_id,
             )
             self._join_last_entry(passage, track_id)

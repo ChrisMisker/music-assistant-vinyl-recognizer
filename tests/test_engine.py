@@ -2413,6 +2413,31 @@ async def test_a_local_hit_after_a_quiet_intro_and_a_quiet_moment_is_one_play(
     assert len(records) == 1  # one history entry
 
 
+async def test_a_local_part_in_a_quiet_intro_then_a_quiet_moment_is_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Sense live, 2026-12-18 08:33): both parts were local hits; the first inexact."""
+    caplog.set_level(logging.INFO)
+    # the second answer has no timecode: that play of the intro part is learned without a start
+    h = make_harness(durations={1: 300}, audd_script=[PLAYING, PLAYING, metadata_for(1)])
+    await h.play(1, 70, start=60)  # learned earlier: the middle of the song, exact start
+    await h.quiet(SIDE_END)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    await h.play(1, 30, start=20)  # learned earlier: the part after the quiet intro, no start
+    await h.quiet(SIDE_END)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    h.plays.clear()
+    await h.play(1, 30, start=20)  # local, assumed to start with the passage (not exact)
+    await h.quiet(QUIET_MOMENT)
+    await h.play(1, 50, start=50 + QUIET_MOMENT)  # local from the positioned middle
+    await h.quiet(GAP)
+    assert messages(caplog, "the play before the gap began in its quiet intro")
+    records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
+    assert len(records) == 1  # one history entry
+
+
 async def test_the_same_song_from_the_start_again_is_a_new_play(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
