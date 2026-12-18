@@ -2293,6 +2293,20 @@ class RecognitionEngine:
         except Exception:
             self.logger.exception("Could not drop a track's length (passage %s)", short_id)
 
+    def _agrees_with_doubted(
+        self, passage: Passage, track_id: int | None, start: float | None
+    ) -> bool:
+        """Return whether a song start agrees with the distrusted one of the play before the gap."""
+        doubted = self._last_doubted
+        return (
+            start is not None
+            and doubted is not None
+            and doubted[0] == track_id
+            and passage.after_gap
+            and passage.opened_at - self.last_close_at <= REJOIN_MAX_SILENCE_SECONDS
+            and abs(passage.opened_at + start - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
+        )
+
     def _continuation_start(
         self,
         passage: Passage,
@@ -2404,16 +2418,21 @@ class RecognitionEngine:
         # the agreement itself shows the song went on (Sense's second quiet moment lasted ~13 s,
         # 2026-12-17, and became a second history entry), as for a service's timecode.
         agreeing = self._continuation_start(passage, track_id, REJOIN_MAX_SILENCE_SECONDS)
-        if (
+        # or the start a distrusted timecode gave before the gap (a quiet intro; Sense live,
+        # 2026-12-18: the local hit after the quiet moment put the start where Shazam had)
+        as_doubted = self._agrees_with_doubted(passage, track_id, start)
+        if as_doubted or (
             agreeing is not None
             and start is not None
             and abs(start - agreeing) <= CONTINUATION_TOLERANCE_SECONDS
         ):
+            assert start is not None  # both checks need it
             self.logger.info(
                 "%s continues the play before the gap (song started %.0fs before this "
-                "passage) (passage %s)",
+                "passage%s) (passage %s)",
                 describe(metadata),
                 -start,
+                ", as the timecode before the gap said" if as_doubted else "",
                 passage.short_id,
             )
             self._join_last_entry(passage, track_id)

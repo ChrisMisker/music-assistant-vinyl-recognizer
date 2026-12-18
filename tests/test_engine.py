@@ -2371,6 +2371,27 @@ async def test_a_quiet_intro_and_a_quiet_moment_are_one_play(
     assert {p.passage_id for p in parts} == {records[1].passage_id}
 
 
+async def test_a_local_hit_after_a_quiet_intro_and_a_quiet_moment_is_one_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Sense live, 2026-12-18): the part after the quiet moment was recognized locally."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(1, 70, start=60)  # learned earlier: the middle of the song, exact start
+    await h.quiet(SIDE_END)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    h.plays.clear()
+    await h.play(1, 30, start=20)  # a quiet intro: the passage opened 20 s into the song
+    assert messages(caplog, "probably another edit's timecode")
+    await h.quiet(QUIET_MOMENT)
+    await h.play(1, 50, start=50 + QUIET_MOMENT)  # recognized locally from the learned middle
+    await h.quiet(GAP)
+    assert messages(caplog, "continues the play before the gap")
+    records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
+    assert len(records) == 1  # one history entry
+
+
 async def test_the_same_song_from_the_start_again_is_a_new_play(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
