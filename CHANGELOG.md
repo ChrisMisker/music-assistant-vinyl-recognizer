@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
 ## 0.2.0 (2026-12-20)
 
 **Just put a record on. It does the rest.** This release teaches the provider to work out *which record* is

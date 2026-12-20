@@ -47,7 +47,7 @@ COVER_ART = "https://coverartarchive.org/release/{mbid}/front-500"
 # the vinyl edition has none, 2026-12-17); 404 when no edition has one
 GROUP_COVER_ART = "https://coverartarchive.org/release-group/{mbid}/front-500"
 USER_AGENT = (
-    "VinylRecognizer/0.2 ( https://github.com/ChrisMisker/music-assistant-vinyl-recognizer )"
+    "VinylRecognizer/0.3 ( https://github.com/ChrisMisker/music-assistant-vinyl-recognizer )"
 )
 MIN_INTERVAL_SECONDS = 1.1  # MusicBrainz: at most one request a second per client
 BUSY_PAUSE_SECONDS = 5.0  # after a 503 (rate limited or busy)
