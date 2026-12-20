@@ -20,8 +20,8 @@ click, but you don't have to.
 
 ## What's new in 0.2.1
 
-**24-bit line-ins are recognized.** A Sendspin source sends 24-bit audio by default, and since Music Assistant 2.11
-it reaches the provider that way: such a source got no recognition at all, now it works (also at 96 kHz).
+**24-bit line-ins are recognized.** Since Music Assistant 2.11 a line-in playing on a player outside Sendspin reaches
+the provider in its own format, often 24-bit: such a source got no recognition at all, now it works (also at 96 kHz).
 
 ## What's new in 0.2
 

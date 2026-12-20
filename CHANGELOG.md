@@ -2,9 +2,10 @@
 
 ## 0.2.1 (unreleased)
 
-**24-bit line-ins are recognized.** Since Music Assistant 2.11 a line-in reaches the provider in the format the
-source sends, and a Sendspin source sends 24-bit audio by default. Such a source got no recognition at all
-(the log said `unsupported PCM … 24-bit`); now it works like any other, also at 96 kHz.
+**24-bit line-ins are recognized.** Since Music Assistant 2.11 a line-in that plays on a player outside Sendspin
+reaches the provider in the format the source sends, often 24-bit (the default of a Sendspin source). Such a source
+got no recognition at all (the log said `unsupported PCM … 24-bit`); now it works like any other, also at 96 kHz.
+Playing on Sendspin players was not affected: Music Assistant hands the provider 32-bit audio there.
 
 - Nothing to set up: after the update, the next record you play is recognized.
 - At 96 kHz the sample sent to the recognition service is reduced to 48 kHz, so it is no bigger than before.
