@@ -1676,10 +1676,12 @@ class RecognitionEngine:
             and not passage.song_start_exact
             else None
         )
-        # a play of several parts keeps where its first part began (a quiet intro is before it)
+        # a play of several parts keeps where its first part began (a quiet intro is before it);
+        # an unidentified part in between (a quiet stretch) keeps it too, as last_play (Going Home,
+        # 2026-12-16: a 14 s unidentified passage inside the song)
         chain = self._last_chain
         self._last_chain = (
-            None
+            chain
             if passage.track_id is None
             else (passage.track_id, chain[1], passage.song_start_exact)
             if passage.continues is not None and chain is not None and chain[0] == passage.track_id
@@ -2316,8 +2318,9 @@ class RecognitionEngine:
 
         The same play (one history entry): the same song after at most REJOIN_MAX_SILENCE_SECONDS
         of silence, its song start no later than the play's (not played again from the start)
-        and at most QUIET_INTRO_MAX_SECONDS before the play's first part (a quiet intro below
-        the silence threshold: Sense, 2026-12-17/20). Whether its own position is trusted is
+        and no earlier either, unless the play's start was only assumed: then at most
+        QUIET_INTRO_MAX_SECONDS before its first part (a quiet intro below the silence threshold:
+        Sense, 2026-12-17/20). Whether its own position is trusted is
         the caller's: see Continuation.
         """
         last, chain = self.last_play, self._last_chain
@@ -2338,7 +2341,13 @@ class RecognitionEngine:
             and doubted[0] == track_id
             and abs(began - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
         )
-        earliest = min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
+        # a quiet intro only explains an earlier start when the play's start was assumed; after an
+        # exact one an earlier start is a needle moved on (Foreigner Suite, 2026-11-20): a new play
+        earliest = (
+            last[1] - CONTINUATION_TOLERANCE_SECONDS
+            if chain[2]
+            else min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
+        )
         if not as_doubted and not earliest <= began <= last[1] + CONTINUATION_TOLERANCE_SECONDS:
             return None
         return Continuation(
