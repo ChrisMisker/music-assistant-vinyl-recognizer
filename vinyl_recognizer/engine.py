@@ -2318,9 +2318,8 @@ class RecognitionEngine:
 
         The same play (one history entry): the same song after at most REJOIN_MAX_SILENCE_SECONDS
         of silence, its song start no later than the play's (not played again from the start)
-        and no earlier either, unless the play's start was only assumed: then at most
-        QUIET_INTRO_MAX_SECONDS before its first part (a quiet intro below the silence threshold:
-        Sense, 2026-12-17/20). Whether its own position is trusted is
+        and at most QUIET_INTRO_MAX_SECONDS before its first part (a quiet intro below the
+        silence threshold: Sense, 2026-12-17/20). Whether its own position is trusted is
         the caller's: see Continuation.
         """
         last, chain = self.last_play, self._last_chain
@@ -2341,13 +2340,10 @@ class RecognitionEngine:
             and doubted[0] == track_id
             and abs(began - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
         )
-        # a quiet intro only explains an earlier start when the play's start was assumed; after an
-        # exact one an earlier start is a needle moved on (Foreigner Suite, 2026-11-20): a new play
-        earliest = (
-            last[1] - CONTINUATION_TOLERANCE_SECONDS
-            if chain[2]
-            else min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
-        )
+        # also after an "exact" start: a service's edit without the quiet intro puts it there
+        # (Sense, 2026-12-17: Shazam placed the first part 32 s late). A needle moved on within
+        # the song (Foreigner Suite, 2026-11-20: 40 s on after 13 s) is then the same play too.
+        earliest = min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
         if not as_doubted and not earliest <= began <= last[1] + CONTINUATION_TOLERANCE_SECONDS:
             return None
         return Continuation(
