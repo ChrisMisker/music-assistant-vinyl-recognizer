@@ -1,61 +1,42 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-20)
 
-- **The record that plays is guessed, also without Discogs.** Playing a record that is not in your Discogs collection
-  or among your own records (or using no Discogs at all)? After two recognized tracks in a row, the provider looks up
-  records with those tracks one after the other on a side: on Discogs with your token, otherwise on MusicBrainz (free,
-  no account). While these candidates agree, the next track is shown the moment it starts, as with your own records;
-  the album and cover appear once one candidate is left (or for the most common one). A guessed track is always
-  confirmed by a recognition before it is learned, and after three tracks on the only candidate left the guess is
-  trusted. In a test on 182 real listening sequences, two tracks found the right album in about 7 of 10 cases with
-  Discogs and 5 of 10 with MusicBrainz.
-  **Privacy:** for tracks that are on none of your records, the **titles** go to the Discogs search (the **artist**
-  too, in a second request, only when the titles alone find no record with them in a row), or without a token
-  **artist and title** go to MusicBrainz; never audio. At most one search a minute and 12 an hour,
-  plus reading the tracklists of the best few records. Nothing is added to your collection. Turn it off with the
-  advanced setting *Guess records that are not in your collection*. MusicBrainz is asked through Music Assistant's
-  own MusicBrainz connection (its mirror and cache, so it is quick); only when that is not available, musicbrainz.org
-  directly.
-- **Keep a guessed record.** While a record is being guessed, the *Played* page shows it at the top ("Probably this
-  one", or "One of these records" with the next track each expects). *This is it* tells the provider which one plays.
-  *Save as my record* keeps it under *My records* with its tracklist, so it is known next time. With your Discogs token,
-  *Add to Discogs…* lists its vinyl pressings: pick yours and it is added to your Discogs collection (the
-  "Uncategorized" folder). Tracks already played move to the saved or added record. The card stays until another
-  record plays (people don't watch the page all the time); close it with ✕ if you like (the guess goes on). **This is the only time the
-  provider writes to your Discogs account, and only when you press the button.**
-- **Track lengths on *My records*.** Each track of a record now shows its length: the record's own (from Discogs or
-  as you entered it), else the length measured on your turntable (marked ≈), else the recognition service's (marked ?,
-  it can be another edit of the song). Hover a mark to see where a length comes from.
-- **Add a record without typing its tracklist.** On *My records* → *Add a record*, type the artist and album title
-  and press *Fill in*: the tracklist with lengths, the year and the cover come from MusicBrainz (free, no account),
-  vinyl editions first; when there are more editions, pick yours from the list (year, country, format, label and
-  catalogue number). Or type the **barcode** from the sleeve, paste a MusicBrainz address, or (with your Discogs
-  token) a Discogs address of the exact pressing. Check it and save. This sends one or two requests with what you
-  typed or pasted, only when you press the button or pick an edition. A vinyl edition without a cover scan of its
-  own gets the album's cover (for a guessed record too). *Fill in* also works when you *Edit* a record you saved
-  earlier, e.g. to give it a cover.
-- **A song with a quiet moment is one play.** A quiet passage inside a song (or a quiet intro followed by one) used
-  to split it into two or three entries on the *Played* page, each starting at the beginning of the song. When the
-  music comes back within 20 seconds, at the spot the first part implies (named by the service or recognized
-  locally), it now counts as the same play: one entry that grows, and *Forget* removes all its parts. The same goes
-  for a song that plays on past the length the service gave (another edit): one entry, not two. Playing the song again from the start is still a new play.
-- **A title with another subtitle still finds your record's track.** Shazam's "Going Home: Theme Of The Local Hero"
-  is Discogs' "Going Home (Theme From The Local Hero)": by the same act, with lengths that agree within 15 seconds, a
-  title that differs only after ":", "(", "[" or " - " now counts as the same track, so it gets its place on the record.
-- **Artists credited with commas.** Discogs' "Bing Crosby, David Bowie" and Shazam's "Bing Crosby & David Bowie"
-  are now the same act, so such tracks find their record (two duets on a Christmas compilation found none).
-- **Learned under your record's name.** When a service adds something to a title that your record does not have
-  (Shazam named the piano intro of "Another Love" "Another Love (Instrumental Version)"), the track is now learned as
-  the record names it; the service's name still leads to it. If the record's name was learned before, the two become
-  one track.
-- **Fixed: a track that runs into the next without a pause was missing from *Played*.** When a track ended at its
-  known length and the next one followed without silence, the first never appeared in the play history (it was
-  recognized and learned, only not listed). It is listed now.
-- ***Forget play* removes the play from *Played*.** Until now it only forgot what the play taught, and a play that
-  taught nothing (e.g. a service's wrong name for a few seconds of applause) could not be removed at all.
-- **Find the record when linking a track.** *Link* now has a search field instead of a long list: type any part of
-  the artist or title ("vile", "philad") and pick from the suggestions with the mouse or the arrow keys and Enter.
+**Just put a record on. It does the rest.** This release teaches the provider to work out *which record* is
+spinning, also one you never told it about, and to keep your *Played* page tidy. Discogs and saving your records make
+it even better, but nothing has to be set up.
+
+- **It guesses the record, with or without Discogs.** Two recognized tracks in a row are enough: the provider looks up
+  records that have them one after the other (on Discogs with your token, otherwise free on MusicBrainz) and from then
+  on shows each next track the moment it starts, with the album and cover once one record is left. A guessed track is
+  always confirmed by a recognition before it is learned. In a test on 182 real listening sequences, two tracks found
+  the right album in about 7 of 10 cases with Discogs and 5 of 10 with MusicBrainz.
+- **Keep the record in one click.** While a record is guessed, *Played* shows it at the top. *This is it* confirms it,
+  *Save as my record* keeps it under *My records* with its tracklist, and with a Discogs token *Add to Discogs…* lists
+  its vinyl pressings: pick yours and it is added to your collection. Tracks already played move to it. Close the card
+  with ✕ if you like; the guess goes on.
+- **Add a record without typing it.** *My records* → *Add a record* → *Fill in*: the tracklist, lengths, year and
+  cover come from MusicBrainz (pick your edition, or type the barcode from the sleeve), or from a Discogs address of
+  your pressing. Also when you *Edit* a saved record, e.g. to give it a cover. An edition without a cover scan gets the
+  album's cover.
+- **Track lengths on *My records*:** the record's own, else the one measured on your turntable (≈), else the
+  service's (?).
+- **One song, one play.** A song with a quiet moment or a quiet intro, or one that plays on past the length the
+  service gave, is now one entry on *Played* instead of two or three. Playing it again from the start is still a new
+  play.
+- **Better names on your records.** A title with another subtitle ("Going Home: Theme Of The Local Hero") still finds
+  your record's track, artists credited with commas ("Bing Crosby, David Bowie") match, and a track is learned under
+  your record's name rather than the service's ("Another Love (Instrumental Version)").
+- **Fixed:** a track that ran into the next without a pause was missing from *Played*. *Forget play* now also
+  removes the play from *Played*, including one that taught nothing (a wrong name for a few seconds of applause).
+- *Link* has a search field: type part of the artist or title and pick a suggestion.
+
+**Privacy:** to guess a record, the **titles** of tracks that are on none of your records go to the Discogs search
+(the **artist** too, only when the titles alone find nothing), or without a token **artist and title** go to
+MusicBrainz, through Music Assistant's own MusicBrainz connection. Never audio; at most one search a minute and 12 an
+hour. *Fill in* sends what you typed or pasted, only when you press it. *Add to Discogs* is the only write to your
+Discogs account, only on the button. Turn guessing off with the advanced setting *Guess records that are not in your
+collection*.
 
 ## 0.1.2 (2026-12-14)
 

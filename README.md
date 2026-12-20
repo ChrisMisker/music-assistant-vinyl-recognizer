@@ -20,13 +20,17 @@ click, but you don't have to.
 
 ## What's new in 0.2
 
+**Just put a record on. It does the rest.** Discogs and saving your records make it even better, but nothing has to
+be set up.
+
 - **It figures out the record, also one that is not in your collection.** Two tracks in, it knows which record is
   spinning (on Discogs, or free on MusicBrainz), shows each next track the moment it starts, and offers to keep the
   record: *Save as my record*, or *Add to Discogs…* with your own pressing.
 - **Add a record without typing it:** *Fill in* reads the tracklist from MusicBrainz (pick your edition, or type the
   barcode) or from a Discogs address. *My records* now shows each track's length.
-- **Fewer loose ends in *Played*:** a song with a quiet moment is one play, a track that runs into the next without a
-  pause is listed, and a title with another subtitle still finds its place on your record.
+- **Fewer loose ends in *Played*:** a song with a quiet moment or a quiet intro is one play, a track that runs into
+  the next without a pause is listed, *Forget play* removes any play, and a title with another subtitle still finds
+  its place on your record.
 
 ## Why this recognizer
 
@@ -195,8 +199,9 @@ What is **sent**, and to whom:
   one or two requests), plus the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
   MusicBrainz is asked through Music Assistant's own MusicBrainz connection (Music Assistant's MusicBrainz mirror,
   with its cache); only when that is not available, musicbrainz.org directly.
-- **Add to Discogs** (with a token): adds the pressing you pick to your Discogs collection. The only write to your
-  Discogs account, only when you press the button.
+- **Add to Discogs** (with a token): opening it asks Discogs for the album's vinyl pressings (a few requests); the
+  pressing you pick is added to your Discogs collection. The only write to your Discogs account, only when you press
+  the button.
 - **Fill in on the page**: *Add a record* → *Fill in* looks the record up on MusicBrainz (the artist and album
   you typed, a barcode, or a pasted address; as above, through Music Assistant's MusicBrainz) or, for a pasted Discogs
   address and with a token, on Discogs. One or two requests, only when you press it or pick another edition.
@@ -216,11 +221,11 @@ What is **stored**, only on your Music Assistant server (in the provider's data 
   collection's releases and tracklists (deleted when you remove the Discogs token, and records
   you no longer own are removed). When a track shown from your collection could not be confirmed,
   the fingerprints of that one play are kept until it plays again. Records you enter yourself on
-  the provider's page are stored here too and never sent anywhere (one you later add to Discogs is
-  merged into the Discogs copy).
+  the provider's page, or keep from a guess with *Save as my record*, are stored here too and never sent anywhere
+  (one you later add to Discogs is merged into the Discogs copy).
 - In the same database, **what you played**: per track or stretch of music, when it played, on
   which input, what was shown and how it was recognized. It is kept for **one year** and shown
-  only on the provider's page.
+  only on the provider's page; *Forget play* removes a play from it, with what that play taught.
 - `speed_calibration.json` (AudD only) and `noise_floor.json`: a few numbers per source, no audio.
 - Debug options (off by default) keep samples or recordings for troubleshooting; they stay on
   your server and are deleted automatically.
