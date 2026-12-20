@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .fingerprints import s24le_to_float
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -60,7 +62,7 @@ LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 def pcm_to_s16_interleaved(pcm: bytes, fmt: PcmFormat) -> bytes:
-    """Convert explicit little-endian PCM (s16le/f32le/s32le) to interleaved s16le."""
+    """Convert explicit little-endian PCM (s16le/f32le/s24le/s32le) to interleaved s16le."""
     content_type = fmt.content_type.removeprefix("pcm_")
     usable = len(pcm) - len(pcm) % (fmt.sample_width * fmt.channels)
     if content_type == "s16le" and fmt.sample_width == 2:
@@ -70,6 +72,8 @@ def pcm_to_s16_interleaved(pcm: bytes, fmt: PcmFormat) -> bytes:
         scaled = np.rint(data.astype(np.float64) * 32767.0)
     elif content_type == "s32le" and fmt.sample_width == 4:
         scaled = np.rint(np.frombuffer(pcm[:usable], dtype="<i4") / 65536.0)
+    elif content_type == "s24le" and fmt.sample_width == 3:
+        scaled = np.rint(s24le_to_float(pcm[:usable]).astype(np.float64) * 32768.0)
     else:
         msg = f"Unsupported PCM format: {fmt.content_type} / {fmt.sample_width * 8}-bit"
         raise ValueError(msg)

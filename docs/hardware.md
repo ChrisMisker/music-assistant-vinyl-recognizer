@@ -68,6 +68,8 @@ an ESP32 with an I2S ADC board for an analog line input. Not tested by the devel
   quiet.
 - **No clipping.** A clipped signal still gets recognized, but less reliably; set the input level
   so loud passages stay below full scale.
+- **Any common audio format works:** 16-, 24- or 32-bit, at 44.1, 48 or 96 kHz. On a Sendspin
+  player the provider gets 32-bit audio; on other players the format the source sends.
 - **One player change restarts the session.** The sample rate follows the player you listen on;
   switching players starts a new analysis session. That is normal: the track is recognized again
   within seconds.
