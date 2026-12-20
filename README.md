@@ -18,6 +18,11 @@ click, but you don't have to.
 >
 > **It requires Music Assistant 2.11 or later.**
 
+## What's new in 0.2.1
+
+**24-bit line-ins are recognized.** A Sendspin source sends 24-bit audio by default, and since Music Assistant 2.11
+it reaches the provider that way: such a source got no recognition at all, now it works (also at 96 kHz).
+
 ## What's new in 0.2
 
 **Just put a record on. It does the rest.** Discogs and saving your records make it even better, but nothing has to

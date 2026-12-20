@@ -8,6 +8,9 @@ this after installing). Measures, on 12 s of synthetic music in the real Sendspi
 (48 kHz, 2 ch, f32le):
 
 - fingerprint 1/16 (lookups after 30 s, learning) and 1/4 (fast start), resampling included;
+- the same 1/16 fingerprint and the AudD sample of a 96 kHz 24-bit line-in (the heaviest format
+  MA may send since 2.11), and the level of one 1 s block in both formats: that runs on MA's
+  event loop for every block;
 - the AudD sample (WAV encoding with a speed correction);
 - the Shazam signature of that sample (shazamio_core, computed locally; skipped if not installed);
 - the longest time a 1 ms ticker thread waited for the GIL during that work (automatic garbage
@@ -55,6 +58,10 @@ BUDGETS_MS = {
     "fingerprint 1/16": 900.0,
     "fingerprint 1/4": 900.0,
     "audd sample": 150.0,
+    "fp 1/16 96k s24": 1800.0,  # twice the samples to resample; first measured 2026-12-20
+    "audd 96k s24": 300.0,
+    "level 1 s": 20.0,  # on MA's event loop, per block
+    "level 1 s 96k s24": 20.0,
     "shazam signature": 500.0,  # async (Rust): it must not hold the GIL, see "gil wait"
     "lookup": 300.0,  # median
     "gil wait": 50.0,
@@ -85,18 +92,18 @@ def _version(base: str) -> str:
         return "?"
 
 
-def synthetic_music(seconds: float, seed: int = 0) -> bytes:
+def synthetic_music(seconds: float, seed: int = 0, rate: int = RATE) -> np.ndarray:
     """
-    Return deterministic music-like audio as 48 kHz stereo f32le.
+    Return deterministic music-like audio as stereo floats (frames x 2) at ``rate``.
 
     Chords that change every 0.5 s with harmonics, a decaying envelope per note and a little
     noise, so Panako finds about as many peaks as in real music (pure noise gives more).
     """
     rng = np.random.default_rng(seed)
-    n = int(seconds * RATE)
-    t = np.arange(n) / RATE
+    n = int(seconds * rate)
+    t = np.arange(n) / rate
     out = np.zeros(n)
-    step = RATE // 2
+    step = rate // 2
     for start in range(0, n, step):
         seg = slice(start, min(n, start + step))
         local = t[seg] - t[start]
@@ -107,8 +114,14 @@ def synthetic_music(seconds: float, seed: int = 0) -> bytes:
                 out[seg] += envelope * np.sin(2 * np.pi * f0 * harmonic * local) / harmonic
     out += rng.normal(0, 0.02, n)
     out *= 0.25 / np.max(np.abs(out))
-    stereo = np.repeat(out.astype("<f4")[:, None], 2, axis=1)
-    return stereo.tobytes()
+    return np.repeat(out[:, None], 2, axis=1)
+
+
+def as_s24le(stereo: np.ndarray) -> bytes:
+    """Encode floats as packed little-endian 24-bit PCM (3 bytes a sample)."""
+    ints = np.rint(stereo.reshape(-1) * 8388607).astype("<i4")
+    packed: bytes = ints.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+    return packed
 
 
 class GilTicker:
@@ -194,6 +207,24 @@ def stored_windows(path: Path, count: int) -> list[dict[str, list[int]]]:
         return queries
 
 
+def measure_line_in(
+    fingerprints: Any, results: dict[str, Any], hashes: dict[str, int], pcm: bytes, fmt: Any
+) -> None:
+    """Time a 96 kHz 24-bit line-in window and the per-block level in both formats."""
+    hi_fmt = fingerprints.PcmFormat(
+        sample_rate=96000, channels=2, sample_width=3, content_type="s24le"
+    )
+    hi_pcm = as_s24le(synthetic_music(WINDOW_SECONDS, rate=96000))
+    results["fp 1/16 96k s24"] = timed(
+        partial(fingerprints.fingerprint_window, hi_pcm, hi_fmt, 16), RUNS
+    )
+    hashes["fp 1/16 96k s24"] = len(fingerprints.fingerprint_window(hi_pcm, hi_fmt, 16))
+    results["audd 96k s24"] = timed(lambda: fingerprints.pcm_to_wav(hi_pcm, hi_fmt, -1.5), RUNS)
+    block, hi_block = pcm[: fmt.bytes_per_second], hi_pcm[: hi_fmt.bytes_per_second]
+    results["level 1 s"] = timed(partial(fingerprints.pcm_dbfs, block, fmt), RUNS * 4)
+    results["level 1 s 96k s24"] = timed(partial(fingerprints.pcm_dbfs, hi_block, hi_fmt), RUNS * 4)
+
+
 def main() -> int:
     """Run the measurements and print them."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -204,7 +235,7 @@ def main() -> int:
 
     fingerprints, database, version = _package()
     fmt = fingerprints.PcmFormat(sample_rate=RATE, channels=2, sample_width=4, content_type="f32le")
-    pcm = synthetic_music(WINDOW_SECONDS)
+    pcm = synthetic_music(WINDOW_SECONDS).astype("<f4").tobytes()
     results: dict[str, Any] = {"provider": version, "python": sys.version.split()[0]}
 
     start = time.perf_counter()
@@ -224,6 +255,7 @@ def main() -> int:
             results[name] = timed(partial(fingerprints.fingerprint_window, pcm, fmt, divisor), RUNS)
             hashes[name] = len(fingerprints.fingerprint_window(pcm, fmt, divisor))
         results["audd sample"] = timed(lambda: fingerprints.pcm_to_wav(pcm, fmt, -1.5), RUNS)
+        measure_line_in(fingerprints, results, hashes, pcm, fmt)
         wav = fingerprints.pcm_to_wav(pcm, fmt, 0.0)
         try:
             from shazamio_core import Recognizer, SearchParams  # noqa: PLC0415
