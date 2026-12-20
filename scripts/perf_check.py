@@ -58,8 +58,9 @@ BUDGETS_MS = {
     "fingerprint 1/16": 900.0,
     "fingerprint 1/4": 900.0,
     "audd sample": 150.0,
-    "fp 1/16 96k s24": 1800.0,  # twice the samples to resample; first measured 2026-12-20
-    "audd 96k s24": 300.0,
+    # 96 kHz 24-bit line-in, HA Blue 2026-12-20: 591 / 219 ms, level 3.7 / 9.7 ms per block
+    "fp 1/16 96k s24": 900.0,
+    "audd 96k s24": 330.0,
     "level 1 s": 20.0,  # on MA's event loop, per block
     "level 1 s 96k s24": 20.0,
     "shazam signature": 500.0,  # async (Rust): it must not hold the GIL, see "gil wait"
@@ -208,13 +209,17 @@ def stored_windows(path: Path, count: int) -> list[dict[str, list[int]]]:
 
 
 def measure_line_in(
-    fingerprints: Any, results: dict[str, Any], hashes: dict[str, int], pcm: bytes, fmt: Any
+    fingerprints: Any,
+    results: dict[str, Any],
+    hashes: dict[str, int],
+    pcm: bytes,
+    hi_pcm: bytes,
 ) -> None:
-    """Time a 96 kHz 24-bit line-in window and the per-block level in both formats."""
+    """Time a 96 kHz 24-bit line-in window (hi_pcm) and the per-block level in both formats."""
+    fmt = fingerprints.PcmFormat(sample_rate=RATE, channels=2, sample_width=4, content_type="f32le")
     hi_fmt = fingerprints.PcmFormat(
         sample_rate=96000, channels=2, sample_width=3, content_type="s24le"
     )
-    hi_pcm = as_s24le(synthetic_music(WINDOW_SECONDS, rate=96000))
     results["fp 1/16 96k s24"] = timed(
         partial(fingerprints.fingerprint_window, hi_pcm, hi_fmt, 16), RUNS
     )
@@ -236,6 +241,9 @@ def main() -> int:
     fingerprints, database, version = _package()
     fmt = fingerprints.PcmFormat(sample_rate=RATE, channels=2, sample_width=4, content_type="f32le")
     pcm = synthetic_music(WINDOW_SECONDS).astype("<f4").tobytes()
+    # Made before the GIL ticker starts: packing it holds the GIL ~80 ms on the HA Blue (test
+    # setup only; the provider only reads 24-bit audio).
+    hi_pcm = as_s24le(synthetic_music(WINDOW_SECONDS, rate=96000))
     results: dict[str, Any] = {"provider": version, "python": sys.version.split()[0]}
 
     start = time.perf_counter()
@@ -255,7 +263,7 @@ def main() -> int:
             results[name] = timed(partial(fingerprints.fingerprint_window, pcm, fmt, divisor), RUNS)
             hashes[name] = len(fingerprints.fingerprint_window(pcm, fmt, divisor))
         results["audd sample"] = timed(lambda: fingerprints.pcm_to_wav(pcm, fmt, -1.5), RUNS)
-        measure_line_in(fingerprints, results, hashes, pcm, fmt)
+        measure_line_in(fingerprints, results, hashes, pcm, hi_pcm)
         wav = fingerprints.pcm_to_wav(pcm, fmt, 0.0)
         try:
             from shazamio_core import Recognizer, SearchParams  # noqa: PLC0415
