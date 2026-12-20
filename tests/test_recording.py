@@ -56,6 +56,12 @@ def test_conversion_keeps_channels_and_scales() -> None:
     assert np.frombuffer(
         pcm_to_s16_interleaved(s32, PcmFormat(RATE, 2, 4, "s32le")), dtype="<i2"
     ).tolist() == [16384, -16384]
+    s24 = b"".join(
+        v.to_bytes(3, "little", signed=True) for v in (2**22, -(2**22), 2**23 - 1, -(2**23))
+    )
+    assert np.frombuffer(
+        pcm_to_s16_interleaved(s24 + b"\x01", PcmFormat(RATE, 2, 3, "s24le")), dtype="<i2"
+    ).tolist() == [16384, -16384, 32767, -32768]
     with pytest.raises(ValueError, match="Unsupported"):
         pcm_to_s16_interleaved(b"\0" * 8, PcmFormat(RATE, 2, 4, "unknown"))
 

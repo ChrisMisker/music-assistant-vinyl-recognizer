@@ -42,6 +42,9 @@ SILENCE_FLOOR_DBFS = -120.0
 Fingerprints = dict[str, list[int]]
 
 
+MAX_SERVICE_SAMPLE_RATE = 48000  # the recognition-service sample is never sent above this
+
+
 @dataclass(frozen=True)
 class PcmFormat:
     """Explicit little-endian PCM format of a live stream."""
@@ -49,7 +52,7 @@ class PcmFormat:
     sample_rate: int
     channels: int
     sample_width: int  # bytes per sample
-    content_type: str  # e.g. "f32le", "s16le", "s32le"
+    content_type: str  # e.g. "f32le", "s16le", "s24le" (packed, 3 bytes), "s32le"
 
     @property
     def bytes_per_second(self) -> int:
@@ -72,6 +75,24 @@ class QueryMatch:
     moments: int | None = None
 
 
+def s24le_to_float(pcm: bytes) -> np.ndarray:
+    """
+    Decode packed little-endian signed 24-bit PCM (3 bytes a sample) to floats in [-1, 1).
+
+    Since Music Assistant 2.11 a line-in reaches analysis in its own format; a Sendspin source
+    sends 24-bit by default (as Music Assistant's own analysis providers decode it).
+    """
+    raw = np.frombuffer(pcm, dtype=np.uint8, count=len(pcm) - len(pcm) % 3).reshape(-1, 3)
+    value = (
+        raw[:, 0].astype(np.int32)
+        | (raw[:, 1].astype(np.int32) << 8)
+        | (raw[:, 2].astype(np.int32) << 16)
+    )
+    value = np.where(value & 0x800000, value - 0x1000000, value)
+    decoded: np.ndarray = value.astype(np.float32) / 8388608.0
+    return decoded
+
+
 def pcm_to_mono_s16(pcm: bytes, fmt: PcmFormat) -> np.ndarray:
     """
     Convert explicit little-endian PCM to mono int16 samples.
@@ -87,6 +108,8 @@ def pcm_to_mono_s16(pcm: bytes, fmt: PcmFormat) -> np.ndarray:
         ).astype(np.float32)
     elif fmt.sample_width == 4 and content_type == "s32le":
         data = np.frombuffer(pcm, dtype="<i4").astype(np.float32) / 2147483648.0
+    elif fmt.sample_width == 3 and content_type == "s24le":
+        data = s24le_to_float(pcm)
     else:
         msg = f"Unsupported PCM format: {fmt.content_type} / {fmt.sample_width * 8}-bit"
         raise ValueError(msg)
@@ -195,13 +218,17 @@ def pcm_to_wav(pcm: bytes, fmt: PcmFormat, speed_percent: float = 0.0) -> bytes:
 
     speed_percent corrects a turntable's speed for AudD, e.g. -2.0 plays the sample 2 % slower
     (AudD's fingerprints are sensitive to speed; the local fingerprints are not).
+    A line-in above 48 kHz (e.g. 96 kHz) is sent at 48 kHz: the services need no more, and the
+    upload stays the size it is for a 48 kHz source.
     """
-    mono = change_speed(pcm_to_mono_s16(pcm, fmt), speed_percent)
+    rate = min(fmt.sample_rate, MAX_SERVICE_SAMPLE_RATE)
+    mono = resample_s16(pcm_to_mono_s16(pcm, fmt), fmt.sample_rate, rate)
+    mono = change_speed(mono, speed_percent)
     out = io.BytesIO()
     with wave.open(out, "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
-        wav.setframerate(fmt.sample_rate)
+        wav.setframerate(rate)
         wav.writeframes(mono.tobytes())
     return out.getvalue()
 

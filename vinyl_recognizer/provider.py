@@ -813,7 +813,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if fmt.channels not in (1, 2) or (
             fmt.sample_width,
             fmt.content_type.removeprefix("pcm_"),
-        ) not in ((2, "s16le"), (4, "f32le"), (4, "s32le")):
+        ) not in ((2, "s16le"), (3, "s24le"), (4, "f32le"), (4, "s32le")):
             self.logger.warning(
                 "Skipping %s: unsupported PCM %s/%dch/%d-bit",
                 session_id,

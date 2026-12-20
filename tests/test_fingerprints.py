@@ -50,6 +50,37 @@ def test_s16le_and_s32le_conversion() -> None:
     assert pcm_to_mono_s16(s32, PcmFormat(44100, 2, 4, "pcm_s32le")).tolist() == [16384]
 
 
+def _s24le(values: list[int]) -> bytes:
+    return b"".join(v.to_bytes(3, "little", signed=True) for v in values)
+
+
+def test_s24le_packed_24bit_conversion() -> None:
+    """Packed 3-byte samples, as a Sendspin line-in sends them by default since MA 2.11."""
+    mono = PcmFormat(48000, 1, 3, "s24le")
+    pcm = _s24le([2**22, -(2**22), 2**23 - 1, -(2**23), 0, 1])
+    assert pcm_to_mono_s16(pcm, mono).tolist() == [16384, -16384, 32767, -32767, 0, 0]
+    stereo = PcmFormat(96000, 2, 3, "pcm_s24le")
+    pcm = _s24le([2**22, 2**22, -(2**21), -(2**21), 2**22, -(2**22)])
+    assert pcm_to_mono_s16(pcm, stereo).tolist() == [16384, -8192, 0]
+    # A chunk cut inside a sample or frame drops the leftover bytes instead of failing.
+    assert pcm_to_mono_s16(pcm + b"\x01\x02\x03\x04", stereo).tolist() == [16384, -8192, 0]
+
+
+def test_s24le_level_holes_and_channel_stats_match_the_same_audio_in_f32le() -> None:
+    rng = np.random.default_rng(3)
+    floats = rng.uniform(-0.5, 0.5, 48000 * 2)
+    floats[1000:1400] = 0.0  # 200 stereo frames of digital zeros
+    ints = np.rint(floats * 8388608).astype(np.int64)
+    s24 = PcmFormat(48000, 2, 3, "s24le")
+    f32 = PcmFormat(48000, 2, 4, "f32le")
+    pcm24 = _s24le([int(v) for v in ints])
+    pcm32 = (ints / 8388608).astype("<f4").tobytes()
+    assert np.array_equal(pcm_to_mono_s16(pcm24, s24), pcm_to_mono_s16(pcm32, f32))
+    assert pcm_dbfs(pcm24, s24) == pytest.approx(pcm_dbfs(pcm32, f32), abs=0.01)
+    assert stream_holes(pcm24, s24, 0.002) == stream_holes(pcm32, f32, 0.002)
+    assert sample_stats(pcm24, s24) == sample_stats(pcm32, f32)
+
+
 def test_32bit_is_never_guessed() -> None:
     with pytest.raises(ValueError, match="Unsupported PCM format"):
         pcm_to_mono_s16(b"\0" * 8, PcmFormat(44100, 2, 4, "unknown"))
@@ -263,3 +294,17 @@ def test_voting_moments_counts_distinct_query_positions() -> None:
     assert voting_moments(query, stored, 5) == 2
     assert voting_moments(query, stored, 69) == 1  # only "f" agrees on that offset
     assert voting_moments(query, stored, 7) == 0
+
+
+def test_service_sample_of_a_96k_line_in_is_sent_at_48k() -> None:
+    hi = PcmFormat(96000, 2, 3, "s24le")
+    tone = np.rint(np.repeat(_tone(2, rate=96000), 2) * 8388607).astype(np.int64)
+    wav = pcm_to_wav(_s24le([int(v) for v in tone]), hi)
+    with wave.open(io.BytesIO(wav)) as reader:
+        assert reader.getframerate() == 48000
+        assert reader.getnframes() == 96000
+        samples = np.frombuffer(reader.readframes(96000), dtype="<i2")
+    assert abs(int(samples[1000:-1000].max()) - int(0.5 * 32767)) <= 200
+    # 48 kHz and below keep their own rate.
+    with wave.open(io.BytesIO(pcm_to_wav(b"\0" * 400, SENDSPIN))) as reader:
+        assert reader.getframerate() == 44100

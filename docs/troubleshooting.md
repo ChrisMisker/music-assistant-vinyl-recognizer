@@ -8,6 +8,7 @@ recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (S
 | `Passage … started` | Music started after silence; a new track is being listened to. |
 | `Track boundary: … dBFS for 2.0s` | A silence gap was detected: track change, or the record ended. |
 | `Analysis started: … silence<=-44.6dBFS resume>=-34.6dBFS (automatic, noise floor -48.6 dBFS)` | The silence thresholds this session uses; `still learning: defaults` until the noise level of this source is learned. |
+| `Skipping …: unsupported PCM …` | The source sends audio in a format the provider cannot read, so it is not recognized. 16-, 24- and 32-bit PCM (integer or float, mono or stereo) are supported; please report the format in this line in an issue. |
 | `Noise floor learned: -48.6 dBFS from 5 quiet runs between music` / `Noise floor moved from …` | The noise level between tracks of this source was measured (about one record side), or changed by 1 dB or more (another turntable, preamp or volume): the thresholds follow it. |
 | `Expected end of … at 245s` | The track's length is known: learning stops a few seconds before that moment. |
 | `Track boundary (no gap): …` | The track should have ended but there was no silence (a gapless record): listening for the next track. |
