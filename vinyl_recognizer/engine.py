@@ -1104,6 +1104,20 @@ class TimelineEvidence:
 
 
 @dataclass(frozen=True)
+class Continuation:
+    """How a part after a quiet moment relates to the play before it (the same play)."""
+
+    agrees: bool  # its song start is the play's (within CONTINUATION_TOLERANCE_SECONDS)
+    as_doubted: bool  # or the one a distrusted timecode gave the play before the gap
+    play_exact: bool  # the play's song start was exact (else only assumed)
+
+    @property
+    def trusted(self) -> bool:
+        """Return whether its song start agrees with what the play already says."""
+        return self.agrees or self.as_doubted
+
+
+@dataclass(frozen=True)
 class ClosedPlay:
     """An identified passage that ended at a soft boundary (no gap): corrected later."""
 
@@ -1392,9 +1406,9 @@ class RecognitionEngine:
         # the last play's distrusted AudD song start (track id, stream seconds): a part after a
         # quiet moment that agrees with it shows that it was right (Sense's quiet intro)
         self._last_doubted: tuple[int, float] | None = None
-        # the last play when its song start was not exact: (track id, stream seconds its passage
-        # opened); a part after a quiet moment may show it began in a quiet intro
-        self._last_inexact: tuple[int, float] | None = None
+        # the last play: (track id, stream seconds its first part opened, song start exact?);
+        # a part after a quiet moment is judged against it (_continues_play)
+        self._last_chain: tuple[int, float, bool] | None = None
         self.last_close_at = 0.0  # stream seconds when the last passage closed
         # a length measured at a gap, kept until the next passage shows the gap was not a quiet
         # moment inside the same song (Hard Day's 0:25 noted 22.6 and 18.8 s, 2026-11-21)
@@ -1662,16 +1676,14 @@ class RecognitionEngine:
             and not passage.song_start_exact
             else None
         )
-        # an inexact play keeps where its first part began (a quiet intro is before that part)
-        inexact = self._last_inexact
-        self._last_inexact = (
+        # a play of several parts keeps where its first part began (a quiet intro is before it)
+        chain = self._last_chain
+        self._last_chain = (
             None
-            if passage.track_id is None or passage.song_start_exact
-            else (passage.track_id, inexact[1])
-            if passage.continues is not None
-            and inexact is not None
-            and inexact[0] == passage.track_id
-            else (passage.track_id, passage.opened_at)
+            if passage.track_id is None
+            else (passage.track_id, chain[1], passage.song_start_exact)
+            if passage.continues is not None and chain is not None and chain[0] == passage.track_id
+            else (passage.track_id, passage.opened_at, passage.song_start_exact)
         )
         self.logger.info(
             "Track boundary: %.1f dBFS for %.1fs; passage %s closed after %.0fs (%s)",
@@ -1860,7 +1872,7 @@ class RecognitionEngine:
             else (passage.id, passage.started_wall, passage.track_id)
         )
         self._last_doubted = None
-        self._last_inexact = None
+        self._last_chain = None
         self.logger.info(
             "Track boundary (no gap): %s should have ended at %.0fs; passage %s closed after %.0fs",
             describe(passage.metadata),
@@ -2296,38 +2308,59 @@ class RecognitionEngine:
         )
         return previous
 
-    def _agrees_with_doubted(
+    def _continues_play(
         self, passage: Passage, track_id: int | None, start: float | None
-    ) -> bool:
-        """Return whether a song start agrees with the distrusted one of the play before the gap."""
-        doubted = self._last_doubted
-        return (
-            start is not None
-            and doubted is not None
-            and doubted[0] == track_id
-            and passage.after_gap
-            and passage.opened_at - self.last_close_at <= REJOIN_MAX_SILENCE_SECONDS
-            and abs(passage.opened_at + start - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
-        )
+    ) -> Continuation | None:
+        """
+        Return how a part after a quiet moment relates to the play before it, or None.
 
-    def _began_in_quiet_intro(
-        self, passage: Passage, track_id: int | None, start: float | None
-    ) -> bool:
-        """Return whether an exact song start puts the inexact play before the gap in its intro."""
-        inexact = self._last_inexact
+        The same play (one history entry): the same song after at most REJOIN_MAX_SILENCE_SECONDS
+        of silence, its song start no later than the play's (not played again from the start)
+        and at most QUIET_INTRO_MAX_SECONDS before the play's first part (a quiet intro below
+        the silence threshold: Sense, 2026-12-17/20). Whether its own position is trusted is
+        the caller's: see Continuation.
+        """
+        last, chain = self.last_play, self._last_chain
         if (
             start is None
-            or inexact is None
-            or inexact[0] != track_id
+            or last is None
+            or chain is None
+            or last[0] != track_id
+            or chain[0] != track_id
             or not passage.after_gap
             or passage.opened_at - self.last_close_at > REJOIN_MAX_SILENCE_SECONDS
         ):
-            return False
+            return None
         began = passage.opened_at + start  # where this part puts the song start
-        return (
-            inexact[1] - QUIET_INTRO_MAX_SECONDS
-            <= began
-            <= inexact[1] + CONTINUATION_TOLERANCE_SECONDS
+        doubted = self._last_doubted
+        as_doubted = (
+            doubted is not None
+            and doubted[0] == track_id
+            and abs(began - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
+        )
+        earliest = min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
+        if not as_doubted and not earliest <= began <= last[1] + CONTINUATION_TOLERANCE_SECONDS:
+            return None
+        return Continuation(
+            agrees=abs(began - last[1]) <= CONTINUATION_TOLERANCE_SECONDS,
+            as_doubted=as_doubted,
+            play_exact=chain[2],
+        )
+
+    def _log_continues(
+        self, passage: Passage, metadata: dict[str, Any], start: float, found: Continuation
+    ) -> None:
+        self.logger.info(
+            "%s continues the play before the gap (song started %.0fs before this passage%s) "
+            "(passage %s)",
+            describe(metadata),
+            -start,
+            ", as the timecode before the gap said"
+            if found.as_doubted
+            else ""
+            if found.agrees
+            else ", so the play before the gap began in its quiet intro",
+            passage.short_id,
         )
 
     def _continuation_start(
@@ -2370,28 +2403,15 @@ class RecognitionEngine:
             return None, False
         start = window_end - timecode * self._passage_factor(passage)
         if passage.after_gap and start < -LOCAL_START_PRIOR_SECONDS:
-            at = passage.opened_at + start
-            doubted = self._last_doubted
-            as_doubted = (
-                doubted is not None
-                and doubted[0] == track_id
-                and abs(at - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
-            )
-            if as_doubted or (
-                self.last_play is not None
-                and self.last_play[0] == track_id
-                and abs(at - self.last_play[1]) <= CONTINUATION_TOLERANCE_SECONDS
-            ):
-                self.logger.info(
-                    "%s continues the play before the gap (song started %.0fs before this "
-                    "passage%s) (passage %s)",
-                    describe(metadata),
-                    -start,
-                    ", as the timecode before the gap said" if as_doubted else "",
-                    passage.short_id,
-                )
+            found = self._continues_play(passage, track_id, start)
+            # trusted after a play without an exact start too (Sense, 2026-12-20: Shazam placed
+            # the third part right, 26 s before where the first part's assumed start put it)
+            if found is not None and (found.trusted or not found.play_exact):
+                self._log_continues(passage, metadata, start, found)
                 self._join_last_entry(passage, track_id)
                 return start, True
+            if found is not None:
+                self._join_last_entry(passage, track_id)  # the same play; its timecode doubted
             self.logger.info(
                 "AudD places %s %.0fs before this passage began, which began after a gap: "
                 "probably another edit's timecode; assuming the song started with it (passage %s)",
@@ -2437,45 +2457,17 @@ class RecognitionEngine:
         start, exact = _local_song_start(metadata, coherence)
         track_id = coherence.track_id if coherence is not None else None
         continuation = self._continuation_start(passage, track_id)
-        # A measured position that agrees with the play before the gap needs no quick resume:
-        # the agreement itself shows the song went on (Sense's second quiet moment lasted ~13 s,
-        # 2026-12-17, and became a second history entry), as for a service's timecode.
-        agreeing = self._continuation_start(passage, track_id, REJOIN_MAX_SILENCE_SECONDS)
-        # or the start a distrusted timecode gave before the gap (a quiet intro; Sense live,
-        # 2026-12-18: the local hit after the quiet moment put the start where Shazam had)
-        as_doubted = self._agrees_with_doubted(passage, track_id, start)
-        # or an exact position that puts the song start in a quiet intro just before a play
-        # without an exact start (Sense, 2026-12-18: the first part was a local hit too)
-        in_intro = exact and self._began_in_quiet_intro(passage, track_id, start)
-        if (
-            as_doubted
-            or in_intro
-            or (
-                agreeing is not None
-                and start is not None
-                and abs(start - agreeing) <= CONTINUATION_TOLERANCE_SECONDS
-            )
-        ):
-            assert start is not None  # both checks need it
-            self.logger.info(
-                "%s continues the play before the gap (song started %.0fs before this "
-                "passage%s) (passage %s)",
-                describe(metadata),
-                -start,
-                ", as the timecode before the gap said"
-                if as_doubted
-                else ", so the play before the gap began in its quiet intro"
-                if in_intro
-                else "",
-                passage.short_id,
-            )
+        found = self._continues_play(passage, track_id, start)
+        if found is not None and (found.trusted or (exact and not found.play_exact)):
+            assert start is not None  # _continues_play needs it
+            self._log_continues(passage, metadata, start, found)
             self._join_last_entry(passage, track_id)
-            # exact only with evidence of its own: agreeing with a play whose start was only
-            # assumed keeps it assumed (Sense, 2026-12-18 18:18: a part that joined the first one
-            # took its assumed start as exact, so the next part no longer saw the quiet intro)
-            inexact = self._last_inexact
-            before_inexact = inexact is not None and inexact[0] == track_id
-            return start, exact or as_doubted or in_intro or not before_inexact
+            # exact with evidence of its own, or by agreeing with a play whose start was exact (an
+            # assumed start stays assumed: Sense, 2026-12-18 18:18)
+            return start, exact or found.as_doubted or (found.agrees and found.play_exact)
+        if found is not None:
+            # the same play, but this part's position disagrees with it: its timing as below
+            self._join_last_entry(passage, track_id)
         if (
             start is not None
             and coherence is not None

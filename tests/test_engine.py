@@ -2467,6 +2467,32 @@ async def test_a_quiet_intro_song_with_two_quiet_moments_is_one_play(
     assert len(records) == 1  # one history entry
 
 
+async def test_a_service_part_placed_in_a_quiet_intro_song_joins_the_play(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Sense live, 2026-12-20 08:30): Shazam placed part 3; its timecode was doubted."""
+    caplog.set_level(logging.INFO)
+    # the first answer has no timecode: the play of the first minute is learned without a start;
+    # the position check on today's first part finds nothing (live it had been asked before)
+    h = make_harness(durations={1: 300}, audd_script=[metadata_for(1), PLAYING, None])
+    await h.play(1, 70, start=20)
+    await h.quiet(SIDE_END)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    h.plays.clear()
+    await h.play(1, 30, start=20)  # local, assumed to start with the passage
+    await h.quiet(QUIET_MOMENT)
+    await h.play(1, 30, start=50 + QUIET_MOMENT)  # local, agrees with that assumed start
+    await h.quiet(LONG_QUIET_MOMENT)
+    # never learned: the service names it, its timecode 20 s before the first part
+    await h.play(1, 50, start=80 + QUIET_MOMENT + LONG_QUIET_MOMENT)
+    await h.quiet(GAP)
+    assert messages(caplog, "the play before the gap began in its quiet intro")
+    assert not messages(caplog, "probably another edit's timecode")
+    records = [p for p in h.plays if isinstance(p, PlayRecord) and p.track_id == 1]
+    assert len(records) == 1  # one history entry
+
+
 async def test_the_same_song_from_the_start_again_is_a_new_play(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
