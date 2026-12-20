@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 (unreleased)
+## 0.2.1 (2026-12-20)
 
 **24-bit line-ins are recognized.** Since Music Assistant 2.11 a line-in that plays on a player outside Sendspin
 reaches the provider in the format the source sends, often 24-bit (the default of a Sendspin source). Such a source
