@@ -18,6 +18,7 @@ from vinyl_recognizer.noise_floor import (
     MUSIC_ABOVE_QUIETEST_DB,
     QUIET_MUSIC_CHUNKS,
     QUIET_MUSIC_MARGIN_DB,
+    QUIETEST_RANK,
     NoiseFloor,
     load_noise_floors,
     save_noise_floor,
@@ -235,10 +236,10 @@ def test_the_start_floor_follows_the_recent_music_median() -> None:
         floor.feed(level, 1.0)
         if i % 97 == 0 or i == len(levels) - 1:
             recent = levels[max(0, i + 1 - QUIET_MUSIC_CHUNKS) : i + 1]
-            quietest = min(recent)
+            quietest = sorted(recent)[QUIETEST_RANK - 1] if len(recent) >= QUIETEST_RANK else 0.0
             music = [x for x in recent if x > quietest + MUSIC_ABOVE_QUIETEST_DB]
             expected = DEFAULT_FLOOR_DBFS
-            if len(music) >= MIN_QUIET_MUSIC_CHUNKS:
+            if len(recent) >= QUIETEST_RANK and len(music) >= MIN_QUIET_MUSIC_CHUNKS:
                 median = statistics.median(music)
                 expected = min(expected, max(median - QUIET_MUSIC_MARGIN_DB, quietest))
             assert floor.start_floor == pytest.approx(expected)
@@ -275,3 +276,10 @@ async def test_engine_logs_the_quiet_start_floor_once(
     lines = [r.getMessage() for r in caplog.records if "music is quiet" in r.getMessage()]
     assert len(lines) == 1, lines
     assert "silence <= -81.0 dBFS" in lines[0]
+
+
+def test_one_odd_quiet_chunk_does_not_set_the_quietest_level() -> None:
+    floor = NoiseFloor()
+    # a stream starting up (-107.7 dBFS), one deep chunk, then groove noise and music
+    feed(floor, [-107.7, -85.0, *[-55.0] * 40, *[-22.0] * 30])
+    assert floor.floor == DEFAULT_FLOOR_DBFS  # the groove noise is not taken for music

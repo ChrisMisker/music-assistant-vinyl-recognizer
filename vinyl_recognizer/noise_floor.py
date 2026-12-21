@@ -31,15 +31,18 @@ A quiet source before the floor is learned (GitHub issue #1, 2026-12-20: music a
 defaults took 65 % of its music for silence (at -45 dBFS music: 97 %) and found 38 % of the gaps, so
 the first sides showed Silence. Until learned, the floor is therefore no higher than the median of
 the music of the last QUIET_MUSIC_CHUNKS chunks minus QUIET_MUSIC_MARGIN_DB, and never below the
-quietest chunk of that time. Music there = chunks at least MUSIC_ABOVE_QUIETEST_DB above the quietest
-one (at least MIN_QUIET_MUSIC_CHUNKS of them): an idle source before the needle goes down must not
+quietest chunk of that time (the QUIETEST_RANK-th quietest above QUIETEST_IGNORED_DBFS: in the
+regression a single -107.7 dBFS chunk as a stream started made the groove noise "music", the floor
+-75 and AudD was asked about the run-in groove). Music there = chunks at least
+MUSIC_ABOVE_QUIETEST_DB above the quietest one (at least MIN_QUIET_MUSIC_CHUNKS of them): an idle source before the needle goes down must not
 count as music, or its own noise becomes "music" and nothing is silence any more (a first version
 took every chunk: with 2 min idle at the start, 65 % of the silence before learning was called music).
-Simulated (docs/measurements/2026-12-20-quiet-source/variants_floor.py, mode music15) on the traces,
+Simulated (docs/measurements/2026-12-20-quiet-source/variants_floor.py, mode robust3) on the traces,
 before learning, with no / 2 min idle at the start: 20 dB quieter: music taken for silence 65 % ->
-7.4 / 4.5 %, silence taken for music 0.4 / 2.0 %, gaps found 38 / 40 % -> 92 / 90 %; 10 dB quieter:
-gaps 89 / 87 % -> 95 / 91 %; original level: gaps 100 % -> 99 / 96 % (quiet records). After learning
-nothing changes. A 30 s median followed fade-outs and quiet intros down; a margin of 22 or 28 dB
+11 / 6.3 %, silence taken for music 0 / 1.4 %, gaps found 38 / 40 % -> 90 / 89 %; 10 dB quieter:
+gaps 89 / 87 % -> 95 / 92 %; original level: as the defaults (100 %, no silence taken for music)
+without idle, 98 % with 2 min idle. After learning nothing changes. (The 5th or 10th quietest
+chunk: worse on quiet sources.) A 30 s median followed fade-outs and quiet intros down; a margin of 22 or 28 dB
 was worse on one side or the other.
 """
 
@@ -74,6 +77,8 @@ QUIET_MUSIC_CHUNKS = 600  # until learned: the music of the last ~10 min sets th
 MIN_QUIET_MUSIC_CHUNKS = 30
 QUIET_MUSIC_MARGIN_DB = 25.0  # ... this far below its median, never above DEFAULT_FLOOR_DBFS
 MUSIC_ABOVE_QUIETEST_DB = 15.0  # music there: this far above the quietest chunk of that time
+QUIETEST_RANK = 3  # "quietest" = the 3rd quietest chunk: one odd chunk must not set it
+QUIETEST_IGNORED_DBFS = -100.0  # and never a near-digital-silence chunk (a stream starting up)
 LOWEST_FLOOR_DBFS = -90.0
 DROPOUT_LEVEL_DBFS = -119.0  # digital zeros (pcm_dbfs gives -120): a dropout, not groove noise
 NOISE_FLOOR_FILENAME = "noise_floor.json"
@@ -106,9 +111,9 @@ class NoiseFloor:
     def start_floor(self) -> float:
         """Return the floor used until learned: the default, lower for quiet music."""
         ordered = self._recent_sorted
-        if not ordered:
+        if len(ordered) < QUIETEST_RANK:
             return DEFAULT_FLOOR_DBFS
-        quietest = ordered[0]
+        quietest = ordered[QUIETEST_RANK - 1]
         first = bisect.bisect_right(ordered, quietest + MUSIC_ABOVE_QUIETEST_DB)
         music = len(ordered) - first
         if music < MIN_QUIET_MUSIC_CHUNKS:
@@ -138,7 +143,8 @@ class NoiseFloor:
         if level_dbfs <= DROPOUT_LEVEL_DBFS:
             self._reset_run()  # a dropout inside the run: not groove noise
             return False
-        self._remember_level(level_dbfs)
+        if level_dbfs > QUIETEST_IGNORED_DBFS:
+            self._remember_level(level_dbfs)
         music = self._music
         if len(music) >= MIN_MUSIC_CHUNKS:
             reference = statistics.median(music)
