@@ -265,14 +265,20 @@ def summarize(
     return results
 
 
-def replay(
+def replay(  # noqa: PLR0913 - replay options, all keyword-like
     folder: Path,
     fast_start: float = FAST_START_SECONDS,
     settings: tuple[str, ...] = (),
     noise_floor: str = NOISE_FLOOR,
     collection: Path | None = None,
+    *,
+    keep_log: Path | None = None,
 ) -> FolderResult:
-    """Replay one folder at low priority and summarize it (collection: with record context)."""
+    """
+    Replay one folder at low priority and summarize it (collection: with record context).
+
+    keep_log: write the replay's output there too (e.g. to count how often each rule fires).
+    """
     command = [
         sys.executable,
         str(SCRIPTS / "replay_recording.py"),
@@ -297,6 +303,9 @@ def replay(
         preexec_fn=lambda: os.nice(15),
     )
     result = FolderResult(seconds_taken=time.monotonic() - began)
+    if keep_log is not None:
+        keep_log.parent.mkdir(parents=True, exist_ok=True)
+        keep_log.write_text(done.stdout + done.stderr, encoding="utf-8")
     if done.returncode != 0:
         result.error = (done.stderr.strip().splitlines() or ["failed"])[-1]
         return result
@@ -501,6 +510,11 @@ def main() -> None:
         "database holding one, e.g. the newest fingerprints.sqlite3); saved with the tag "
         "'-discogs' and compared with the last such run (users without Discogs: run without)",
     )
+    parser.add_argument(
+        "--keep-logs",
+        action="store_true",
+        help="also save every replay's output in a folder named after the run (<run>.logs/<folder>.log)",
+    )
     args = parser.parse_args()
     tag = "" if args.noise_floor == NOISE_FLOOR else f"-set-nf{args.noise_floor}"
     tag += "" if args.fast_start == FAST_START_SECONDS else f"-fs{args.fast_start:g}"
@@ -532,17 +546,23 @@ def main() -> None:
 
     print(f"Replaying {len(folders)} folders, {args.jobs} at a time, at low priority…", flush=True)
     began = time.monotonic()
+    commit = _commit()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")  # noqa: DTZ005 - local file name
+    logs = runs / f"{stamp}-{commit}{tag}.logs" if args.keep_logs else None
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         jobs = pool.map(
             lambda folder: replay(
-                folder, args.fast_start, tuple(args.set), args.noise_floor, args.collection
+                folder,
+                args.fast_start,
+                tuple(args.set),
+                args.noise_floor,
+                args.collection,
+                keep_log=logs / f"{folder.name}.log" if logs is not None else None,
             ),
             folders,
         )
         replayed = dict(zip(folders, jobs, strict=True))
     results = {folder.name: replayed[folder] for folder in folders}
-    commit = _commit()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")  # noqa: DTZ005 - local file name
     saved = runs / f"{stamp}-{commit}{tag}.json"
     save(saved, results, commit)
 
