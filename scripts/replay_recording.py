@@ -52,6 +52,8 @@ from vinyl_recognizer.fingerprints import PcmFormat, fingerprint_window
 from vinyl_recognizer.noise_floor import MIN_RUNS, NoiseFloor
 
 SEGMENT_SUFFIXES = (".wav", ".flac")
+SHAZAM_FIRST_ATTEMPT = 12.0  # provider.SHAZAM_FIRST_ATTEMPT_SECONDS (provider.py needs MA)
+SHAZAM_CACHE = "shazam_cache.jsonl"  # next to the recording: Shazam's answers, see shazam_cache.py
 
 
 def _segment_format(path: Path) -> tuple[int, int]:
@@ -247,6 +249,7 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     options: dict[str, Any],
     *,
     collection: Path | None = None,
+    service: Any = None,
 ) -> None:
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
     if collection is not None:
@@ -274,7 +277,8 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
         gap_settings=GapSettings(),
         fingerprint=fingerprint,
         db=db,
-        audd=perfect_audd if oracle else None,  # never the real AudD
+        # never the real AudD; Shazam only with --service shazam
+        audd=service.recognize if service is not None else perfect_audd if oracle else None,
         publish=lambda metadata: _check_prediction(metadata, oracle, clock, logger),
         spawn=loop.create_task,
         logger=logger,
@@ -296,6 +300,19 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
         # this spins forever when gather is already done (2026-12-10: a regression hung 45 min)
         await asyncio.sleep(0)
     engine.close()
+    if service is not None:
+        await service.close()  # its HTTP session belongs to this event loop
+
+
+def _shazam_options(options: dict[str, Any], service: Any) -> dict[str, Any]:
+    """Return the engine options with the real Shazam (cached), as the provider sets it up."""
+    return {
+        **options,
+        "service_name": "Shazam",
+        "check_predictions": True,
+        "catalogue_length": service.apple_length,
+        "first_attempt_seconds": options.get("first_attempt_seconds", SHAZAM_FIRST_ATTEMPT),
+    }
 
 
 def _check_prediction(
@@ -411,6 +428,21 @@ def _parse_args() -> argparse.Namespace:
         help="engine option: ask the service every 30 s, max 40 (the provider does with Shazam)",
     )
     parser.add_argument(
+        "--off",
+        action="append",
+        default=[],
+        metavar="RULE",
+        help="experiment: switch one engine rule off (repeatable; --off list shows them; "
+        "see rule_switches.py)",
+    )
+    parser.add_argument(
+        "--service",
+        choices=["shazam"],
+        help="answer samples with the REAL Shazam (as the provider does by default), cached in "
+        f"<folder>/{SHAZAM_CACHE} so a rerun of the same code sends nothing new; replaces "
+        "--oracle for the service (the oracle still checks predictions when given)",
+    )
+    parser.add_argument(
         "--set",
         action="append",
         default=[],
@@ -421,7 +453,7 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _engine_options(args: argparse.Namespace, noise_floor: Any) -> dict[str, Any]:
+def _engine_options(args: argparse.Namespace, noise_floor: Any, service: Any) -> dict[str, Any]:
     """Return the engine options the command line asks for."""
     options: dict[str, Any] = {
         "postpone_audd": args.postpone_audd,
@@ -432,7 +464,7 @@ def _engine_options(args: argparse.Namespace, noise_floor: Any) -> dict[str, Any
     }
     if args.first_attempt is not None:
         options["first_attempt_seconds"] = args.first_attempt
-    return options
+    return options if service is None else _shazam_options(options, service)
 
 
 def main() -> None:
@@ -440,6 +472,7 @@ def main() -> None:
     args = _parse_args()
     for assignment in args.set:
         override_engine_constant(assignment)
+    _switch_off(args.off)
     if args.density_divisor:
         from vinyl_recognizer import engine  # noqa: PLC0415
 
@@ -456,6 +489,7 @@ def main() -> None:
     handler.setFormatter(clock)
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     began = time.monotonic()
+    service = _service(args)
     with tempfile.TemporaryDirectory() as tmp:
         for started, group in groupby(files, key=lambda p: p.name[:15]):
             group_files = list(group)
@@ -478,7 +512,7 @@ def main() -> None:
                         file=sys.stderr,
                     )
             oracle = _oracle(args.oracle, args.folder, started)
-            options = _engine_options(args, noise_floor)
+            options = _engine_options(args, noise_floor, service)
             asyncio.run(
                 _replay(
                     group_files,
@@ -487,9 +521,11 @@ def main() -> None:
                     oracle,
                     options,
                     collection=args.collection,
+                    service=service,
                 )
             )
     lines = stream.lines
+    _report_service(service)
     print(f"Replayed {len(files)} segments in {time.monotonic() - began:.0f}s", file=sys.stderr)
     if args.report:
         from vote_report import parse, report  # noqa: PLC0415
@@ -497,6 +533,36 @@ def main() -> None:
         print(report(*parse(lines)))
     else:
         print("".join(lines), end="")
+
+
+def _switch_off(names: list[str]) -> None:
+    """Switch the --off rules off (or list them and exit)."""
+    if not names:
+        return
+    import rule_switches  # noqa: PLC0415 - only for --off
+
+    if "list" in names:
+        sys.exit(rule_switches.listing())
+    for line in rule_switches.switch_off(names):
+        print(line, file=sys.stderr)
+
+
+def _service(args: argparse.Namespace) -> Any:
+    """Return the cached real Shazam for --service shazam, else None."""
+    if args.service != "shazam":
+        return None
+    from shazam_cache import CachedShazam  # noqa: PLC0415 - only for --service shazam
+
+    return CachedShazam(args.folder / SHAZAM_CACHE)
+
+
+def _report_service(service: Any) -> None:
+    """Say how many Shazam requests were really sent (with --service shazam)."""
+    if service is not None:
+        print(
+            f"Shazam: {service.asked} requests sent, {service.hits} answered from the cache",
+            file=sys.stderr,
+        )
 
 
 def _noise_floor(option: str) -> NoiseFloor | None:
