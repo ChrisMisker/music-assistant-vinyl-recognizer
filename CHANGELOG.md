@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.2 (unreleased)
+
+**Quiet turntables work from the first record.** With automatic silence detection the provider learns the noise level
+between tracks of each source, but until it had heard enough gaps (about one record side) it used thresholds made for
+a louder source. On a source with a low input level (music around -40 dBFS) much of the music was taken for silence:
+the page said *Silence* while a record played, and tracks were not recognized. Now, until the noise level is learned,
+the thresholds follow the level of the music itself (25 dB below its median over the last 10 minutes), so a quiet
+source works from the first record on. Thanks to Silther for the report (#1).
+
+- Nothing to set up. Sources at a normal level are hardly affected; once the noise level is learned, nothing changes.
+- A new log line shows when this applies: `Noise floor not learned yet and the music is quiet: …`.
+- Nothing changes in what is sent, stored or logged otherwise.
+
 ## 0.2.1 (2026-12-20)
 
 **24-bit line-ins are recognized.** Since Music Assistant 2.11 a line-in that plays on a player outside Sendspin

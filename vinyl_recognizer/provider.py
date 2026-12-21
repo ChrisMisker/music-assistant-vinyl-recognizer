@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
     from .guess import RecordFinder
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"
@@ -488,8 +488,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                     "Learns the noise level of each source between tracks (the quiet groove of a "
                     "record) and puts the silence thresholds just above it, so track changes are "
                     "found on any turntable, preamp or input level. Until about one record side "
-                    "has been heard, the default thresholds apply. Turn off to use the fixed "
-                    "thresholds below."
+                    "has been heard, the default thresholds apply, lowered for a quiet source. "
+                    "Turn off to use the fixed thresholds below."
                 ),
             ),
             # what the silence detection learned, per source (read-only; shown while it is on)
@@ -853,7 +853,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             else (
                 f"automatic, noise floor {noise_floor.learned:.1f} dBFS"
                 if noise_floor.learned is not None
-                else "automatic, still learning: defaults"
+                else "automatic, still learning: defaults, lower for quiet music"
             ),
             min_gap,
             calibration.estimate,

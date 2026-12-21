@@ -26,13 +26,24 @@ runs, real gaps mostly failed the flatness test (fades) while a flat quiet intro
 music at -13) was measured five times in a row, so a new installation's first loud record learned
 -34 instead of -48.5 dBFS and cut tracks in the middle. With a fresh learner per recording session
 (85 sessions): learned in 51 (was 15), after a median 12 min (was 22), never more than 3 dB off.
+
+A quiet source before the floor is learned (GitHub issue #1, 2026-12-20: music around -40 dBFS): the
+defaults took 65 % of its music for silence (at -45 dBFS music: 97 %) and found 38 % of the gaps, so
+the first sides showed Silence. Until learned, the floor is therefore no higher than the median of
+the music chunks of the last QUIET_MUSIC_CHUNKS minus QUIET_MUSIC_MARGIN_DB (once there are
+MIN_QUIET_MUSIC_CHUNKS). Simulated on the same traces made 20/25 dB quieter: 2.3/2.6 % taken for
+silence, 94/93 % of the gaps found; at the original level the defaults apply except on quiet records
+(gaps found before learning 100 -> 97 %); after learning nothing changes. A 30 s median followed
+fade-outs and quiet intros down (84-92 % of the gaps at the original level).
 """
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import statistics
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +64,9 @@ MAX_RUNS = 50
 MIN_RUNS = 3  # agreeing measurements before the floor is used
 AGREE_DB = 3.0
 AGREE_SHARE = 0.2  # ... and at least this share of the stored ones
+QUIET_MUSIC_CHUNKS = 600  # until learned: the music of the last ~10 min sets the start floor ...
+MIN_QUIET_MUSIC_CHUNKS = 30
+QUIET_MUSIC_MARGIN_DB = 25.0  # ... this far below its median, never above DEFAULT_FLOOR_DBFS
 LOWEST_FLOOR_DBFS = -90.0
 DROPOUT_LEVEL_DBFS = -119.0  # digital zeros (pcm_dbfs gives -120): a dropout, not groove noise
 NOISE_FLOOR_FILENAME = "noise_floor.json"
@@ -66,6 +80,9 @@ class NoiseFloor:
     _music: list[float] = field(default_factory=list, repr=False)
     _run: list[float] = field(default_factory=list, repr=False)
     _run_seconds: float = field(default=0.0, repr=False)
+    # until learned: the music levels of the last QUIET_MUSIC_CHUNKS, in arrival order and sorted
+    _recent: deque[float] = field(default_factory=deque, repr=False)
+    _recent_sorted: list[float] = field(default_factory=list, repr=False)
 
     @property
     def learned(self) -> float | None:
@@ -79,10 +96,22 @@ class NoiseFloor:
         return None
 
     @property
+    def start_floor(self) -> float:
+        """Return the floor used until learned: the default, lower for quiet music."""
+        ordered = self._recent_sorted
+        if len(ordered) < MIN_QUIET_MUSIC_CHUNKS:
+            return DEFAULT_FLOOR_DBFS
+        middle = len(ordered) // 2
+        median = (
+            ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+        )
+        return min(DEFAULT_FLOOR_DBFS, median - QUIET_MUSIC_MARGIN_DB)
+
+    @property
     def floor(self) -> float:
-        """Return the floor the thresholds are based on (the default until learned)."""
+        """Return the floor the thresholds are based on (the start floor until learned)."""
         learned = self.learned
-        return DEFAULT_FLOOR_DBFS if learned is None else learned
+        return self.start_floor if learned is None else learned
 
     @property
     def silence_dbfs(self) -> float:
@@ -110,7 +139,16 @@ class NoiseFloor:
         music.append(level_dbfs)
         if len(music) > MUSIC_HISTORY_CHUNKS:
             del music[0]
+        self._remember_music(level_dbfs)
         return measured
+
+    def _remember_music(self, level_dbfs: float) -> None:
+        """Keep the recent music levels sorted (incremental: no re-sort per chunk)."""
+        recent, ordered = self._recent, self._recent_sorted
+        recent.append(level_dbfs)
+        bisect.insort(ordered, level_dbfs)
+        if len(recent) > QUIET_MUSIC_CHUNKS:
+            del ordered[bisect.bisect_left(ordered, recent.popleft())]
 
     def _finish_run(self) -> bool:
         """Music after a quiet run: keep the run's level when it was a flat gap of a sane length."""
