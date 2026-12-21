@@ -26,7 +26,7 @@
     },
     "auto_silence_detection": {
       "label": "Automatic silence detection",
-      "description": "Learns the noise level of each source between tracks (the quiet groove of a record) and puts the silence thresholds just above it, so track changes are found on any turntable, preamp or input level. Until about one record side has been heard, the default thresholds apply. Turn off to use the fixed thresholds below."
+      "description": "Learns the noise level of each source between tracks (the quiet groove of a record) and puts the silence thresholds just above it, so track changes are found on any turntable, preamp or input level. Until about one record side has been heard, the default thresholds apply, lowered for a quiet source. Turn off to use the fixed thresholds below."
     },
     "learned_noise_floor": {
       "label": "Learned noise level between tracks: {0}",

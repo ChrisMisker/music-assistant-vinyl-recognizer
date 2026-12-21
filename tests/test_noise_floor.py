@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import random
+import statistics
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -11,7 +13,12 @@ from vinyl_recognizer.engine import GapDetector, GapEvent, GapSettings
 from vinyl_recognizer.noise_floor import (
     DEFAULT_FLOOR_DBFS,
     MAX_RUNS,
+    MIN_QUIET_MUSIC_CHUNKS,
     MIN_RUNS,
+    MUSIC_ABOVE_QUIETEST_DB,
+    QUIET_MUSIC_CHUNKS,
+    QUIET_MUSIC_MARGIN_DB,
+    QUIETEST_RANK,
     NoiseFloor,
     load_noise_floors,
     save_noise_floor,
@@ -173,3 +180,106 @@ async def test_fixed_thresholds_without_automatic_detection(make_harness: Any) -
     await h.quiet(4, level=400)  # -38.3 dBFS is above the fixed silence threshold
     assert h.engine.passage is not None
     assert h.noise_floor_saves == []
+
+
+QUIET_MUSIC = -40.0  # GitHub issue #1: a quiet turntable, music around -40 dBFS
+RUN_IN = [-68.0] * 5  # its run-in groove before the first track
+
+
+def test_quiet_music_lowers_the_floor_before_it_is_learned() -> None:
+    floor = NoiseFloor()
+    feed(floor, [*RUN_IN, *[QUIET_MUSIC] * (MIN_QUIET_MUSIC_CHUNKS - 1)])
+    assert floor.floor == DEFAULT_FLOOR_DBFS  # not enough music heard yet
+    feed(floor, [QUIET_MUSIC])
+    assert floor.learned is None
+    assert floor.floor == QUIET_MUSIC - QUIET_MUSIC_MARGIN_DB
+    assert (floor.silence_dbfs, floor.resume_dbfs) == (-61.0, -51.0)  # was -45 / -35
+
+
+def test_an_idle_source_stays_silence() -> None:
+    floor = NoiseFloor()
+    feed(floor, [-75.0] * 120)  # MA plays the source, the needle is not down yet
+    assert floor.floor == DEFAULT_FLOOR_DBFS  # its noise is no music: still silence
+    feed(floor, [-76.0, -74.0] * 10)
+    assert floor.floor == DEFAULT_FLOOR_DBFS
+
+
+def test_the_start_floor_never_goes_below_the_quietest_level() -> None:
+    floor = NoiseFloor()
+    feed(floor, [-60.0] * 5 + [-30.0, -44.0] * 20)  # median -37: -62 would be below the quietest
+    assert floor.floor == -60.0
+
+
+def test_level_without_a_quiet_moment_keeps_the_default() -> None:
+    floor = NoiseFloor()
+    feed(floor, [QUIET_MUSIC] * 100)  # no quieter level heard: nothing to tell music from noise
+    assert floor.floor == DEFAULT_FLOOR_DBFS
+
+
+def test_loud_music_keeps_the_default_floor() -> None:
+    floor = NoiseFloor()
+    feed(floor, [*RUN_IN, *[MUSIC] * 100])
+    assert floor.floor == DEFAULT_FLOOR_DBFS  # never raised above the default
+
+
+def test_a_learned_floor_beats_the_start_floor() -> None:
+    floor = NoiseFloor(runs=[-55.0] * MIN_RUNS)
+    feed(floor, [*RUN_IN, *[QUIET_MUSIC] * 100])
+    assert floor.floor == -55.0
+
+
+def test_the_start_floor_follows_the_recent_music_median() -> None:
+    rng = random.Random(1)  # noqa: S311 (test levels, not crypto)
+    floor = NoiseFloor()
+    levels = [rng.uniform(-75.0, -30.0) for _ in range(QUIET_MUSIC_CHUNKS * 2 + 7)]
+    for i, level in enumerate(levels):
+        floor.feed(level, 1.0)
+        if i % 97 == 0 or i == len(levels) - 1:
+            recent = levels[max(0, i + 1 - QUIET_MUSIC_CHUNKS) : i + 1]
+            quietest = sorted(recent)[QUIETEST_RANK - 1] if len(recent) >= QUIETEST_RANK else 0.0
+            music = [x for x in recent if x > quietest + MUSIC_ABOVE_QUIETEST_DB]
+            expected = DEFAULT_FLOOR_DBFS
+            if len(recent) >= QUIETEST_RANK and len(music) >= MIN_QUIET_MUSIC_CHUNKS:
+                median = statistics.median(music)
+                expected = min(expected, max(median - QUIET_MUSIC_MARGIN_DB, quietest))
+            assert floor.start_floor == pytest.approx(expected)
+    assert floor.snapshot().start_floor == DEFAULT_FLOOR_DBFS  # only measurements are stored
+
+
+def test_gap_detector_on_a_quiet_source_before_learning() -> None:
+    floor = NoiseFloor()
+    detector = GapDetector(GapSettings(), floor)
+
+    def update(level: float) -> GapEvent | None:
+        floor.feed(level, 1.0)
+        return detector.update(level, 1.0)
+
+    for level in RUN_IN:
+        update(level)
+    song = [QUIET_MUSIC, -48.0, QUIET_MUSIC, -50.0] * 15  # quiet parts at -48..-50 dBFS
+    events = [update(level) for level in song]
+    assert events[MIN_QUIET_MUSIC_CHUNKS:].count(GapEvent.GAP) == 0  # the defaults saw silence
+    events = [update(level) for level in [-68.0] * 3 + [QUIET_MUSIC]]
+    assert events == [None, GapEvent.GAP, None, GapEvent.RESUME]
+
+
+async def test_engine_logs_the_quiet_start_floor_once(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    floor = NoiseFloor()
+    feed(floor, [-90.0] * 3 + [-60.0] * MIN_QUIET_MUSIC_CHUNKS)  # heard before this session
+    h = make_harness(noise_floor=floor)
+    await h.play(3, 20)
+    await h.quiet(4)
+    await h.play(4, 20)
+    lines = [r.getMessage() for r in caplog.records if "music is quiet" in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert "silence <= -81.0 dBFS" in lines[0]
+
+
+def test_one_odd_quiet_chunk_does_not_set_the_quietest_level() -> None:
+    floor = NoiseFloor()
+    # a stream starting up (-107.7 dBFS), one deep chunk, then groove noise and music
+    feed(floor, [-107.7, -85.0, *[-55.0] * 40, *[-22.0] * 30])
+    assert floor.floor == DEFAULT_FLOOR_DBFS  # the groove noise is not taken for music

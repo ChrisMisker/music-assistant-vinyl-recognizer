@@ -71,7 +71,7 @@ from .history import (
     PlayUpdate,
 )
 from .musicbrainz import is_musicbrainz_number
-from .noise_floor import NoiseFloor
+from .noise_floor import DEFAULT_FLOOR_DBFS, NoiseFloor
 from .recognition import NoMatch, RecognitionError, hit_timecode
 from .speed_calibration import SpeedCalibration, edge_speeds, wall_clock
 
@@ -489,6 +489,8 @@ POSITION_RIVAL_SECONDS = 5
 # far above that means abnormal input (noise, a broken source); it is not stored, so such a
 # source cannot blow up the database.
 MAX_LANDMARKS_PER_REFERENCE = 2000
+# the start floor of a quiet source is logged once it is this far below the default floor
+QUIET_START_LOG_DB = 3.0
 
 
 @dataclass(frozen=True)
@@ -1382,6 +1384,7 @@ class RecognitionEngine:
         self.noise_floor = noise_floor
         self._save_noise_floor = save_noise_floor
         self._reported_floor = noise_floor.learned if noise_floor is not None else None
+        self._quiet_start_logged = False  # the start floor for quiet music is logged once
         self._fingerprint = fingerprint
         self._db = db
         self._audd = audd
@@ -1470,8 +1473,8 @@ class RecognitionEngine:
         self.stream_seconds += chunk_seconds
         # Classify the chunk BEFORE it is buffered: a gap must be a hard boundary.
         level = pcm_dbfs(chunk, self.fmt)
-        if self.noise_floor is not None and self.noise_floor.feed(level, chunk_seconds):
-            self._noise_floor_measured()
+        if self.noise_floor is not None:
+            self._feed_noise_floor(self.noise_floor, level, chunk_seconds)
         event = self._gap_event(level, chunk_seconds)
         if event is GapEvent.GAP:
             self._close_passage(level, chunk_seconds)
@@ -3040,6 +3043,28 @@ class RecognitionEngine:
             )
         if self._save_noise_floor is not None:
             self._in_background(self._store_noise_floor(noise_floor.snapshot()))
+
+    def _feed_noise_floor(
+        self, noise_floor: NoiseFloor, level_dbfs: float, chunk_seconds: float
+    ) -> None:
+        """Feed the noise floor learner one chunk level (cheap)."""
+        if noise_floor.feed(level_dbfs, chunk_seconds):
+            self._noise_floor_measured()
+        if not self._quiet_start_logged:
+            self._log_quiet_start(noise_floor)
+
+    def _log_quiet_start(self, noise_floor: NoiseFloor) -> None:
+        """Log once when quiet music lowers the thresholds before the floor is learned."""
+        quiet = noise_floor.start_floor <= DEFAULT_FLOOR_DBFS - QUIET_START_LOG_DB
+        if not quiet or noise_floor.learned is not None:
+            return
+        self._quiet_start_logged = True
+        self.logger.info(
+            "Noise floor not learned yet and the music is quiet: silence <= %.1f dBFS, "
+            "music again >= %.1f dBFS until it is (follows the music level)",
+            noise_floor.silence_dbfs,
+            noise_floor.resume_dbfs,
+        )
 
     async def _store_noise_floor(self, snapshot: NoiseFloor) -> None:
         if self._save_noise_floor is None:
