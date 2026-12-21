@@ -52,7 +52,8 @@ if [[ $REMOVE == 1 ]]; then
   [[ "$PROVIDER_DEST" == */music_assistant/providers/$PACKAGE ]] || die "refusing dest $PROVIDER_DEST"
   log "Removing the deployed copy from $MA_CONTAINER, then restarting"
   log "Since MA #9060 a deploy removed the Marketplace copy: install Vinyl Recognizer from the Marketplace again"
-  remote "$DOCKER exec '$MA_CONTAINER' rm -rf '$PROVIDER_DEST' && $DOCKER restart '$MA_CONTAINER'" >/dev/null
+  remote "$DOCKER exec '$MA_CONTAINER' rm -rf '$PROVIDER_DEST'" >/dev/null
+  restart_container
   [[ $LOGS == 1 ]] && exec "$(dirname "$0")/logs.sh" --follow
   log "Done."
   exit 0
@@ -116,7 +117,7 @@ fi
 
 if [[ $RESTART == 1 ]]; then
   log "Restarting $MA_CONTAINER"
-  remote "$DOCKER restart '$MA_CONTAINER'" >/dev/null
+  restart_container
   # sh -c: a bare `test` in the container is Python's unittest runner (2026-12-13)
   warn "MA (since #9060) removes a Marketplace copy of a provider it ships, and this deployed copy"
   warn "counts as shipped. After --remove / an add-on update / an HA restart: install Vinyl Recognizer"

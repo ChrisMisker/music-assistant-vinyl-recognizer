@@ -27,7 +27,7 @@ REMOTE_SUDO="${REMOTE_SUDO:-}"
 MA_DATA_DIR="${MA_DATA_DIR:-/data}"
 PACKAGE="vinyl_recognizer"
 
-SSH_OPTS=(-p "$HA_SSH_PORT" -o ConnectTimeout=10
+SSH_OPTS=(-p "$HA_SSH_PORT" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
   -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-%r@%h:%p" -o ControlPersist=120)
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -35,6 +35,18 @@ warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 remote() { ssh "${SSH_OPTS[@]}" "$HA_USER@$HA_HOST" "$@"; }
+
+# Restart the MA container without hanging: on 2026-12-18 the ssh running `docker restart` never
+# returned (16+ min) although the container had restarted. Give up waiting after 3 minutes and
+# report the container's state instead.
+restart_container() {
+  if remote "timeout 180 $DOCKER restart '$MA_CONTAINER'" >/dev/null; then
+    return 0
+  fi
+  warn "the restart call did not finish within 3 minutes; the container now reports:"
+  remote "$DOCKER inspect -f 'running={{.State.Running}} started={{.State.StartedAt}}' '$MA_CONTAINER'" \
+    || warn "could not read the container state"
+}
 
 # Values end up inside remote shell commands (single-quoted). Only allow characters that can
 # never break that quoting or add commands, and no path traversal.

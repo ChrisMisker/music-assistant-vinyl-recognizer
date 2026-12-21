@@ -28,5 +28,5 @@ read -r -p "Type RESET to permanently delete these files and restart MA: " answe
 
 remote "$DOCKER exec '$MA_CONTAINER' sh -c 'rm -f $DB_DIR/fingerprint*.sqlite3 $DB_DIR/fingerprint*.sqlite3-wal $DB_DIR/fingerprint*.sqlite3-shm'"
 log "Deleted. Restarting $MA_CONTAINER"
-remote "$DOCKER restart '$MA_CONTAINER'" >/dev/null
+restart_container
 log "Done. The provider starts with an empty database."
