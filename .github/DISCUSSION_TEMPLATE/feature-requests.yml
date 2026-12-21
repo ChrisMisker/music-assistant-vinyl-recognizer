@@ -1,0 +1,25 @@
+title: "[Idea] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Upvote existing requests you'd like too: the votes show what matters most.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The situation or problem, in your own words. What happens now, and what would you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: Optional. How you picture it working.
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: Optional. Recognition service (Shazam/AudD), Discogs or your own records, the kind of source.
+      placeholder: "e.g. Shazam + Discogs, Sendspin line-in"

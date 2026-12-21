@@ -73,5 +73,6 @@ an ESP32 with an I2S ADC board for an analog line input. Not tested by the devel
 - **One player change restarts the session.** The sample rate follows the player you listen on;
   switching players starts a new analysis session. That is normal: the track is recognized again
   within seconds.
-- Tested hardware is listed above; reports of other devices that work (or don't) are welcome in
-  the [issues](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/issues).
+- Tested hardware is listed above; please share setups that work (or don't) under
+  [Hardware & setups](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/hardware-setups)
+  in the Discussions.

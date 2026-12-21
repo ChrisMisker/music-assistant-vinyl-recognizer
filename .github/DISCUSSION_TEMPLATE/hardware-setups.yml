@@ -1,0 +1,47 @@
+title: "[Setup] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share how your turntable (or tape deck, CD player, ...) reaches Music Assistant, so others can learn from it.
+        Options and tips: [Hardware guide](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/blob/main/docs/hardware.md).
+        Please leave out anything private (addresses, tokens, names on your network).
+  - type: input
+    id: player
+    attributes:
+      label: Turntable or other player
+      placeholder: "e.g. Lenco LS-50WD V2 (USB), Technics SL-1210 + phono preamp"
+    validations:
+      required: true
+  - type: input
+    id: chain
+    attributes:
+      label: How the audio reaches Music Assistant
+      description: Devices between the player and Music Assistant, and the kind of source.
+      placeholder: "e.g. USB -> ESP32-S3 with ESPHome (Sendspin line-in), or line-in on a PC -> VBAN"
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Audio format (if you know it)
+      placeholder: "e.g. 48 kHz, 2 channels, 32-bit float"
+  - type: input
+    id: levels
+    attributes:
+      label: Levels
+      description: Optional. In the provider's advanced settings, "Learned noise level between tracks", and roughly how loud the music is.
+      placeholder: "e.g. noise -72 dBFS, music around -20 dBFS"
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: "e.g. Vinyl Recognizer 0.2.2, Music Assistant 2.12, ESPHome 2026.12"
+  - type: textarea
+    id: experience
+    attributes:
+      label: How well does it work?
+      description: Recognition, track changes, dropouts, anything you had to tune, photos welcome.
+    validations:
+      required: true

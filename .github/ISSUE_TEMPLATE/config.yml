@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or help with setting up
+    url: https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/q-a
+    about: Ask in Q&A. Issues are for something that does not work as documented.
+  - name: Feature request
+    url: https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/feature-requests
+    about: Suggest an idea and vote on others.
+  - name: Share your hardware setup
+    url: https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/hardware-setups
+    about: How your turntable reaches Music Assistant, and how well it works.
