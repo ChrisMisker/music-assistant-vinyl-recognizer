@@ -26,7 +26,7 @@
     },
     "auto_silence_detection": {
       "label": "Automatische stiltedetectie",
-      "description": "Leert per bron het ruisniveau tussen nummers (de stille groef van een plaat) en legt de stiltegrenzen er net boven, zodat nummerwissels op elke platenspeler, voorversterker of elk ingangsniveau worden gevonden. Tot er ongeveer één plaatkant is gehoord, gelden de standaardgrenzen. Zet uit om de vaste grenzen hieronder te gebruiken."
+      "description": "Leert per bron het ruisniveau tussen nummers (de stille groef van een plaat) en legt de stiltegrenzen er net boven, zodat nummerwissels op elke platenspeler, voorversterker of elk ingangsniveau worden gevonden. Tot er ongeveer één plaatkant is gehoord, gelden de standaardgrenzen, lager bij een zachte bron. Zet uit om de vaste grenzen hieronder te gebruiken."
     },
     "learned_noise_floor": {
       "label": "Geleerd ruisniveau tussen nummers: {0}",
