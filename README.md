@@ -262,6 +262,13 @@ is included in Home Assistant backups, and removing the provider deletes it. Det
 - [Troubleshooting and log lines](docs/troubleshooting.md)
 - [Disk space](docs/disk-space.md)
 
+Questions, ideas or a setup to share? Join the [Discussions](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions):
+[Q&A](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/q-a),
+[feature requests](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/feature-requests)
+and [hardware setups](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/discussions/categories/hardware-setups).
+Something that does not work as documented goes in the
+[issues](https://github.com/ChrisMisker/music-assistant-vinyl-recognizer/issues).
+
 ## Licence and notices
 
 [Apache License 2.0](LICENSE), the same licence as Music Assistant.
