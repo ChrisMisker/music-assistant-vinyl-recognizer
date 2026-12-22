@@ -120,11 +120,19 @@ def _overlap(passage: Passage, song: TruthSong) -> float:
     return max(0.0, (last - first).total_seconds())
 
 
-def _score_segment(result: SongScore, passages: list[Passage]) -> None:
-    """Fill in where the replay opened and split this song's music."""
+def _score_segment(result: SongScore, passages: list[Passage], quiet_from: datetime) -> None:
+    """
+    Fill in where the replay opened and split this song's music.
+
+    A passage opening in the quiet before the song counts as found: a soft intro the truth's
+    level threshold put after the real start (2026-12-22, Separate Lives).
+    """
     song = result.song
     margin = timedelta(seconds=BOUNDARY_SECONDS)
-    result.boundary_found = any(abs(p.started - song.music_from) <= margin for p in passages)
+    result.boundary_found = any(
+        abs(p.started - song.music_from) <= margin or quiet_from <= p.started <= song.music_from
+        for p in passages
+    )
     inside = [p for p in passages if song.music_from + margin < p.started < song.music_to - margin]
     late = timedelta(seconds=LATE_SECONDS)
     if not result.boundary_found and inside and inside[0].started < song.music_from + late:
@@ -133,14 +141,24 @@ def _score_segment(result: SongScore, passages: list[Passage]) -> None:
     result.splits = len(inside)
 
 
+def _quiet_from(song: TruthSong, previous_end: datetime | None) -> datetime:
+    """Return where the quiet before this song may begin (the previous song's end, max 30 s)."""
+    quiet_from = song.music_from - timedelta(seconds=LATE_SECONDS)
+    if previous_end is not None and quiet_from < previous_end <= song.music_from:
+        return previous_end
+    return quiet_from
+
+
 def score(lines: list[str], songs: list[TruthSong], same: Any = _same) -> list[SongScore]:
     """Score every truth song against the replay's passages."""
     passages, _versions = parse(lines)
     starts = song_starts(lines)
     scores = []
+    previous_end: datetime | None = None
     for song in songs:
         result = SongScore(song)
-        _score_segment(result, passages)
+        _score_segment(result, passages, _quiet_from(song, previous_end))
+        previous_end = song.music_to
         mine = [p for p in passages if _overlap(p, song) > BOUNDARY_SECONDS]
         for p in mine:
             if p.track is None:
