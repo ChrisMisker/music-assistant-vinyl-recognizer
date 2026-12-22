@@ -184,7 +184,8 @@ def songs_from(
     start (Shazam matched another edit: 2026-12-21, Time Passages' samples 11 s apart and 18-29 s
     before the music). Across a gap the same song is one play only when the song starts agree (a
     needle lifted and put back). A single sample naming another song between two that agree is
-    dropped as Shazam's mistake.
+    dropped as Shazam's mistake, also when a gap lies on one side of it (2026-12-22: one sample
+    named a study playlist inside Foreigner Suite and split the suite in two).
     """
     hits = []
     for item in answers:
@@ -200,22 +201,16 @@ def songs_from(
         for i, hit in enumerate(hits)
         if not (
             0 < i < len(hits) - 1
-            and hits[i - 1][4] == hit[4] == hits[i + 1][4]
+            and hit[4] in {hits[i - 1][4], hits[i + 1][4]}
             and _same_song(hits[i - 1][1], hits[i + 1][1])
             and not _same_song(hits[i - 1][1], hit[1])
         )
     ]
-    plays: list[list[tuple[float, str, float, Any, int]]] = []
-    for hit in hits:
-        last = plays[-1][-1] if plays else None
-        if (
-            last is not None
-            and _same_song(last[1], hit[1])
-            and (last[4] == hit[4] or abs(last[2] - hit[2]) <= SAME_PLAY_SECONDS)
-        ):
-            plays[-1].append(hit)
-        else:
-            plays.append([hit])
+    plays = _group(hits)
+    covered = {
+        id(hit) for i, play in enumerate(plays) if _inside_neighbour(plays, i) for hit in play
+    }
+    plays = _group([hit for hit in hits if id(hit) not in covered])
     songs = []
     for play in plays:
         names = [hit[1] for hit in play]
@@ -238,7 +233,9 @@ def songs_from(
             )
         )
     for before, after in pairwise(songs):  # gapless: one stretch of music holds both
-        if before.span == after.span and before.span >= 0:
+        # (or they overlap: a song's last sample can sit in the stretch where the next begins,
+        # when short dropouts split one song into stretches: 2026-11-20, In The Air Tonight)
+        if (before.span == after.span and before.span >= 0) or before.music_to > after.music_from:
             start_known = after.start_spread <= SAME_PLAY_SECONDS
             if start_known and before.first_sample < after.song_start <= after.first_sample:
                 boundary = after.song_start
@@ -247,6 +244,52 @@ def songs_from(
             before.music_to = after.music_from = round(boundary, 2)
             before.ended_by = "next song"
     return songs
+
+
+Hit = tuple[float, str, float, Any, int]  # sample start, name, song start, length, span index
+
+
+def _group(hits: list[Hit]) -> list[list[Hit]]:
+    """Group consecutive hits naming the same song (one span, or song starts that agree)."""
+    plays: list[list[Hit]] = []
+    for hit in hits:
+        last = plays[-1][-1] if plays else None
+        if (
+            last is not None
+            and _same_song(last[1], hit[1])
+            and (
+                last[4] == hit[4]
+                or any(abs(other[2] - hit[2]) <= SAME_PLAY_SECONDS for other in plays[-1])
+            )
+        ):
+            plays[-1].append(hit)
+        else:
+            plays.append([hit])
+    return plays
+
+
+def _inside_neighbour(plays: list[list[Hit]], i: int) -> bool:
+    """
+    Return whether play i is a short run of samples inside a neighbouring song in its stretch.
+
+    The neighbour's song start (from one of its samples) and length (Apple) place it over the
+    run: Shazam named an intro, applause or a passage after something else (2026-12-22: "Careless
+    Whisper (Live)" at the start of Everything She Wants, a random track in Father Figure's
+    intro, two samples of another song in the middle of Underneath the Tree).
+    """
+    run = plays[i]
+    if len(run) > MIN_SAMPLES:
+        return False
+    for j in (i - 1, i + 1):
+        if not 0 <= j < len(plays) or len(plays[j]) < len(run):
+            continue
+        for hit in run:
+            other = [o for o in plays[j] if o[4] == hit[4] >= 0 and o[3]]
+            if not any(o[2] - 2 <= hit[0] < o[2] + float(o[3]) for o in other):
+                break
+        else:
+            return True
+    return False
 
 
 def _same_song(a: str, b: str) -> bool:
@@ -261,11 +304,13 @@ def _same_song(a: str, b: str) -> bool:
 
 
 def base_title(label: str) -> str:
-    """Return the title's key without anything in brackets or after " - " (editions)."""
+    """Return the title's key without brackets, " - ..." or ", Pts. 1 & 2" (editions, parts)."""
     _artist, _, title = label.partition(" - ")
     title = re.sub(r"\s*[(\[].*$", "", title)  # "(Live ...)", "[Remastered]" and what follows
     title = title.split(" - ")[0].rstrip(" -")
-    return track_key({"artist": "", "title": title.strip() or label})
+    title = re.sub(r",?\s+(pts?|parts?)\b.*$", "", title, flags=re.IGNORECASE)  # "Pts. 1 & 2"
+    title = re.sub(r"^(the|a|an)\s+", "", title.strip(), flags=re.IGNORECASE)  # "The Dark End..."
+    return track_key({"artist": "", "title": title or label})
 
 
 def _key(label: str) -> str:
