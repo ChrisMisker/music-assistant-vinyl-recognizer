@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import statistics
 import sys
 from dataclasses import asdict, dataclass, field
@@ -91,6 +92,9 @@ class Song:
     apple_length: float | None
     samples: int
     start_spread: float  # seconds between the earliest and latest song start of its samples
+    first_sample: float  # recording seconds where its first naming sample starts
+    last_sample: float  # ... and where its last one ends
+    span: int  # index of the stretch of music it starts in
     names: list[str] = field(default_factory=list)  # every name Shazam gave (editions)
 
 
@@ -227,19 +231,41 @@ def songs_from(
                 apple_length=next((hit[3] for hit in play if hit[3]), None),
                 samples=len(play),
                 start_spread=round(max(starts) - min(starts), 1),
+                first_sample=play[0][0],
+                last_sample=play[-1][0] + SAMPLE_SECONDS,
+                span=play[0][4],
                 names=sorted(set(names)),
             )
         )
-    for before, after in pairwise(songs):  # gapless: same stretch of music
-        if before.music_from == after.music_from:
-            before.music_to = after.music_from = max(after.song_start, before.music_from)
+    for before, after in pairwise(songs):  # gapless: one stretch of music holds both
+        if before.span == after.span and before.span >= 0:
+            start_known = after.start_spread <= SAME_PLAY_SECONDS
+            if start_known and before.first_sample < after.song_start <= after.first_sample:
+                boundary = after.song_start
+            else:  # between the last sample naming one and the first naming the other
+                boundary = (min(before.last_sample, after.first_sample) + after.first_sample) / 2
+            before.music_to = after.music_from = round(boundary, 2)
             before.ended_by = "next song"
     return songs
 
 
 def _same_song(a: str, b: str) -> bool:
-    """Return whether two Shazam names are one song: the same key, or the same artist."""
-    return _key(a) == _key(b) or _key(a.partition(" - ")[0]) == _key(b.partition(" - ")[0])
+    """
+    Return whether two Shazam names are one song: the same title without edition suffixes.
+
+    Shazam names one recording in several ways ("Father Figure (Live)", "Father Figure (Live in
+    Paris, 1988)", a karaoke "I Write the Songs - (in the Style Of ...)"). The artist alone is
+    not enough: a live record by one artist would become one song (2026-12-22, Live In Paris).
+    """
+    return _key(a) == _key(b) or base_title(a) == base_title(b)
+
+
+def base_title(label: str) -> str:
+    """Return the title's key without anything in brackets or after " - " (editions)."""
+    _artist, _, title = label.partition(" - ")
+    title = re.sub(r"\s*[(\[].*$", "", title)  # "(Live ...)", "[Remastered]" and what follows
+    title = title.split(" - ")[0].rstrip(" -")
+    return track_key({"artist": "", "title": title.strip() or label})
 
 
 def _key(label: str) -> str:
@@ -269,6 +295,8 @@ def truth_entry(session: Session, every: float, shazam: CachedShazam | None) -> 
             "song_start": session.at(song.song_start),
             "music_from": session.at(song.music_from),
             "music_to": session.at(song.music_to),
+            "first_sample": session.at(song.first_sample),
+            "last_sample": session.at(song.last_sample),
             # Shazam's start is trusted only when its samples agree (else another edit)
             "start_uncertain": song.start_spread > SAME_PLAY_SECONDS,
             "needle_drop": song.start_spread <= SAME_PLAY_SECONDS

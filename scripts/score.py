@@ -38,6 +38,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from shazam_truth import base_title
 from vote_report import Passage, parse
 
 from vinyl_recognizer.database import track_key
@@ -109,7 +110,7 @@ def _same(a: str, b: str) -> bool:
         artist, _, title = label.partition(" - ")
         return track_key({"artist": artist, "title": title or artist})
 
-    return key(a) == key(b) or key(a.partition(" - ")[0]) == key(b.partition(" - ")[0])
+    return key(a) == key(b) or base_title(a) == base_title(b)
 
 
 def _overlap(passage: Passage, song: TruthSong) -> float:
