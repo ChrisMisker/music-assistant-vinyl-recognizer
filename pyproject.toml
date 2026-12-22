@@ -1,6 +1,6 @@
 [project]
 name = "music-assistant-vinyl-recognizer"
-version = "0.2.2"
+version = "0.2.3"
 description = "Music Assistant audio-analysis provider: recognizes the records you play, learns them locally"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
