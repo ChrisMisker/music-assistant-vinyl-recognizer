@@ -72,6 +72,7 @@ class Variant:
     needle_drops: bool = False  # also run the needle-drop test
     first_attempt: float | None = None  # the service's first sample (None: the engine's 24 s)
     thorough: bool = False  # the service every 30 s, max 40 (as with Shazam)
+    offs: list[str] = field(default_factory=list)  # rules switched off (replay_recording.py --off)
 
 
 VARIANTS = [
@@ -98,6 +99,34 @@ VARIANTS = [
         "Shazam with the first sample at 24 s (as AudD)",
         first_attempt=24.0,
         thorough=True,
+    ),
+    Variant(
+        "shazam-off-observe-length",
+        "Shazam, rule observe-length switched off (0.3 rule cards: its value for later plays)",
+        first_attempt=12.0,
+        thorough=True,
+        offs=["observe-length"],
+    ),
+    Variant(
+        "shazam-off-early-windows",
+        "Shazam, rule early-windows switched off (0.3 rule cards: its value for later plays)",
+        first_attempt=12.0,
+        thorough=True,
+        offs=["early-windows"],
+    ),
+    Variant(
+        "shazam-off-decide-position",
+        "Shazam, rule decide-position switched off (0.3 rule cards: its value for later plays)",
+        first_attempt=12.0,
+        thorough=True,
+        offs=["decide-position"],
+    ),
+    Variant(
+        "shazam-off-catalogue-length",
+        "Shazam, rule catalogue-length switched off (0.3 rule cards: its value for later plays)",
+        first_attempt=12.0,
+        thorough=True,
+        offs=["catalogue-length"],
     ),
     Variant("baseline", "everything as shipped", needle_drops=True),
     Variant("no-fast-start", "no denser fingerprints in the first 30 s", fast_start=0.0),
@@ -276,6 +305,8 @@ def _options(variant: Variant) -> list[str]:
         options.append("--thorough")
     for assignment in variant.sets:
         options += ["--set", assignment]
+    for rule in variant.offs:
+        options += ["--off", rule]
     return options
 
 
