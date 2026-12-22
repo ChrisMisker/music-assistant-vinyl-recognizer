@@ -18,16 +18,16 @@ click, but you don't have to.
 >
 > **It requires Music Assistant 2.11 or later.**
 
+## What's new in 0.2.3
+
+**No more stutter warning at startup.** Music Assistant's newest versions warned that Vinyl Recognizer held up the
+event loop for a moment when it started. Its code now loads in the background, so the warning is gone.
+
 ## What's new in 0.2.2
 
 **Quiet turntables work from the first record.** On a source with a low input level, the music was often taken for
 silence (the page said *Silence* while a record played) until the noise level between tracks had been learned. Now
 the silence detection follows the level of the music from the start.
-
-## What's new in 0.2.1
-
-**24-bit line-ins are recognized.** Since Music Assistant 2.11 a line-in playing on a player outside Sendspin reaches
-the provider in its own format, often 24-bit: such a source got no recognition at all, now it works (also at 96 kHz).
 
 ## What's new in 0.2
 
