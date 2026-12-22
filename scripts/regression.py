@@ -105,6 +105,7 @@ class FolderResult:
     passages: list[PassageResult] = field(default_factory=list)
     seconds_taken: float = 0.0
     error: str | None = None
+    scores: dict[str, Any] | None = None  # per question against truth.json (score.py), if any
 
     def totals(self) -> dict[str, Any]:
         """Return the summary numbers that are compared between runs."""
@@ -115,7 +116,10 @@ class FolderResult:
             # entries on the Played page: passages joined into an earlier one's entry add none
             "plays": sum(1 for p in self.passages if p.joins is None),
             "local": len(local),
-            "audd": sum(1 for p in self.passages if p.via == "AudD"),
+            # named by the service: AudD (the oracle) or, with --service shazam, Shazam
+            "audd": sum(
+                1 for p in self.passages if p.via is not None and p.via not in {"local", "Discogs"}
+            ),
             # shown from the record (Discogs runs): confirmed by length/neighbour/side end, named
             # afterwards between two known tracks, or a service-named one placed on the record
             "discogs": sum(1 for p in self.passages if p.via == "Discogs"),
@@ -273,6 +277,7 @@ def replay(  # noqa: PLR0913 - replay options, all keyword-like
     collection: Path | None = None,
     *,
     keep_log: Path | None = None,
+    extra: tuple[str, ...] = (),
 ) -> FolderResult:
     """
     Replay one folder at low priority and summarize it (collection: with record context).
@@ -290,6 +295,7 @@ def replay(  # noqa: PLR0913 - replay options, all keyword-like
         f"{fast_start:g}",
         *(arg for setting in settings for arg in ("--set", setting)),
         *(("--collection", str(collection)) if collection is not None else ()),
+        *extra,
     ]
     if shutil.which("caffeinate"):
         command = ["caffeinate", "-i", *command]  # keep macOS awake while this replay runs
@@ -309,13 +315,60 @@ def replay(  # noqa: PLR0913 - replay options, all keyword-like
     if done.returncode != 0:
         result.error = (done.stderr.strip().splitlines() or ["failed"])[-1]
         return result
+    lines = done.stdout.splitlines(keepends=True)
     result.passages = summarize(
-        done.stdout.splitlines(keepends=True),
-        _truths(folder),
-        _same_track(folder),
-        load_corrections().get(folder.name),
+        lines, _truths(folder), _same_track(folder), load_corrections().get(folder.name)
     )
+    if (folder / "truth.json").exists():
+        from score import load_truth, score, totals  # noqa: PLC0415
+
+        result.scores = totals(score(lines, load_truth(folder)))
     return result
+
+
+SCORE_COLUMNS = (
+    ("songs", "songs"),
+    ("segment_found", "bound"),
+    ("segment_late", "late"),
+    ("segment_splits", "split"),
+    ("song_named", "named"),
+    ("song_wrong", "wrong"),
+    ("timeline_ok", "pos ok"),
+    ("timeline_off", "pos off"),
+    ("play_exact", "1 play"),
+    ("play_extra", "extra"),
+)
+
+
+def score_table(
+    results: dict[str, FolderResult], baseline: dict[str, FolderResult] | None
+) -> list[str]:
+    """Return per-question totals over the folders with a truth.json (and the baseline's)."""
+    scored = [name for name, r in results.items() if r.scores]
+    if not scored:
+        return []
+
+    def row(label: str, runs: list[dict[str, Any]]) -> str:
+        cells = [f"{sum(r.get(key) or 0 for r in runs):>8}" for key, _ in SCORE_COLUMNS]
+        return f"{label:16}" + "".join(cells)
+
+    out = [
+        f"Per question, against truth.json ({len(scored)} folders; score.py):",
+        f"{'':16}" + "".join(f"{title:>8}" for _, title in SCORE_COLUMNS),
+    ]
+    now = [results[name].scores or {} for name in scored]
+    out.append(row("now", now))
+    if baseline is not None:
+        before = [baseline[name].scores for name in scored if name in baseline]
+        if len(before) == len(scored) and all(before):
+            out.append(row("baseline", [b or {} for b in before]))
+            for name in scored:
+                if baseline[name].scores != results[name].scores:
+                    out.append(row(f"  {name}", [results[name].scores or {}]))
+                    out.append(row("    was", [baseline[name].scores or {}]))
+        else:
+            out.append("  (baseline has no scores for all of these folders)")
+    return out
 
 
 def group_totals(
@@ -445,9 +498,18 @@ def load(path: Path) -> dict[str, FolderResult]:
             passages=[PassageResult(**p) for p in folder["passages"]],
             seconds_taken=folder["seconds_taken"],
             error=folder["error"],
+            scores=folder.get("scores"),
         )
         for name, folder in data["folders"].items()
     }
+
+
+def _run_tag(path: Path) -> str:
+    """Return a saved run's tag: what follows '<date>-<time>-<commit>' in its name."""
+    parts = path.stem.split("-")[3:]
+    if parts[:1] == ["dirty"]:  # part of the commit (uncommitted changes), not of the tag
+        parts = parts[1:]
+    return "".join(f"-{part}" for part in parts)
 
 
 def _commit() -> str:
@@ -466,8 +528,8 @@ def _commit() -> str:
     return f"{head}{'-dirty' if dirty else ''}" or "unknown"
 
 
-def main() -> None:
-    """Replay all recordings and compare with the baseline."""
+def _parse_args() -> argparse.Namespace:
+    """Return the command line options."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--recordings", type=Path, default=DEFAULT_RECORDINGS)
     parser.add_argument("--only", help="only folders whose name contains this text")
@@ -511,11 +573,35 @@ def main() -> None:
         "'-discogs' and compared with the last such run (users without Discogs: run without)",
     )
     parser.add_argument(
+        "--library",
+        type=Path,
+        metavar="FILE",
+        help="only the folders named in FILE (whitespace-separated), e.g. the 0.3 case library",
+    )
+    parser.add_argument(
+        "--service",
+        choices=["shazam"],
+        help="replay with the real Shazam (replay_recording.py --service shazam, cached per "
+        "folder); at most 2 jobs, so Shazam is asked gently",
+    )
+    parser.add_argument(
+        "--off",
+        action="append",
+        default=[],
+        metavar="RULE",
+        help="switch an engine rule off (replay_recording.py --off; repeatable); compared with the "
+        "last run of the same kind without --off",
+    )
+    parser.add_argument(
         "--keep-logs",
         action="store_true",
         help="also save every replay's output in a folder named after the run (<run>.logs/<folder>.log)",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
+    """Return (this run's tag, the tag of its default baseline, extra replay options)."""
     tag = "" if args.noise_floor == NOISE_FLOOR else f"-set-nf{args.noise_floor}"
     tag += "" if args.fast_start == FAST_START_SECONDS else f"-fs{args.fast_start:g}"
     if args.set:
@@ -524,8 +610,30 @@ def main() -> None:
         tag += "-discogs"
     if args.only:  # a partial run never becomes the default baseline of a full one
         tag += "-only"
+    if args.library is not None:
+        tag += "-library"
+    if args.service is not None:
+        tag += f"-{args.service}"
+    base_tag = tag  # runs of the same kind without rules switched off: the default baseline
+    if args.off:
+        tag += "-off-" + "-".join(args.off)
+    extra = (
+        *(("--service", args.service) if args.service else ()),
+        *(arg for rule in args.off for arg in ("--off", rule)),
+    )
+    return tag, base_tag, extra
+
+
+def main() -> None:
+    """Replay all recordings and compare with the baseline."""
+    args = _parse_args()
+    tag, base_tag, extra = _tags(args)
+    jobs = min(args.jobs, 2) if args.service else args.jobs
 
     folders = recording_folders(args.recordings, args.only)
+    if args.library is not None:
+        wanted = set(args.library.read_text(encoding="utf-8").split())
+        folders = [f for f in folders if f.name in wanted]
     if not folders:
         sys.exit(f"no recordings in {args.recordings}")
     runs = args.recordings / "regression"
@@ -533,10 +641,7 @@ def main() -> None:
         sorted(
             p
             for p in runs.glob("[0-9]*.json")  # runs only (truth-corrections.json lives here)
-            if "-fs" not in p.stem
-            and "-set-" not in p.stem
-            and "-only" not in p.stem
-            and ("-discogs" in p.stem) == (args.collection is not None)
+            if _run_tag(p) == base_tag
         )
         if runs.exists()
         else []
@@ -544,12 +649,12 @@ def main() -> None:
     baseline_path = args.baseline or (previous[-1] if previous else None)
     baseline = load(baseline_path) if baseline_path else None
 
-    print(f"Replaying {len(folders)} folders, {args.jobs} at a time, at low priority…", flush=True)
+    print(f"Replaying {len(folders)} folders, {jobs} at a time, at low priority…", flush=True)
     began = time.monotonic()
     commit = _commit()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")  # noqa: DTZ005 - local file name
     logs = runs / f"{stamp}-{commit}{tag}.logs" if args.keep_logs else None
-    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         jobs = pool.map(
             lambda folder: replay(
                 folder,
@@ -558,6 +663,7 @@ def main() -> None:
                 args.noise_floor,
                 args.collection,
                 keep_log=logs / f"{folder.name}.log" if logs is not None else None,
+                extra=extra,
             ),
             folders,
         )
@@ -572,6 +678,9 @@ def main() -> None:
     print("\n".join(compare(results, baseline, args.recent_since)))
     for line in unused_corrections(results):
         print(line)
+    if table := score_table(results, baseline):
+        print()
+        print("\n".join(table))
     print()
     print("columns: pass(ages), plays = entries on the Played page (parts of one play count once),")
     print("local / AudD / none = how identified, calls = AudD calls,")

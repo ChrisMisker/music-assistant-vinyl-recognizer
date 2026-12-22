@@ -53,6 +53,7 @@ from vinyl_recognizer.recognition import NoMatch, RecognitionError
 FRAME_SECONDS = 0.25  # level resolution
 GAP_SECONDS = 1.5  # shorter quiet stretches are part of the music
 QUIET_ABOVE_FLOOR_DB = 6.0
+QUIET_AT_MOST_DBFS = -40.0  # a recording without any gap: its 5th percentile is music, not quiet
 MIN_MUSIC_SECONDS = 8.0  # shorter music between gaps (a click, a cough) is ignored
 SAMPLE_SECONDS = 12.0
 MIN_SAMPLES = 2  # a song named by one sample only is marked weak (Shazam's lone mistakes)
@@ -120,7 +121,7 @@ def music_spans(
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]], float]:
     """Return (music spans, gaps, quiet level) in recording seconds."""
     floor = float(np.percentile(db, 5))
-    quiet = db < floor + QUIET_ABOVE_FLOOR_DB
+    quiet = db < min(floor + QUIET_ABOVE_FLOOR_DB, QUIET_AT_MOST_DBFS)
     gaps = []
     for value, run in groupby(enumerate(quiet), key=lambda item: item[1]):
         frames = [i for i, _ in run]
@@ -132,7 +133,7 @@ def music_spans(
         for i in range(0, len(edges), 2)
         if edges[i + 1] - edges[i] >= MIN_MUSIC_SECONDS
     ]
-    return spans, gaps, floor + QUIET_ABOVE_FLOOR_DB
+    return spans, gaps, min(floor + QUIET_ABOVE_FLOOR_DB, QUIET_AT_MOST_DBFS)
 
 
 def sample_starts(spans: list[tuple[float, float]], every: float) -> list[float]:
