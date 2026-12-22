@@ -27,7 +27,7 @@ LOCAL = re.compile(
 )
 AUDD_ATTEMPT = re.compile(r"(?:AudD|Shazam|Shazam \+ AudD) attempt \d+/\d+ .*\(passage (\w{8})\)")
 AUDD_HIT = re.compile(r"(?:AudD|Shazam) HIT: (.*) \(passage (\w{8}), attempt \d+\)")
-IDENTIFIED = re.compile(r"Identified (.*) via (\w+) after (\d+)s \(passage (\w{8})")
+IDENTIFIED = re.compile(r"Identified (.*) via (\w+)(?: \([^)]*\))? after (\d+)s \(passage (\w{8})")
 # record context (Discogs): shown from the record, confirmed later, or named afterwards
 PREDICTED = re.compile(
     r"RECORD CONTEXT: predicted \S+ (.+?) on .+ \(passage (\w{8}); not confirmed"
