@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 (2026-12-22)
+
+**No more stutter warning when Music Assistant starts.** Music Assistant's newest versions watch for providers that
+hold up its event loop, which can make playback stutter, and log a warning asking you to report it. Vinyl Recognizer
+triggered it once at every start: loading its code (the audio libraries and the recognition engine) took about 0.4 s
+on the event loop. The code is now loaded in the background, the way Music Assistant loads providers itself, so the
+warning is gone.
+
+- Nothing to set up, and nothing changes in recognition. It only happened while the provider started, usually before
+  anything played.
+- Nothing changes in what is sent, stored or logged.
+
 ## 0.2.2 (2026-12-21)
 
 **Quiet turntables work from the first record.** With automatic silence detection the provider learns the noise level

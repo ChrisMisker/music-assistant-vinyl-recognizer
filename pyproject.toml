@@ -1,6 +1,6 @@
 [project]
 name = "music-assistant-vinyl-recognizer"
-version = "0.2.2"
+version = "0.2.3"
 description = "Music Assistant audio-analysis provider: recognizes the records you play, learns them locally"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -167,5 +167,6 @@ known-first-party = ["music_assistant", "vinyl_recognizer", "tests"]
 
 [tool.codespell]
 skip = "uv.lock,LICENSE,*/translations/*,./debug-recordings,./debug-samples,./docs/measurements"
-# "Zink Media, LLC" owns Discogs (its API terms require naming it); Wizzard is a band
-ignore-words-list = "zink,wizzard"
+# "Zink Media, LLC" owns Discogs (its API terms require naming it); Wizzard is a band; Technics
+# makes turntables (an example in the Discussions template)
+ignore-words-list = "zink,wizzard,technics"
