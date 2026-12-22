@@ -120,6 +120,19 @@ def _overlap(passage: Passage, song: TruthSong) -> float:
     return max(0.0, (last - first).total_seconds())
 
 
+def _close_open(passages: list[Passage]) -> None:
+    """
+    Give a passage still open when its session ended a length: up to the next passage.
+
+    A replay logs no close when a session stops; the last passage of a recording runs on
+    (2026-12-22: Coldplay - Oceans, named after 8 s, counted as not named).
+    """
+    for passage, after in zip(passages, [*passages[1:], None], strict=True):
+        if passage.seconds is None:
+            end = after.started if after is not None else passage.started + timedelta(hours=1)
+            passage.seconds = int((end - passage.started).total_seconds())
+
+
 def _score_segment(result: SongScore, passages: list[Passage], quiet_from: datetime) -> None:
     """
     Fill in where the replay opened and split this song's music.
@@ -152,6 +165,8 @@ def _quiet_from(song: TruthSong, previous_end: datetime | None) -> datetime:
 def score(lines: list[str], songs: list[TruthSong], same: Any = _same) -> list[SongScore]:
     """Score every truth song against the replay's passages."""
     passages, _versions = parse(lines)
+    passages = sorted(passages, key=lambda p: p.started)
+    _close_open(passages)
     starts = song_starts(lines)
     scores = []
     previous_end: datetime | None = None
