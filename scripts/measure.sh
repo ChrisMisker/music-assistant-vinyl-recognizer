@@ -16,6 +16,9 @@
 # The worktree's debug-recordings must be a symlink to this repo's, so all runs land in one place.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# keep a Mac awake for the whole measurement: each replay holds its own caffeinate, but between two
+# replays nothing did, and idle sleep took over (2026-12-23: two hours asleep in one queue)
+if command -v caffeinate >/dev/null; then caffeinate -is -w $$ & fi
 [[ -f .measure.env ]] && source .measure.env
 : "${MEASURE_WORKTREE:?set it in .measure.env}" "${MEASURE_COLLECTION:?}"
 : "${MEASURE_LIBRARY_CASES:?}" "${MEASURE_RECORD_CASES:?}"
