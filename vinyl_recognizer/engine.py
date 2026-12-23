@@ -440,7 +440,7 @@ MIN_UNIQUE_COVERAGE_SECONDS = 30
 LOCAL_START_PRIOR_SECONDS = 15
 RELIABLE_POSITION_VOTES = 12
 # ...but kept after all when the gap at the end of the passage comes where that start and the
-# track's length put the song's end (0.13; the AudD analogue is _confirm_needle_drop): the song
+# track's length put the song's end (0.13; merged with the service's case in _confirm_start_by_gap): the song
 # end may come up to LOCAL_START_END_EARLY_SECONDS before (a fade-out reaches the silence
 # threshold before the stored length) or LOCAL_START_END_LATE_SECONDS after. Measured 2026-12-05
 # on the 31 distrusted local starts of all recordings: 10 gaps came -8.9..-0.2 s from that end
@@ -1509,7 +1509,7 @@ class RecognitionEngine:
                 and self.gap.silence_seconds >= WITHDRAW_AFTER_SILENCE_SECONDS
             ):
                 self._withdraw_shown_track(f"{WITHDRAW_AFTER_SILENCE_SECONDS:.0f}s of silence")
-            self._drop_prediction_at_side_end()
+            self._at_side_end()
             return  # inside a gap: no buffering, fingerprinting, matching or AudD
         self.passage.append(chunk, chunk_seconds)
         self._schedule(self.passage)
@@ -1537,8 +1537,14 @@ class RecognitionEngine:
         """Return whether the silence so far is long enough to end the side."""
         return self.gap.in_gap and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
 
-    def _drop_prediction_at_side_end(self) -> None:
-        """In a long silence the side has ended: the next side waits for a recognition."""
+    def _at_side_end(self) -> None:
+        """
+        Act on a long silence: the side has ended (the one "record side" rung).
+
+        The next side waits for a recognition (no prediction, no recent plays or record tracks
+        carried over), and a predicted track still waiting for its confirmation is confirmed when
+        it is the side's last track (_confirm_at_side_end).
+        """
         if self._recent_plays and self.gap.in_gap and self._side_ended():
             self._recent_plays.clear()  # the next side does not confirm this one
         if self._previous_record_tracks and self.gap.in_gap and self._side_ended():
@@ -1676,8 +1682,7 @@ class RecognitionEngine:
         self._merge_into_record_name(passage)
         self._commit_pending_length()
         self.last_close_at = self.stream_seconds
-        self._confirm_needle_drop(passage, level, chunk_seconds)
-        start_from_gap = self._confirm_local_start(passage, level, chunk_seconds)
+        start_from_gap = self._confirm_start_by_gap(passage, level, chunk_seconds)
         if passage.track_id is not None and passage.song_start_at is not None:
             self.last_play = (passage.track_id, passage.opened_at + passage.song_start_at)
         self._last_entry = (
@@ -1750,46 +1755,30 @@ class RecognitionEngine:
             )
             self.pending_length = (previous.track_id, length, self.gap.silence_dbfs)
 
-    def _confirm_needle_drop(self, passage: Passage, level: float, chunk_seconds: float) -> None:
-        """Trust a distrusted AudD timecode after all when a real gap comes where it said."""
-        if (
-            passage.doubted_start is None
-            or passage.implied_end_at is None
-            or passage.track_id is None
-            or passage.song_start_exact
-            or level <= DROPOUT_DBFS
-        ):
-            return
-        song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
-        if abs(song_end - passage.implied_end_at) > NEEDLE_DROP_END_TOLERANCE_SECONDS:
-            return
-        self.logger.info(
-            "The gap at %.0fs fits the end AudD's timecode implied (%.0fs): %s was a needle drop "
-            "(song started %.0fs before passage %s)",
-            song_end,
-            passage.implied_end_at,
-            describe(passage.metadata),
-            -passage.doubted_start,
-            passage.short_id,
-        )
-        passage.song_start_at, passage.song_start_exact = passage.doubted_start, True
-        passage.end_check_at = None
-        self._in_background(self._settle(passage))
+    def _confirm_start_by_gap(self, passage: Passage, level: float, chunk_seconds: float) -> bool:
+        """
+        Trust a distrusted song start after all when a real gap comes where it implied the end.
 
-    def _confirm_local_start(self, passage: Passage, level: float, chunk_seconds: float) -> bool:
-        """Trust a distrusted local song start after all when the gap comes where it said."""
-        local = passage.uncertain_local_start
+        Two kinds of distrusted start, far before a passage that began after a gap: the service's
+        timecode (doubted_start; Tom Odell 2026-11-24: 97 s implied, the gap at 93 s) and a weak
+        local position (uncertain_local_start; 2026-12-05: 10 of 31 fitted their gap). The
+        service's is judged first. Return True when the local one was trusted: its play length
+        is then not observed at this gap (as since 2026-12-05).
+        """
+        if passage.track_id is None or passage.song_start_exact or level <= DROPOUT_DBFS:
+            return False
+        song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
         if (
-            local is None
-            or passage.track_id is None
-            or passage.song_start_exact
-            or passage.song_start_at is None
-            or passage.track_end_at is None
-            or level <= DROPOUT_DBFS
+            passage.doubted_start is not None
+            and passage.implied_end_at is not None
+            and abs(song_end - passage.implied_end_at) <= NEEDLE_DROP_END_TOLERANCE_SECONDS
         ):
+            self._trust_doubted_start(passage, song_end)
+            return False
+        local = passage.uncertain_local_start
+        if local is None or passage.song_start_at is None or passage.track_end_at is None:
             return False
         implied_end = local + passage.track_end_at - passage.song_start_at
-        song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
         if not (
             -LOCAL_START_END_EARLY_SECONDS <= song_end - implied_end <= LOCAL_START_END_LATE_SECONDS
         ):
@@ -1806,6 +1795,23 @@ class RecognitionEngine:
         passage.song_start_at, passage.song_start_exact = local, True
         self._in_background(self._settle(passage))
         return True
+
+    def _trust_doubted_start(self, passage: Passage, song_end: float) -> None:
+        """Trust the service's distrusted timecode: the gap came where it said (a needle drop)."""
+        assert passage.doubted_start is not None  # checked by the caller
+        assert passage.implied_end_at is not None  # checked by the caller
+        self.logger.info(
+            "The gap at %.0fs fits the end AudD's timecode implied (%.0fs): %s was a needle drop "
+            "(song started %.0fs before passage %s)",
+            song_end,
+            passage.implied_end_at,
+            describe(passage.metadata),
+            -passage.doubted_start,
+            passage.short_id,
+        )
+        passage.song_start_at, passage.song_start_exact = passage.doubted_start, True
+        passage.end_check_at = None
+        self._in_background(self._settle(passage))
 
     @staticmethod
     def _soft_boundary_tail(passage: Passage, level: float) -> ClosedPlay | None:
@@ -2001,21 +2007,15 @@ class RecognitionEngine:
             passage.short_id,
         )
         passage.track_end_at = new_start
-        closed_at = passage.seconds
-        self._end_at_track_end(passage)
-        following = self.passage
-        if following is None:
-            return
-        self._identify(
-            following,
+        await self._open_next_song(
+            passage,
             new_id,
             metadata,
+            new_start,
             via=f"{self.service_name} (length check)",
-            song_start_at=new_start - closed_at,
-            song_start_exact=timecode is not None,
             duration=_track_length(metadata, hit),
+            exact=timecode is not None,
         )
-        await self._settle(following)
 
     def _end_at_track_end(self, passage: Passage) -> None:
         """Soft boundary: the track should have ended, but no gap came (a gapless record)."""
@@ -2431,13 +2431,9 @@ class RecognitionEngine:
         return await self._judge_timeline(passage)
 
     def _join_last_entry(self, passage: Passage, track_id: int | None) -> None:
-        """Make this passage a part of the last play's history entry (one entry, REJOIN_*)."""
+        """Make this passage a part of the last play's history entry (one entry)."""
         entry = self._last_entry
-        if (
-            entry is None
-            or entry[2] != track_id
-            or passage.opened_at - self.last_close_at > REJOIN_MAX_SILENCE_SECONDS
-        ):
+        if entry is None or entry[2] != track_id:
             return
         passage.continues = entry
         self.logger.info(
@@ -2478,11 +2474,11 @@ class RecognitionEngine:
         """
         Return how a part after a quiet moment relates to the play before it, or None.
 
-        The same play (one history entry): the same song after at most REJOIN_MAX_SILENCE_SECONDS
-        of silence, its song start no later than the play's (not played again from the start)
-        and at most QUIET_INTRO_MAX_SECONDS before its first part (a quiet intro below the
-        silence threshold: Sense, 2026-12-17/20). Whether its own position is trusted is
-        the caller's: see Continuation.
+        The same play: the same song after at most REJOIN_MAX_SILENCE_SECONDS of silence, its
+        song start no later than the play's (not played again from the start) and at most
+        QUIET_INTRO_MAX_SECONDS before its first part (a quiet intro below the silence threshold:
+        Sense, 2026-12-17/20). Such a part joins the play's history entry (one entry, whether or
+        not its own position is trusted: that is the caller's, see Continuation).
         """
         last, chain = self.last_play, self._last_chain
         if (
@@ -2508,6 +2504,7 @@ class RecognitionEngine:
         earliest = min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
         if not as_doubted and not earliest <= began <= last[1] + CONTINUATION_TOLERANCE_SECONDS:
             return None
+        self._join_last_entry(passage, track_id)
         return Continuation(
             agrees=abs(began - last[1]) <= CONTINUATION_TOLERANCE_SECONDS,
             as_doubted=as_doubted,
@@ -2575,10 +2572,7 @@ class RecognitionEngine:
             # the third part right, 26 s before where the first part's assumed start put it)
             if found is not None and (found.trusted or not found.play_exact):
                 self._log_continues(passage, metadata, start, found)
-                self._join_last_entry(passage, track_id)
                 return start, True
-            if found is not None:
-                self._join_last_entry(passage, track_id)  # the same play; its timecode doubted
             self.logger.info(
                 "AudD places %s %.0fs before this passage began, which began after a gap: "
                 "probably another edit's timecode; assuming the song started with it (passage %s)",
@@ -2628,13 +2622,9 @@ class RecognitionEngine:
         if found is not None and (found.trusted or (exact and not found.play_exact)):
             assert start is not None  # _continues_play needs it
             self._log_continues(passage, metadata, start, found)
-            self._join_last_entry(passage, track_id)
             # exact with evidence of its own, or by agreeing with a play whose start was exact (an
             # assumed start stays assumed: Sense, 2026-12-18 18:18)
             return start, exact or found.as_doubted or (found.agrees and found.play_exact)
-        if found is not None:
-            # the same play, but this part's position disagrees with it: its timing as below
-            self._join_last_entry(passage, track_id)
         if (
             start is not None
             and coherence is not None
@@ -5107,7 +5097,9 @@ class RecognitionEngine:
         except Exception:
             self.logger.exception("Could not check the end (passage %s)", passage.short_id)
 
-    async def _check_end(self, passage: Passage, pcm: bytes, window_end: float) -> None:
+    async def _check_end(  # noqa: PLR0911 - one return per outcome
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
         """
         Ask AudD whether the song ended where its first, distrusted timecode said.
 
@@ -5153,15 +5145,7 @@ class RecognitionEngine:
                 self._set_track_timing(passage, 0.0, _track_length(old_metadata))
                 self._publish(self._report(passage, old_metadata))
             return
-        await self._end_needle_drop(passage, hit, window_end)
-
-    async def _end_needle_drop(
-        self, passage: Passage, hit: dict[str, Any], window_end: float
-    ) -> None:
-        """AudD names another song at the implied end: close the needle-drop play there."""
-        old_id, old_metadata, doubted = passage.track_id, passage.metadata, passage.doubted_start
-        if old_id is None or old_metadata is None or doubted is None:
-            return
+        # another song at the implied end: close the needle-drop play there
         timecode = hit_timecode(hit)
         new_start = (
             None if timecode is None else window_end - timecode * self._passage_factor(passage)
@@ -5213,6 +5197,27 @@ class RecognitionEngine:
         await self._settle(passage)
         if not self._is_current(passage):
             return
+        await self._open_next_song(
+            passage, new_id, metadata, new_start, via=via, duration=duration, exact=True
+        )
+
+    async def _open_next_song(  # noqa: PLR0913 - the next song and how it was found
+        self,
+        passage: Passage,
+        new_id: int,
+        metadata: dict[str, Any],
+        new_start: float,
+        *,
+        via: str,
+        duration: Any,
+        exact: bool,
+    ) -> None:
+        """
+        Close the play at its track_end_at and open the next passage as the song found there.
+
+        The one step every "is the next song there?" check ends with: the end check of a needle
+        drop (by the service or the stored plays) and the length check of a song past its length.
+        """
         closed_at = passage.seconds
         self._end_at_track_end(passage)
         following = self.passage
@@ -5224,7 +5229,7 @@ class RecognitionEngine:
             metadata,
             via=via,
             song_start_at=new_start - closed_at,
-            song_start_exact=True,
+            song_start_exact=exact,
             duration=duration,
         )
         await self._settle(following)
@@ -5370,7 +5375,7 @@ class RecognitionEngine:
             return False
         # Two answers from one catalogue entry also agree when it is another edit (In The Air
         # Tonight 2026-11-20: AudD's 7:18 edit for the 5:13 single): the start sets the position
-        # shown, but is stored only once a gap (_confirm_needle_drop) or an end check
+        # shown, but is stored only once a gap (_confirm_start_by_gap) or an end check
         # (_close_needle_drop) confirms it; those, not an end guard, end the play.
         self.logger.info(
             "Two answers put the start of %s %.0fs before this passage: showing it as a needle "

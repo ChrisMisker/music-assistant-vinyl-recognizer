@@ -28,13 +28,11 @@ from vinyl_recognizer.engine import RecognitionEngine
 # switch name -> (method, neutral answer, what switching it off means)
 SWITCHES: dict[str, tuple[str, Any, str]] = {
     # segment
-    "needle-drop-gap": ("_confirm_needle_drop", None, "a gap never confirms a needle drop"),
-    "local-start-by-gap": (
-        "_confirm_local_start",
+    "start-by-gap": (
+        "_confirm_start_by_gap",
         False,
-        "a gap where a distrusted local start said never trusts it after all",
+        "a gap never confirms a distrusted song start (service timecode or local position)",
     ),
-    "end-needle-drop": ("_end_needle_drop", None, "no retried end check after a needle drop"),
     "soft-boundary": ("_end_at_track_end", None, "no track boundary at the expected end (no gap)"),
     "length-check": (
         "_check_past_length",
@@ -57,7 +55,7 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
     ),
     "duration-check": ("_duration_check_due", False, "no service request for a missing length"),
     "speed-check": ("_speed_check_due", False, "no speed check by the service (AudD)"),
-    "end-check": ("_end_check_due", False, "no service end check"),
+    "end-check": ("_end_check_due", False, "no service end check of a needle drop"),
     "local-end-check": ("_local_end_check_due", False, "no local end check"),
     "decide-position": ("_decide_position", None, "no position decided later from lookups"),
     "observe-length": ("_observe_length", None, "no length observed at a gap"),
@@ -65,14 +63,20 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
     "learn-speed-on-known": ("_learn_speed_on_known", None, "no speed learning on known tracks"),
     # record
     "check-prediction": ("_check_prediction", None, "a predicted track is never checked"),
-    "side-end-confirm": ("_confirm_at_side_end", None, "no confirmation when the side ends"),
-    "side-end-drop": ("_drop_prediction_at_side_end", None, "no dropping at the side end"),
+    "side-end": (
+        "_at_side_end",
+        None,
+        "a long silence never ends the side (no drop, no last-track confirmation)",
+    ),
     "record-context-at-gap": ("_record_context_at_gap", None, "no length check of a prediction"),
     "past-record-length": ("_at_track_end", None, "a prediction may run past its record length"),
     # play
     "join-soft-boundary": ("_join_after_soft_boundary", None, "no join after a soft boundary"),
-    "join-last-entry": ("_join_last_entry", None, "no join into the last Played entry"),
-    "continues-play": ("_continues_play", None, "a passage never continues the play before a gap"),
+    "continues-play": (
+        "_continues_play",
+        None,
+        "a passage never continues the play before a gap (nor joins its entry)",
+    ),
     # memory
     "early-windows": ("_store_early_windows", None, "the start of the track is not learned"),
 }
