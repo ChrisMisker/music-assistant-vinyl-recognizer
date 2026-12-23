@@ -2,6 +2,28 @@
 
 ## 0.3.0 (unreleased)
 
+**A rebuilt engine: steadier names when your record is known, one play across a player switch, and lighter on
+small hardware.**
+
+- **One stray answer no longer renames your record's track.** When the provider knows which record plays (Discogs or
+  My records) and the recognition service names a song that is not on the side playing, that single answer no longer
+  replaces the predicted track: the provider asks again and takes the new name only when a second answer agrees. On
+  the recorded record sessions this gave fewer wrong names and fewer songs split in two. A needle drop or another
+  record is still recognized: it only takes one more answer.
+- **A player switch mid-song stays one play.** Switching the output player restarts Music Assistant's audio analysis
+  in the middle of a song. The song now carries on as one entry on *Played*, and the record in context carries over
+  to the new session (if it started again within 10 minutes).
+- **Lighter on small hardware.** Looking up a song that is on none of your records (the moment the record guess
+  starts) no longer goes through a large Discogs collection one track at a time: with 15,000 tracks that took about
+  0.3 s on a fast computer and seconds on an HA Green, now about a millisecond. Comparing names against a record's
+  tracklist also moved off Music Assistant's event loop, so it cannot make playback stutter.
+- Under the hood the recognition engine is organized per question (where a song starts and ends, which song, its
+  timing, the record, what is shown, what is learned, what is asked). Nothing to set up.
+- What is sent: when an answer contradicts the record, one more request to the recognition service (Shazam by
+  default; AudD only if you chose it). A new session that starts within 20 s of the previous one counts as after a
+  short silence, so a song start the service reports far before it is checked once more (one request). Nothing new
+  is stored; the log has a few new lines (an answer held, the record of the previous session in context).
+
 ## 0.2.4 (2026-12-23)
 
 **Connect Discogs right from the page.** Without a Discogs token, *My records* offers a *Connect Discogs* button. It
