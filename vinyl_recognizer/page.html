@@ -836,8 +836,10 @@ async function showRecords() {
     toolbar.append(refresh);
   }
   if (canEdit && !data.discogs && data.settings_url) {
-    // the page opens in a tab of its own on the server's address, where MA's settings live
-    toolbar.append(el("a", { class: "button small", href: data.settings_url, target: "_blank", rel: "noopener",
+    // the page opens in a tab of its own on the server's address, where MA's settings live. Same tab on purpose:
+    // MA serves this page sandboxed, and a new tab would inherit the sandbox (no origin, no storage), where MA's
+    // app cannot start: the button seemed to do nothing (0.2.4)
+    toolbar.append(el("a", { class: "button small", href: data.settings_url,
       title: "Add a Discogs personal access token in the provider's settings" }, "Connect Discogs"));
   }
   if (canEdit) toolbar.append(el("button", { class: "small", onclick: () => recordDialog(null) }, "Add a record"));

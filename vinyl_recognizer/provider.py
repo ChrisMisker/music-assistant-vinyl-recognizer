@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
     from .guess import RecordFinder
 
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"

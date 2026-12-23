@@ -395,6 +395,11 @@ async def test_without_discogs_my_records_links_to_the_settings(db_path: Path) -
     )
     data = await _get(api, "api/records")
     assert (data["discogs"], data["settings_url"]) == (False, "/#/settings/editprovider/vinyl--x")
+    # MA serves the page sandboxed: a new tab would inherit the sandbox and MA's app could not start there
+    page = await api.handle("GET", "", {}, b"", can_edit=True)
+    assert page.html is not None
+    button = page.html[page.html.index("data.settings_url,") : page.html.index('"Connect Discogs"')]
+    assert "_blank" not in button
 
 
 async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path: Path) -> None:
