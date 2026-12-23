@@ -42,7 +42,7 @@ from .musicbrainz import GROUP_COVER_ART, MusicBrainzError, is_vinyl, side_of_nu
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable, Hashable
+    from collections.abc import Awaitable, Callable, Hashable
 
     from .discogs import DiscogsClient, SearchHit
     from .musicbrainz import MusicBrainzClient, Placement
@@ -283,9 +283,15 @@ class RecordGuesser:
         logger: logging.Logger,
         on_ready: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        run_blocking: Callable[..., Awaitable[Any]] = asyncio.to_thread,
     ) -> None:
-        """Search through finder; on_ready is called when new candidates are known."""
+        """
+        Search through finder; on_ready is called when new candidates are known.
+
+        run_blocking runs the matching of the found records' tracklists off the event loop.
+        """
         self._finder = finder
+        self._run_blocking = run_blocking
         self._logger = logger
         self._on_ready = on_ready
         self._clock = clock
@@ -383,7 +389,9 @@ class RecordGuesser:
         except Exception:
             self._logger.exception("RECORD GUESS: search failed")
             return
-        candidates = self._read_candidates(found, titles)
+        candidates: list[_Candidate] = await self._run_blocking(
+            self._read_candidates, found, titles
+        )
         # tracks heard while the search ran must fit too
         later = self._heard[len(heard) :] if self._heard[: len(heard)] == heard else []
         self._candidates = candidates

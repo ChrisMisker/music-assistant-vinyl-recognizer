@@ -17,6 +17,7 @@ import importlib.util
 import io
 import logging
 import pkgutil
+import sys
 import wave
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -82,6 +83,66 @@ def _window_work_stays_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> No
         guarded.__name__ = name
         for module in users:  # every engine module that calls it by its own binding
             monkeypatch.setattr(module, name, guarded)
+
+
+# Work as large as the collection or a record's tracklist (0.3, lighter hardware): every
+# CollectionStore method (blocking SQLite, and the fallbacks scan the whole collection), building
+# its index and the guesser's matching of found tracklists. Called by provider code on the event
+# loop's thread (unless through the harness' run_blocking) it fails a test; tests may call the
+# store directly for their setup.
+COLLECTION_SIZED_WORK = (
+    ("vinyl_recognizer.collection", "CollectionStore", None),
+    ("vinyl_recognizer.collection_index", "CollectionIndex", ("__init__",)),
+    ("vinyl_recognizer.guess", "RecordGuesser", ("_read_candidates",)),
+)
+
+
+INSIDE_COLLECTION_WORK: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "inside_collection_work", default=False
+)
+
+
+def _on_the_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return not OFFLOADED.get()
+
+
+@pytest.fixture(autouse=True)
+def _collection_work_stays_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail a test when provider code runs collection-sized work on the event loop."""
+    for module_name, class_name, names in COLLECTION_SIZED_WORK:
+        cls = getattr(importlib.import_module(module_name), class_name)
+        methods = names or [
+            name
+            for name, value in vars(cls).items()
+            if callable(value) and not name.startswith("__") and name != "_track"
+        ]
+        for name in methods:
+            original = getattr(cls, name)
+            assert callable(original), f"{class_name}.{name} is gone: update COLLECTION_SIZED_WORK"
+
+            def guarded(
+                *args: Any,
+                _original: Any = original,
+                _name: str = f"{class_name}.{name}",
+                **kwargs: Any,
+            ) -> Any:
+                if INSIDE_COLLECTION_WORK.get():  # called by guarded work: its caller was checked
+                    return _original(*args, **kwargs)
+                caller = sys._getframe(1).f_globals.get("__name__", "")
+                if caller.startswith("vinyl_recognizer") and _on_the_event_loop():
+                    msg = f"{_name} ran on the event loop: use run_blocking"
+                    raise AssertionError(msg)
+                token = INSIDE_COLLECTION_WORK.set(True)
+                try:
+                    return _original(*args, **kwargs)
+                finally:
+                    INSIDE_COLLECTION_WORK.reset(token)
+
+            monkeypatch.setattr(cls, name, guarded)
 
 
 @pytest.fixture(autouse=True)

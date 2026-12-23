@@ -17,7 +17,10 @@ this after installing). Measures, on 12 s of synthetic music in the real Sendspi
   collection off): MA's event loop shares the GIL, and a wait > ~75 ms lets Sendspin put 100 ms
   of silence into the source;
 - with --db: lookups of stored reference windows against the real database, READ-ONLY
-  (sqlite mode=ro; nothing is written, no schema check or migration runs).
+  (sqlite mode=ro; nothing is written, no schema check or migration runs);
+- a synthetic collection of COLLECTION_TRACKS tracks in a temporary database (never the real
+  one): building the index of its lenient fallbacks, looking up a track on none of the records
+  (the guesser's case) and matching a heard title against 16 found tracklists.
 
 Prints one line per measurement and a WARN line for every budget it exceeds. Exits 0 either
 way (a warning, not a failed deploy). Synthetic audio gives timing, never recognition results.
@@ -35,6 +38,7 @@ import os
 import sqlite3
 import statistics
 import sys
+import tempfile
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -53,7 +57,11 @@ RUNS = 5
 LOOKUPS = 8
 # Budgets for the HA Blue (ODROID-N2+), about 1.5x what it measured on 2026-11-26 (fingerprint
 # 1/16 max 579 ms, 1/4 489 ms, AudD sample 65 ms, warm lookup 123 ms, GIL wait 6 ms). The GIL
-# budget is absolute: MA's loop must never wait anywhere near Sendspin's ~75 ms.
+# budget is absolute: MA's loop must never wait anywhere near Sendspin's ~75 ms. Lighter hardware
+# (0.3, user 2026-12-23: an HA Green is ~1.5-2x slower than the Blue) must stay within it too, so
+# what runs on or against the event loop has half that room here: GIL wait 35 ms, a level 20 ms.
+# The collection budgets are provisional (Mac x 10) until the Blue has measured them.
+COLLECTION_TRACKS = 15000  # a large Discogs collection: ~1250 records
 BUDGETS_MS = {
     "fingerprint 1/16": 900.0,
     "fingerprint 1/4": 900.0,
@@ -65,7 +73,10 @@ BUDGETS_MS = {
     "level 1 s 96k s24": 20.0,
     "shazam signature": 500.0,  # async (Rust): it must not hold the GIL, see "gil wait"
     "lookup": 300.0,  # median
-    "gil wait": 50.0,
+    "collection index": 2500.0,  # off the loop, once per collection change
+    "track on no record": 30.0,  # median; worker thread
+    "16 tracklists": 30.0,  # the guesser's matching, worker thread
+    "gil wait": 35.0,
 }
 
 
@@ -208,6 +219,96 @@ def stored_windows(path: Path, count: int) -> list[dict[str, list[int]]]:
         return queries
 
 
+def _synthetic_release(discogs: Any, release_id: int, artist: str, titles: list[str]) -> Any:
+    return discogs.DiscogsRelease(
+        release_id,
+        f"Record {release_id}",
+        artist,
+        1980,
+        ("LP",),
+        None,
+        tuple(
+            discogs.DiscogsTrack(
+                f"{'AB'[i * 2 // len(titles)]}{i + 1}",
+                "AB"[i * 2 // len(titles)],
+                artist,
+                t,
+                180.0 + i,
+            )
+            for i, t in enumerate(titles)
+        ),
+    )
+
+
+def collection_work(database: Any, folder: Path) -> dict[str, tuple[Callable[[], Any], int]]:
+    """
+    Fill a temporary database with a synthetic collection; return the work to time.
+
+    Made before the GIL ticker starts (filling it is test setup): the timed work is building the
+    fallbacks' index, a track on none of the records, and the guesser's matching of 16 tracklists.
+    """
+    base = database.__name__.rsplit(".", 1)[0]
+    collection = importlib.import_module(f"{base}.collection")
+    discogs = importlib.import_module(f"{base}.discogs")
+    guess = importlib.import_module(f"{base}.guess")
+    words = [f"word{n}" for n in range(400)]
+    store = collection.CollectionStore(database.FingerprintDatabase(folder / "collection.sqlite3"))
+    per_record = 12
+    for record in range(COLLECTION_TRACKS // per_record):
+        titles = [
+            " ".join(words[(record * 7 + i * 13 + k) % len(words)] for k in range(3))
+            for i in range(per_record)
+        ]
+        store.save_tracklist_of_new(
+            _synthetic_release(discogs, record + 1, f"Artist {record % 700}", titles)
+        )
+    found = [
+        guess._record_tracks(  # noqa: SLF001 - the guesser's own conversion
+            _synthetic_release(
+                discogs, 90000 + n, "Found", [f"Found Title {n} {i} Of Sixteen" for i in range(15)]
+            )
+        )
+        for n in range(16)
+    ]
+    unknown = iter(range(10**6))
+
+    def build() -> None:
+        store._forget_index()  # noqa: SLF001 - time a fresh build
+        store.collection_index()
+
+    def track_on_no_record() -> None:
+        n = next(unknown)
+        store.find_tracks(f"Somebody {n}", f"Not On Any Record {n}", 200.0)
+
+    def match() -> None:
+        for tracks in found:
+            guess.placements(tracks, ["Found Title 3 4 Of Sixteen"])
+
+    return {
+        "collection index": (build, 3),
+        "track on no record": (track_on_no_record, 20),
+        "16 tracklists": (match, 3),
+    }
+
+
+def measure_lookups(database: Any, path: Path, results: dict[str, Any]) -> None:
+    """Time read-only lookups of stored reference windows in the real database."""
+    db = read_only_database(database, path)
+    queries = stored_windows(path, LOOKUPS)
+    if queries:  # the first lookup reads cold pages from disk (~0.5 s): no budget
+        begin = time.perf_counter()
+        db.lookup(queries[-1])
+        results["lookup cold ms"] = round((time.perf_counter() - begin) * 1000)
+    rows: list[int] = []
+    durations = []
+    for query in queries:
+        begin = time.perf_counter()
+        rows.append(len(db.lookup(query).rows))
+        durations.append((time.perf_counter() - begin) * 1000)
+    results["lookup"] = durations
+    results["lookup rows"] = rows
+
+
 def measure_line_in(
     fingerprints: Any,
     results: dict[str, Any],
@@ -258,6 +359,8 @@ def main() -> int:
     results["warm up ms"] = round((time.perf_counter() - start) * 1000)
 
     hashes = {}
+    scratch = tempfile.TemporaryDirectory()
+    collection = collection_work(database, Path(scratch.name))
     with GilTicker().running() as ticker:
         for divisor, name in ((16, "fingerprint 1/16"), (4, "fingerprint 1/4")):
             results[name] = timed(partial(fingerprints.fingerprint_window, pcm, fmt, divisor), RUNS)
@@ -282,20 +385,10 @@ def main() -> int:
 
             results["shazam signature"] = timed(sign, RUNS)
         if args.db is not None:
-            db = read_only_database(database, args.db)
-            queries = stored_windows(args.db, LOOKUPS)
-            if queries:  # the first lookup reads cold pages from disk (~0.5 s): no budget
-                begin = time.perf_counter()
-                db.lookup(queries[-1])
-                results["lookup cold ms"] = round((time.perf_counter() - begin) * 1000)
-            rows: list[int] = []
-            durations = []
-            for query in queries:
-                begin = time.perf_counter()
-                rows.append(len(db.lookup(query).rows))
-                durations.append((time.perf_counter() - begin) * 1000)
-            results["lookup"] = durations
-            results["lookup rows"] = rows
+            measure_lookups(database, args.db, results)
+        for name, (work, runs) in collection.items():
+            results[name] = timed(work, runs)
+    scratch.cleanup()
     results["gil wait"] = [ticker.worst * 1000]
     results["hashes"] = hashes
     return report(results, json_too=args.json)

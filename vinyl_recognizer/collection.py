@@ -11,12 +11,25 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
+import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from .collection_index import CollectionIndex
 from .database import DISCOGS_POSITION, DISCOGS_RELEASE_ID, artist_key, title_key
 from .discogs import CollectionItem, DiscogsClient, DiscogsError, DiscogsRelease
+from .name_keys import (
+    artist_keys,
+    close_keys,
+    core_words,
+    loose_words,
+    same_act,
+    same_main_keys,
+    similar_keys,
+    title_keys,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -86,10 +99,6 @@ def parse_tracklist(text: str, record_artist: str) -> list[tuple[str, str, str, 
         msg = f"at most {MAX_OWN_TRACKS} tracks"
         raise ValueError(msg)
     return tracks
-
-
-# separators between credited artists: "A & B", "A feat. B", "A, B", "A and B", "A x B"
-_ARTIST_SPLIT = re.compile(r"\s*(?:&|,|\+|/|\b(?:and|feat|featuring|ft|with|vs|x)\b\.?)\s*")
 
 
 @dataclass(frozen=True)
@@ -169,13 +178,6 @@ class SyncResult:
     merged: tuple[str, ...] = ()  # own records replaced by the same record on Discogs
 
 
-def _artists(name: str) -> set[str]:
-    # split before normalizing, which drops the commas ("Bing Crosby, David Bowie", 2026-12-17);
-    # "The Love Unlimited Orchestra" and "Love Unlimited Orchestra": one act
-    parts = (artist_key(part) for part in _ARTIST_SPLIT.split(name.casefold()))
-    return {part.removeprefix("the ") for part in parts if part}
-
-
 def same_artist(a: str, b: str) -> bool:
     """
     Return whether two artist lines name the same act, leniently.
@@ -184,60 +186,7 @@ def same_artist(a: str, b: str) -> bool:
     vs "Peabo Bryson"), so one shared credited artist is enough. Only used after the titles
     already match.
     """
-    key_a, key_b = artist_key(a), artist_key(b)
-    if not key_a or not key_b:
-        return False
-    return key_a == key_b or bool(_artists(a) & _artists(b))
-
-
-_BRACKETED = re.compile(r"\([^()]*\)")
-_FILLER_WORDS = frozenset({"the", "a", "an", "and"})
-# a title that is the start of the other: "Could It Be" for "Could It Be I'm In Love"
-_MIN_PREFIX_WORDS = 3
-
-
-def _core_words(title: str) -> list[str]:
-    key = title_key(title)  # edition suffixes gone, " - Live" turned into "(live)"
-    core = _BRACKETED.sub(" ", key)
-    words = [w for w in core.replace("&", " and ").split() if w not in _FILLER_WORDS]
-    return words or key.split()
-
-
-_WORD = re.compile(r"\w+")
-# a word this long, or a title of this many words, may differ by one typo (see close_title)
-_TYPO_MIN_LETTERS = 5
-_TYPO_MIN_WORDS = 3
-
-
-def _loose_word(word: str) -> str:
-    # a possessive or plural s ("Joe Turner's Blues", "The Sounds Of Silence"), then a dropped g
-    # ("Walkin'", Discogs' "Lovin"): both sides lose them, so they compare equal
-    if len(word) >= 4 and word.endswith("s"):  # "is", "us", "was" stay
-        word = word[:-1]
-    if len(word) >= 4 and word.endswith("ing"):  # "sing", "king" stay
-        word = word[:-1]
-    return word
-
-
-def _loose_words(title: str) -> list[str]:
-    # the core words, with any punctuation as a word break ("Fair/Canticle", "Fair / Canticle")
-    return [_loose_word(w) for w in _WORD.findall(" ".join(_core_words(title)))]
-
-
-def _one_edit(a: str, b: str) -> bool:
-    """Return whether a and b differ by one letter added, dropped, changed or swapped."""
-    if a == b or abs(len(a) - len(b)) > 1:
-        return False
-    if len(a) == len(b):
-        diff = [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
-        return len(diff) == 1 or (
-            len(diff) == 2  # two neighbours swapped
-            and diff[1] == diff[0] + 1
-            and a[diff[0]] == b[diff[1]]
-            and a[diff[1]] == b[diff[0]]
-        )
-    short, long_ = sorted((a, b), key=len)
-    return any(long_[:i] + long_[i + 1 :] == short for i in range(len(long_)))
+    return same_act(artist_keys(a), artist_keys(b))
 
 
 def close_title(a: str, b: str) -> bool:
@@ -252,36 +201,12 @@ def close_title(a: str, b: str) -> bool:
     then a small edit distance): the words compared leniently must be equal, except one word
     that may differ by one edit when it has 5+ letters or the title has 3+ words.
     """
-    return close_words(title_words(a), title_words(b))
+    return close_keys(title_keys(a), title_keys(b))
 
 
 def title_words(title: str) -> list[str]:
     """Return a title's words as close_words compares them (compute once, compare often)."""
-    return _loose_words(title)
-
-
-def close_words(wa: list[str], wb: list[str]) -> bool:
-    """Return close_title for two titles' title_words."""
-    if wa == wb:
-        return bool(wa)
-    if len(wa) != len(wb):
-        return False
-    diff = [(x, y) for x, y in zip(wa, wb, strict=True) if x != y]
-    if len(diff) != 1:
-        return False
-    x, y = diff[0]
-    return (max(len(x), len(y)) >= _TYPO_MIN_LETTERS or len(wa) >= _TYPO_MIN_WORDS) and _one_edit(
-        x, y
-    )
-
-
-# where a subtitle starts: "Going Home: Theme Of The Local Hero", "Going Home (Theme From ...)"
-_SUBTITLE = re.compile(r"\s*(?::|\(|\[|\s-\s)")
-
-
-def main_title(title: str) -> str:
-    """Return a title without its subtitle (the part from ':', '(', '[' or ' - ' on)."""
-    return _SUBTITLE.split(title.strip(), maxsplit=1)[0]
+    return list(loose_words(title))
 
 
 def same_main_title(a: str, b: str) -> bool:
@@ -292,10 +217,7 @@ def same_main_title(a: str, b: str) -> bool:
     Home (Theme From The Local Hero)". Only when at least one of them has a subtitle, and only used
     with the same act and fitting lengths (spelled_tracks).
     """
-    main_a, main_b = main_title(a), main_title(b)
-    if main_a == a.strip() and main_b == b.strip():
-        return False
-    return close_words(_loose_words(main_a), _loose_words(main_b))
+    return same_main_keys(title_keys(a), title_keys(b))
 
 
 def similar_title(a: str, b: str) -> bool:
@@ -309,13 +231,10 @@ def similar_title(a: str, b: str) -> bool:
     Bracketed parts and "the/a/and" are ignored; a title of 3+ words may be the start of the other;
     spelling differences count as the same (close_title), and so do other subtitles ("Going Home:
     Theme Of The Local Hero" / "Going Home (Theme From The Local Hero)", same_main_title).
-    Too loose for the whole collection; used for the record that plays.
+    Too loose for the whole collection; used for the record that plays. The keys of each title
+    are computed once (name_keys).
     """
-    if title_key(a) == title_key(b) or close_title(a, b) or same_main_title(a, b):
-        return True
-    wa, wb = _loose_words(a), _loose_words(b)
-    short, long_ = sorted((wa, wb), key=len)
-    return len(short) >= _MIN_PREFIX_WORDS and long_[: len(short)] == short
+    return similar_keys(title_keys(a), title_keys(b))
 
 
 def _move_release(db: Any, old_id: int, new_id: int) -> None:
@@ -349,12 +268,60 @@ def _move_release(db: Any, old_id: int, new_id: int) -> None:
         )
 
 
+# per database: how often its collection tables were written (CollectionStore._forget_index)
+_GENERATIONS: weakref.WeakKeyDictionary[FingerprintDatabase, int] = weakref.WeakKeyDictionary()
+_GENERATION_LOCK = threading.Lock()
+
+
 class CollectionStore:
     """Blocking access to the cached collection in the fingerprint database."""
 
     def __init__(self, db: FingerprintDatabase) -> None:
         """Use the tables of db (schema v3)."""
         self._db = db
+        # the fallbacks' index (collection_index), built on first use; every write of any store
+        # on this database moves the database's collection generation on, which drops it
+        self._index: CollectionIndex | None = None
+        self._index_generation = -1
+        self._index_lock = threading.Lock()
+
+    def _forget_index(self) -> None:
+        """Move this database's collection generation on: every store's index is stale now."""
+        with _GENERATION_LOCK:
+            _GENERATIONS[self._db] = _GENERATIONS.get(self._db, 0) + 1
+
+    def collection_index(self) -> CollectionIndex:
+        """Return the fallbacks' index of the whole collection, built once per change (blocking)."""
+        with self._index_lock:
+            with _GENERATION_LOCK:
+                generation = _GENERATIONS.get(self._db, 0)
+            if self._index is not None and generation == self._index_generation:
+                return self._index
+            with self._db.transaction() as db:
+                rows = db.execute(
+                    "SELECT t.release_id, t.track_index, t.artist, t.title, t.duration_seconds,"
+                    " r.artist FROM discogs_tracks t"
+                    " JOIN discogs_releases r ON r.release_id = t.release_id"
+                    " ORDER BY t.release_id, t.track_index"
+                ).fetchall()
+            self._index, self._index_generation = CollectionIndex(rows), generation
+            return self._index
+
+    def _tracks_at(self, places: list[tuple[int, int]]) -> list[CollectionTrack]:
+        """Return the collection tracks at these (release id, track index) places, in order."""
+        if not places:
+            return []
+        with self._db.transaction() as db:
+            rows = [
+                db.execute(
+                    f"SELECT {self._TRACK_COLUMNS} FROM discogs_tracks t"  # noqa: S608 - fixed columns
+                    " JOIN discogs_releases r ON r.release_id = t.release_id"
+                    " WHERE t.release_id=? AND t.track_index=?",
+                    place,
+                ).fetchone()
+                for place in places
+            ]
+        return [self._track(row) for row in rows if row is not None]
 
     def state(self) -> dict[str, str]:
         """Return the sync state (username, date of the last complete sync)."""
@@ -382,6 +349,7 @@ class CollectionStore:
             db.execute("DELETE FROM discogs_tracks WHERE release_id > 0")
             db.execute("DELETE FROM discogs_releases WHERE release_id > 0")
             db.execute("DELETE FROM discogs_state")
+        self._forget_index()
 
     def replace_collection(self, items: list[CollectionItem]) -> tuple[int, int]:
         """
@@ -420,6 +388,7 @@ class CollectionStore:
             db.executemany(
                 "DELETE FROM discogs_releases WHERE release_id=?", [(rid,) for rid in gone]
             )
+        self._forget_index()
         return len(wanted - known), len(gone)
 
     def releases_without_tracklist(self) -> list[int]:
@@ -459,6 +428,7 @@ class CollectionStore:
                 " cover_url=COALESCE(?, cover_url) WHERE release_id=?",
                 (release.cover_url, release.release_id),
             )
+        self._forget_index()
 
     def tracklist_age_hours(self, release_id: int) -> float | None:
         """Return how old a release's cached tracklist is; None when never fetched or unknown."""
@@ -557,27 +527,21 @@ class CollectionStore:
         differs only in its subtitle counts too when both lengths are known and fit
         (same_main_title, within TITLE_ONLY_LENGTH_TOLERANCE_SECONDS).
         """
-        with self._db.transaction() as db:
-            rows = db.execute(
-                f"SELECT {self._TRACK_COLUMNS} FROM discogs_tracks t"  # noqa: S608 - fixed columns
-                " JOIN discogs_releases r ON r.release_id = t.release_id"
-                " ORDER BY t.release_id, t.track_index"
-            ).fetchall()
-        return [
-            track
-            for track in map(self._track, rows)
-            if same_artist(track.artist, artist)
-            and (
-                close_title(track.title, title)
+        wanted = title_keys(title)
+        return self._tracks_at(
+            [
+                (track.release_id, track.track_index)
+                for track in self.collection_index().by_act(artist_keys(artist))
+                if close_keys(title_keys(track.title), wanted)
                 or (
                     length_seconds is not None
                     and track.duration_seconds is not None
                     and abs(track.duration_seconds - length_seconds)
                     <= TITLE_ONLY_LENGTH_TOLERANCE_SECONDS
-                    and same_main_title(track.title, title)
+                    and same_main_keys(title_keys(track.title), wanted)
                 )
-            )
-        ]
+            ]
+        )
 
     def title_only_tracks(
         self, artist: str, title: str, length_seconds: float | None = None
@@ -592,29 +556,19 @@ class CollectionStore:
         Nor when both lengths are known and differ by more than TITLE_ONLY_LENGTH_TOLERANCE_SECONDS:
         then it is another song by that name.
         """
-        words = _core_words(title)
-        with self._db.transaction() as db:
-            rows = db.execute(
-                f"SELECT {self._TRACK_COLUMNS} FROM discogs_tracks t"  # noqa: S608 - fixed columns
-                " JOIN discogs_releases r ON r.release_id = t.release_id"
-                " ORDER BY t.release_id, t.track_index"
-            ).fetchall()
-        tracks = [self._track(row) for row in rows]
-        if any(
-            same_artist(t.artist, artist) or same_artist(t.release_artist, artist) for t in tracks
-        ):
+        index = self.collection_index()
+        if index.has_act(artist_keys(artist)):
             return []
-        return [
-            track
-            for track in tracks
-            if _core_words(track.title) == words
-            and (
-                length_seconds is None
+        return self._tracks_at(
+            [
+                (track.release_id, track.track_index)
+                for track in index.by_core_words(core_words(title))
+                if length_seconds is None
                 or track.duration_seconds is None
                 or abs(track.duration_seconds - length_seconds)
                 <= TITLE_ONLY_LENGTH_TOLERANCE_SECONDS
-            )
-        ]
+            ]
+        )
 
     def tracklist(self, release_id: int) -> list[CollectionTrack]:
         """Return a cached release's tracks in order (empty when unknown)."""
@@ -626,6 +580,14 @@ class CollectionStore:
                 (release_id,),
             ).fetchall()
         return [self._track(row) for row in rows]
+
+    def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
+        """Return the tracks of one record with this title: the exact title, else a similar one."""
+        tracks = self.tracklist(release_id)
+        key = title_key(title)
+        if exact := [t for t in tracks if title_key(t.title) == key]:
+            return exact
+        return [t for t in tracks if similar_title(t.title, title)]
 
     def next_on_side(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track after this one on the same side; None at the end of a side."""
@@ -760,11 +722,13 @@ class CollectionStore:
             return False
         with self._db.transaction() as db:
             db.execute("DELETE FROM discogs_tracks WHERE release_id=?", (release_id,))
-            return bool(
+            deleted = bool(
                 db.execute(
                     "DELETE FROM discogs_releases WHERE release_id=?", (release_id,)
                 ).rowcount
             )
+        self._forget_index()
+        return deleted
 
     def own_duplicates(self) -> list[tuple[int, int, bool]]:
         """
@@ -822,6 +786,7 @@ class CollectionStore:
             )
             db.execute("DELETE FROM discogs_tracks WHERE release_id=?", (own_id,))
             db.execute("DELETE FROM discogs_releases WHERE release_id=?", (own_id,))
+        self._forget_index()
         return True
 
     def record_named(self, artist: str, title: str) -> int | None:
@@ -1178,11 +1143,10 @@ class RecordLookup:
         """
         if self._guesser is not None and self._guessed(release_id):
             return self._guesser.on_record(release_id, title)
-        key = title_key(title)
-        tracks: list[CollectionTrack] = await self._run_blocking(self._store.tracklist, release_id)
-        if exact := [t for t in tracks if title_key(t.title) == key]:
-            return exact
-        return [t for t in tracks if similar_title(t.title, title)]
+        found: list[CollectionTrack] = await self._run_blocking(
+            self._store.on_record, release_id, title
+        )
+        return found
 
     async def play_counts(self, tracks: list[CollectionTrack]) -> dict[int, int]:
         """

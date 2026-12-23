@@ -17,7 +17,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, TypeIs
 
-from .collection import close_words, is_own, same_artist, title_words
+from .collection import is_own, same_artist, title_words
 from .database import (
     ALIASES,
     DISCOGS_POSITION,
@@ -27,6 +27,7 @@ from .database import (
     artist_key,
     title_key,
 )
+from .name_keys import close_words
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
