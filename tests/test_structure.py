@@ -185,3 +185,29 @@ def test_thresholds_live_in_rules() -> None:
                 if isinstance(target, ast.Name) and target.id.isupper() and numeric
             )
     assert offences == []
+
+
+def test_each_passage_field_has_one_writer() -> None:
+    """Every field of the shared Passage is written by one module (its owning part)."""
+    exceptions = {
+        "follows": {"segment", "memory"},  # Segment hands a closed play over, Memory takes it
+        "evidence": {"segment", "timeline"},  # Segment frees it, Timeline clears it when done
+    }
+    writers: dict[str, set[str]] = {}
+    for name, tree in _modules().items():
+        if name == "passage":
+            continue
+        for node in ast.walk(tree):
+            target = _written(node)
+            if (
+                target is not None
+                and isinstance(target.value, ast.Name)
+                and target.value.id in {"passage", "following", "resumed"}
+            ):
+                writers.setdefault(target.attr, set()).add(name)
+    shared = {
+        field: modules
+        for field, modules in writers.items()
+        if len(modules) > 1 and exceptions.get(field) != modules
+    }
+    assert shared == {}

@@ -216,12 +216,72 @@ class MemoryPart(Part):
         )
         return False
 
+    async def keep_window(
+        self, passage: Passage, window_end: float, query: Fingerprints, pcm: bytes
+    ) -> None:
+        """Keep a lookup window and its stream holes, to learn once the passage is identified."""
+        passage.early_windows.append((window_end, query))
+        passage.early_holes[window_end] = await self.holes(pcm)
+
+    @staticmethod
+    def take_early_windows(
+        passage: Passage,
+    ) -> tuple[list[tuple[float, Fingerprints]], dict[float, int]]:
+        """Take the passage's kept lookup windows and their stream holes (the passage keeps none)."""
+        windows, passage.early_windows = passage.early_windows, []
+        holes, passage.early_holes = passage.early_holes, {}
+        return windows, holes
+
+    def learn_due(self, passage: Passage) -> bool:
+        """
+        Return whether an identified passage learns a window now (every LEARN_INTERVAL_SECONDS).
+
+        Learning stops for good before the expected end (learn_guard: the next song may already
+        play there) and after learn_limit seconds; learn_on lifts the stop.
+        """
+        if passage.seconds < passage.next_learn_at or passage.learning_capped:
+            return False
+        if (
+            passage.track_end_at is not None
+            and passage.seconds > passage.track_end_at - self.learn_guard(passage)
+        ):
+            passage.learning_capped = True
+            self.logger.info(
+                "Passage %s: stopped learning %ds before the expected end of %s (%.0fs)",
+                passage.short_id,
+                self.learn_guard(passage),
+                describe(passage.metadata),
+                passage.track_end_at,
+            )
+            return False
+        limit = self.learn_limit(passage)
+        if passage.seconds > limit:
+            passage.learning_capped = True
+            self.logger.info("Passage %s: stopped learning after %ds", passage.short_id, limit)
+            return False
+        passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
+        return True
+
+    @staticmethod
+    def start_learning(passage: Passage) -> None:
+        """Start learning a just-identified passage: its first window after one interval."""
+        passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
+
+    @staticmethod
+    def learn_on(passage: Passage) -> None:
+        """Lift a stop of learning: the song goes on past the end it was expected to have."""
+        passage.learning_capped = False
+
+    @staticmethod
+    def settle_again(passage: Passage) -> None:
+        """Let the next settle store the play's start and length again (its timing changed)."""
+        passage.settled = False
+
     async def store_early_windows(self, passage: Passage) -> None:
         """Store the lookup windows of a just-identified passage as references."""
         if passage.title_doubted:
             return  # kept until the title check answers (_end_title_doubt)
-        windows, passage.early_windows = passage.early_windows, []
-        holes, passage.early_holes = passage.early_holes, {}
+        windows, holes = self.take_early_windows(passage)
         within = [(end, hashes) for end, hashes in windows if self._within_song(passage, end)]
         if len(within) < len(windows):
             self.logger.info(

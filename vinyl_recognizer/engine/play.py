@@ -227,6 +227,11 @@ class PlayPart(Part):
             else (passage.track_id, passage.opened_at, passage.song_start_exact)
         )
 
+    @staticmethod
+    def note_how(passage: Passage, via: str, outcome: str | None) -> None:
+        """Remember how the passage got its name, for the play history (via, outcome)."""
+        passage.via, passage.outcome = via, outcome
+
     def reshow(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """Report the passage again (new timing), keeping the names shown (the record's, if any)."""
         if self.shown_passage_id != passage.id:

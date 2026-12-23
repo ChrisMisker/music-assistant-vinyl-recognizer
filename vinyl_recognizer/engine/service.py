@@ -103,7 +103,7 @@ class ServicePart(Part):
             return None
         if not holes_checked and await self.wait_for_clean_sample(passage, pcm):
             return None
-        passage.audd_attempts += 1
+        self.count_attempt(passage)
         fast = self.audd_thorough or passage.audd_attempts < rules.AUDD_FAST_ATTEMPTS
         passage.next_audd_at = passage.seconds + (
             rules.AUDD_FAST_INTERVAL_SECONDS if fast else rules.AUDD_SLOW_INTERVAL_SECONDS
@@ -134,7 +134,7 @@ class ServicePart(Part):
             passage.audd_last_miss = answer.reason
             await self.speed.note_tentative_miss(passage)
             return None
-        passage.audd_hit_speed_percent = speed
+        self.speed.note_hit_speed(passage, speed)
         return answer
 
     async def send(
@@ -178,6 +178,11 @@ class ServicePart(Part):
             wav, pcm, passage, window_end, f"{kind}hit: {describe(result)}", speed=speed
         )
         return result
+
+    @staticmethod
+    def count_attempt(passage: Passage) -> None:
+        """Count a request about the passage (the attempt limit and the speed pattern use it)."""
+        passage.audd_attempts += 1
 
     def ask_by(self, passage: Passage, seconds: float) -> None:
         """Let the passage's next attempt come no later than seconds (passage time)."""

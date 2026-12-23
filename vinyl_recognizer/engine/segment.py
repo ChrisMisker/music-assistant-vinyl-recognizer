@@ -210,9 +210,9 @@ class SegmentPart(Part):
 
     def _release(self, passage: Passage) -> None:
         """Free a closed passage's heavy state in a worker thread, not on the event loop."""
-        evidence, windows = passage.evidence, passage.early_windows
+        evidence = passage.evidence
         passage.evidence = TimelineEvidence(self.engine.frame_seconds, self.timed)
-        passage.early_windows = []
+        windows, _ = self.memory.take_early_windows(passage)
         self.in_background(self._free(evidence, windows))
         if passage.end_evidence is not None:
             end_evidence, passage.end_evidence = passage.end_evidence, None
@@ -421,7 +421,7 @@ class SegmentPart(Part):
             # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
             passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
             self.timeline.forget_end(passage)
-            passage.learning_capped = False  # learn the rest of the longer edit
+            self.memory.learn_on(passage)  # learn the rest of the longer edit
             return
         timecode = hit_timecode(hit)
         new_start = self.timeline.start_from_timecode(passage, window_end, timecode)
@@ -494,6 +494,16 @@ class SegmentPart(Part):
                 passage.seconds,
             )
 
+    @staticmethod
+    def plan_end_check(passage: Passage, at: float) -> None:
+        """Ask whether the song has ended once the passage reaches at (a needle drop?)."""
+        passage.end_check_at = at
+
+    @staticmethod
+    def cancel_end_check(passage: Passage) -> None:
+        """No (further) end check for this passage."""
+        passage.end_check_at = None
+
     def end_check_due(self, passage: Passage, window_end: float) -> bool:
         """Return whether the end check of a needle drop is due and the service may be asked."""
         return (
@@ -525,7 +535,7 @@ class SegmentPart(Part):
         """
         if await self.service.wait_for_clean_sample(passage, pcm):
             return  # the check stays due for a cleaner window
-        passage.end_check_at = None
+        self.cancel_end_check(passage)
         passage.end_check_attempts += 1
         old_id, old_metadata, doubted = passage.track_id, passage.metadata, passage.doubted_start
         if old_id is None or old_metadata is None or doubted is None:
@@ -543,7 +553,7 @@ class SegmentPart(Part):
         if hit is None:
             if passage.end_check_attempts < rules.END_CHECK_ATTEMPTS:
                 # again once AudD may be asked: 30 s apart, not the slower cadence of attempts
-                passage.end_check_at = window_end
+                self.plan_end_check(passage, window_end)
                 self.service.ask_by(passage, passage.seconds + rules.AUDD_MIN_INTERVAL_SECONDS)
             return
         if same_song(hit, old_metadata):

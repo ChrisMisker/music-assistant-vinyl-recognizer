@@ -150,7 +150,7 @@ class SpeedPart(Part):
         await self._store_calibration()
         if not self.is_current(passage):
             return None
-        passage.audd_hit_speed_percent = round((low + high) / 2, 3)
+        self.note_hit_speed(passage, round((low + high) / 2, 3))
         return hit
 
     async def _measure_window(
@@ -400,6 +400,11 @@ class SpeedPart(Part):
     def _speed_factor(self) -> float:
         """Real (turntable) seconds per second of the original recording, from the correction."""
         return 1.0 + self.base_speed_percent / 100.0
+
+    @staticmethod
+    def note_hit_speed(passage: Passage, speed: float) -> None:
+        """Remember the speed (%) at which the service named the passage's song (its timecodes)."""
+        passage.audd_hit_speed_percent = speed
 
     def passage_factor(self, passage: Passage) -> float:
         """Return the speed factor for AudD's timecode and length here (the hit's sample)."""

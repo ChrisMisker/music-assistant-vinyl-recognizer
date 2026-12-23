@@ -147,8 +147,7 @@ class SongPart(Part):
             kept = rules.MAX_PREDICTED_WINDOWS if passage.prediction else rules.MAX_EARLY_WINDOWS
             self.record.keep_verify_sample(passage, pcm, window_end, full=full)
             if full and len(passage.early_windows) < kept:
-                passage.early_windows.append((window_end, query))
-                passage.early_holes[window_end] = await self.memory.holes(pcm)
+                await self.memory.keep_window(passage, window_end, query, pcm)
             local = await self.run_blocking(self.db.lookup, query, passage.id)
             if not self.is_current(passage):
                 return
@@ -287,8 +286,7 @@ class SongPart(Part):
         await self.memory.settle(passage)
         # Learn every lookup window of this passage, including the one AudD identified.
         if not passage.early_windows or passage.early_windows[-1][0] != window_end:
-            passage.early_windows.append((window_end, query))
-            passage.early_holes[window_end] = await self.memory.holes(pcm)
+            await self.memory.keep_window(passage, window_end, query, pcm)
         await self.memory.store_early_windows(passage)
 
     async def _judge_local(self, passage: Passage, local: LocalLookup) -> bool:
@@ -492,9 +490,9 @@ class SongPart(Part):
             # them (Bee Gees live, 2026-11-25: How Deep Is Your Love into You Should Be Dancing).
             passage.play_song_start_at = previous.song_start_at - previous.closed_at
         passage.identified_locally = via == "local"
-        passage.via, passage.outcome = via, None
+        self.play.note_how(passage, via, None)
         passage.confirmer.reset()
-        passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
+        self.memory.start_learning(passage)
         passage.identified_at = passage.seconds
         if via == "local" and duration is None:
             self.timeline.ask_length(passage, metadata)
@@ -577,8 +575,8 @@ class SongPart(Part):
             passage.short_id,
         )
         self.timeline.forget_end(passage)
-        passage.settled = False
-        passage.learning_capped = False
+        self.memory.settle_again(passage)
+        self.memory.learn_on(passage)
         self.identify(
             passage,
             new_id,
@@ -604,6 +602,11 @@ class SongPart(Part):
         if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
             return None
         return new_id, metadata
+
+    @staticmethod
+    def refresh_metadata(passage: Passage, metadata: dict[str, Any]) -> None:
+        """Use the stored metadata of the passage's track (a check filled in a field)."""
+        passage.metadata = metadata
 
     @staticmethod
     def doubt_title(passage: Passage) -> None:

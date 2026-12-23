@@ -389,8 +389,7 @@ class RecordPart(Part):
                 )
                 expected = -1.0  # never "ended at its length" below
             elif expected is None and song_end >= rules.NEIGHBOUR_MIN_SECONDS:
-                windows, passage.early_windows = passage.early_windows, []
-                holes, passage.early_holes = passage.early_holes, {}
+                windows, holes = self.memory.take_early_windows(passage)
                 self.awaiting_neighbour = AwaitingNeighbour(
                     passage, predicted, (windows, holes), song_end, self.segment.gap.silence_dbfs
                 )
@@ -407,8 +406,7 @@ class RecordPart(Part):
                 and expected >= 0
                 and self._ended_at(song_end, expected, measured=False)
             ):
-                windows, passage.early_windows = passage.early_windows, []
-                holes, passage.early_holes = passage.early_holes, {}
+                windows, holes = self.memory.take_early_windows(passage)
                 self.in_background(
                     self._learn_prediction(
                         passage,
@@ -431,8 +429,7 @@ class RecordPart(Part):
                         f"{expected:.0f}s" if expected is not None else "unknown",
                         passage.short_id,
                     )
-                windows, passage.early_windows = passage.early_windows, []
-                holes, passage.early_holes = passage.early_holes, {}
+                windows, holes = self.memory.take_early_windows(passage)
                 sample, passage.verify_sample = passage.verify_sample, None
                 if predicted.guessed and passage.prediction_checked:
                     sample = None  # the service was asked during the passage: not twice
@@ -572,7 +569,7 @@ class RecordPart(Part):
             report["playback_duration_seconds"] = played
         if not self.play.show(passage, report):
             return
-        passage.via, passage.outcome = "Discogs", OUTCOME_PREDICTED
+        self.play.note_how(passage, "Discogs", OUTCOME_PREDICTED)
         self.logger.info(
             "RECORD CONTEXT: predicted %s %s - %s on %s (passage %s; not confirmed yet, no AudD)",
             track.position,
@@ -896,7 +893,7 @@ class RecordPart(Part):
             return None
         window_end, pcm = sample
         speed = self.service.attempt_speed(1)
-        passage.audd_attempts += 1
+        self.service.count_attempt(passage)
         self.logger.info(
             "RECORD CONTEXT: asking AudD once whether %s %s played (sample %.0f-%.0fs at "
             "%+.1f%%, passage %s)",
@@ -1089,8 +1086,7 @@ class RecordPart(Part):
             and passage.early_windows
             and song_end >= rules.NEIGHBOUR_MIN_SECONDS
         ):
-            kept = (passage.early_windows, passage.early_holes)
-            passage.early_windows, passage.early_holes = [], {}
+            kept = self.memory.take_early_windows(passage)
         self.recent_plays.append(RecentPlay(passage, kept, song_end, self.segment.gap.silence_dbfs))
 
     async def _confirm_backwards(

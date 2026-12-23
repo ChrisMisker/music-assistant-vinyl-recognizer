@@ -33,7 +33,6 @@ from ..fingerprints import PANAKO_FRAME_SECONDS, Fingerprints, PcmFormat, pcm_db
 from ..speed_calibration import SpeedCalibration, wall_clock
 from . import rules
 from .memory import MemoryPart
-from .names import describe
 from .play import PlayPart
 from .record import RecordPart
 from .segment import GapEvent, GapSettings, SegmentPart
@@ -261,7 +260,7 @@ class RecognitionEngine:
         """Return whether passage is still the open one: the guard every task checks after an await."""
         return not self.stopped and self.passage is passage
 
-    def _schedule(self, passage: Passage) -> None:  # noqa: PLR0911 - one return per case
+    def _schedule(self, passage: Passage) -> None:
         if not self.slot_free(passage):
             return
         if not passage.window_ready:
@@ -279,28 +278,8 @@ class RecognitionEngine:
                     self.segment.check_end_safely(passage, bytes(passage.pcm), passage.seconds)
                 )
                 return
-            if passage.seconds < passage.next_learn_at or passage.learning_capped:
-                return
-            if (
-                passage.track_end_at is not None
-                and passage.seconds > passage.track_end_at - self.memory.learn_guard(passage)
-            ):
-                passage.learning_capped = True
-                self.logger.info(
-                    "Passage %s: stopped learning %ds before the expected end of %s (%.0fs)",
-                    passage.short_id,
-                    self.memory.learn_guard(passage),
-                    describe(passage.metadata),
-                    passage.track_end_at,
-                )
-                return
-            limit = self.memory.learn_limit(passage)
-            if passage.seconds > limit:
-                passage.learning_capped = True
-                self.logger.info("Passage %s: stopped learning after %ds", passage.short_id, limit)
-                return
-            passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
-            self.start(self.memory.learn(passage, bytes(passage.pcm), passage.seconds))
+            if self.memory.learn_due(passage):
+                self.start(self.memory.learn(passage, bytes(passage.pcm), passage.seconds))
             return
         if passage.seconds >= passage.next_local_at:
             passage.next_local_at = passage.seconds + rules.LOCAL_INTERVAL_SECONDS

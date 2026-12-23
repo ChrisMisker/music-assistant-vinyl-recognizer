@@ -192,7 +192,7 @@ class TimelinePart(Part):
             passage.short_id,
         )
         self.start_known(passage, passage.doubted_start)
-        passage.end_check_at = None
+        self.segment.cancel_end_check(passage)
         self.in_background(self.memory.settle(passage))
 
     async def ran_past_length(
@@ -324,7 +324,7 @@ class TimelinePart(Part):
             return  # by AudD's timecode the song has ended already: it cannot be right
         passage.doubted_start = start
         passage.implied_end_at = implied_end
-        passage.end_check_at = implied_end + rules.END_CHECK_DELAY_SECONDS
+        self.segment.plan_end_check(passage, implied_end + rules.END_CHECK_DELAY_SECONDS)
         self.logger.info(
             "If it was a needle drop, %s ends at %.0fs: asking AudD again at %.0fs (passage %s)",
             describe(metadata),
@@ -668,7 +668,7 @@ class TimelinePart(Part):
         passage.track_end_at = None
         self.set_track_timing(passage, position.start_seconds, song_length(metadata))
         passage.song_start_exact = True
-        passage.settled = False
+        self.memory.settle_again(passage)
         await self.memory.settle(passage)
         if not self.is_current(passage):
             return
@@ -781,7 +781,7 @@ class TimelinePart(Part):
         metadata = await self.run_blocking(self.db.track_metadata, track_id)
         if metadata is None or not self.is_current(passage):
             return
-        passage.metadata = metadata
+        self.song.refresh_metadata(passage, metadata)
         if for_length:
             self.logger.info(
                 "Learned the length of %s via AudD: %.0fs (passage %s)",
@@ -826,7 +826,7 @@ class TimelinePart(Part):
         if exact:
             passage.song_start_exact = True
             passage.position_lookups_left = 0
-            passage.settled = False
+            self.memory.settle_again(passage)
             await self.memory.settle(passage)
         self.play.reshow(
             passage, metadata
