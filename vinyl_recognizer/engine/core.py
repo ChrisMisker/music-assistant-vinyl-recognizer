@@ -27,13 +27,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
-import uuid
-from collections import Counter, deque
-from contextlib import nullcontext
-from dataclasses import dataclass, field
-from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, TypeGuard, cast
+from collections import deque
+from typing import TYPE_CHECKING, Any
 
 from .. import speed_calibration as calibration_rules
 from ..collection import UnconfirmedPlay, same_artist, similar_title
@@ -41,7 +36,6 @@ from ..database import (
     ALIASES,
     DISCOGS_POSITION,
     DISCOGS_RELEASE_ID,
-    DURATION_SOURCE,
     LENGTH_CHECKED,
     POSITION_CHECKED,
     SONG_STARTS,
@@ -54,7 +48,6 @@ from ..fingerprints import (
     PANAKO_FRAME_SECONDS,
     Fingerprints,
     PcmFormat,
-    QueryMatch,
     density_subset,
     pcm_dbfs,
     pcm_to_wav,
@@ -74,703 +67,38 @@ from ..noise_floor import DEFAULT_FLOOR_DBFS, NoiseFloor
 from ..recognition import NoMatch, RecognitionError, hit_timecode
 from ..speed_calibration import SpeedCalibration, edge_speeds, wall_clock
 from . import rules
+from .evidence import (
+    Coherence,
+    SongPosition,
+    TimelineEvidence,
+    coherent_votes_required,
+    evidence_add,
+    evidence_best,
+    evidence_position,
+    evidence_release,
+    other_tracks,
+    same_audio_votes,
+)
+from .passage import Passage
+from .play import ClosedPlay, Continuation
+from .record import AwaitingNeighbour, RecentPlay, same_record_track
+from .segment import GapDetector, GapEvent, GapSettings
+from .song import Decision, describe, nonempty_text, same_recording, same_song
+from .timeline import (
+    LENGTH_RECORD,
+    TrackLength,
+    length_measured,
+    local_song_start,
+    positive_number,
+    song_length,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+    from collections.abc import Awaitable, Callable, Coroutine
     from contextlib import AbstractContextManager
 
     from ..collection import CollectionTrack, RecordSource
-    from ..database import FingerprintDatabase, LocalLookup, MatchRow
-
-
-@dataclass(frozen=True)
-class GapSettings:
-    """Silence detection thresholds (validated on the real Sendspin turntable setup)."""
-
-    silence_dbfs: float = -45.0
-    resume_dbfs: float = -35.0
-    min_gap_seconds: float = 2.0
-
-
-class GapEvent(Enum):
-    """Transition reported by GapDetector."""
-
-    GAP = "gap"
-    RESUME = "resume"
-
-
-class GapDetector:
-    """Hysteresis silence detector over chunk levels."""
-
-    def __init__(self, settings: GapSettings, noise_floor: NoiseFloor | None = None) -> None:
-        """Start outside a gap; with noise_floor its thresholds replace the fixed ones."""
-        self.settings = settings
-        self.noise_floor = noise_floor
-        self.in_gap = False
-        self.silence_seconds = 0.0
-        # in a gap: how long the level has been above silence (but below resume) without
-        # dropping back: a quiet intro of the next song (2026-12-10, Percy Sledge Sudden Stop: the
-        # passage opened 25 s into the song). Kept after a resume until the next gap.
-        self.intro_seconds = 0.0
-
-    @property
-    def silence_dbfs(self) -> float:
-        """Return the level at or below which audio counts towards a gap."""
-        if self.noise_floor is not None:
-            return self.noise_floor.silence_dbfs
-        return self.settings.silence_dbfs
-
-    @property
-    def resume_dbfs(self) -> float:
-        """Return the level at or above which audio ends a gap."""
-        if self.noise_floor is not None:
-            return self.noise_floor.resume_dbfs
-        return self.settings.resume_dbfs
-
-    def update(self, level_dbfs: float, chunk_seconds: float) -> GapEvent | None:
-        """Feed one chunk level; return a transition if one happened."""
-        if level_dbfs <= self.silence_dbfs:
-            self.silence_seconds += chunk_seconds
-            self.intro_seconds = 0.0
-            if not self.in_gap and self.silence_seconds >= self.settings.min_gap_seconds:
-                self.in_gap = True
-                return GapEvent.GAP
-            return None
-        if self.in_gap and level_dbfs < self.resume_dbfs:
-            self.intro_seconds += chunk_seconds
-        if level_dbfs >= self.resume_dbfs:
-            self.silence_seconds = 0.0
-            if self.in_gap:
-                self.in_gap = False
-                return GapEvent.RESUME
-        elif not self.in_gap:
-            # In-between level while playing: a quiet moment, not silence.
-            self.silence_seconds = 0.0
-        return None
-
-
-class Decision(StrEnum):
-    """Outcome of judging a local candidate."""
-
-    ACCEPT_STRONG = "accepted (strong)"
-    ACCEPT_CONFIRMED = "accepted (confirmed)"
-    ACCEPT_COHERENT = "accepted (time-consistent)"
-    PENDING = "pending confirmation"
-    REJECT = "rejected"
-
-    @property
-    def accepted(self) -> bool:
-        """Return whether this decision identifies the track."""
-        return self in (
-            Decision.ACCEPT_STRONG,
-            Decision.ACCEPT_CONFIRMED,
-            Decision.ACCEPT_COHERENT,
-        )
-
-
-@dataclass
-class MatchConfirmer:
-    """
-    Judge the best single window of each lookup.
-
-    Two ways to accept: one strong window, or the same track credible on consecutive lookups.
-    Evidence spread over many lookups is judged by TimelineEvidence.
-    """
-
-    pending_track_id: int | None = None
-    pending_count: int = 0
-    # (track_id, votes) of the latest lookup's best candidate, None after a miss
-    latest: tuple[int, int] | None = None
-
-    def reset(self) -> None:
-        """Forget everything (after an identification)."""
-        self.pending_track_id = None
-        self.pending_count = 0
-        self.latest = None
-
-    def record_miss(self) -> None:
-        """Register a lookup without any candidate: it breaks a consecutive run."""
-        self.pending_track_id = None
-        self.pending_count = 0
-        self.latest = None
-
-    def consider(self, candidate: QueryMatch) -> Decision:
-        """Judge one candidate."""
-        self.latest = (candidate.track_id, candidate.best_votes)
-        if (
-            candidate.best_votes >= rules.STRONG_VOTES
-            and candidate.ratio >= rules.STRONG_RATIO
-            and (candidate.moments is None or candidate.moments >= rules.STRONG_MIN_MOMENTS)
-        ):
-            self.reset()
-            return Decision.ACCEPT_STRONG
-        if candidate.best_votes >= rules.CONFIRM_VOTES and candidate.ratio >= rules.CONFIRM_RATIO:
-            if self.pending_track_id == candidate.track_id:
-                self.pending_count += 1
-            else:
-                self.pending_track_id = candidate.track_id
-                self.pending_count = 1
-            if self.pending_count >= rules.CONFIRMATIONS_REQUIRED:
-                self.reset()
-                return Decision.ACCEPT_CONFIRMED
-            return Decision.PENDING
-        self.pending_track_id = None
-        self.pending_count = 0
-        return Decision.REJECT
-
-
-# Where a track length came from (TrackLength.source): the record's own length (Discogs, own
-# records), one measured twice at real gaps on this turntable, or the recognition service's /
-# Apple's catalogue length (in the recording's time; maybe another edit's).
-LENGTH_RECORD = "record"
-LENGTH_OBSERVED = "observed"
-LENGTH_SERVICE = "service"
-
-
-@dataclass(frozen=True)
-class TrackLength:
-    """A track length and its source; chosen in one place (_song_length, or the record's)."""
-
-    seconds: float
-    source: str
-
-    @property
-    def turntable_time(self) -> bool:
-        """
-        Return whether it is in this turntable's time: measured here or the record's own.
-
-        Such a length gets no speed factor and is trusted for a soft boundary; the service's
-        length is scaled and, when the song already ran past it, checked (_check_past_length).
-        """
-        return self.source != LENGTH_SERVICE
-
-
-@dataclass(frozen=True)
-class Coherence:
-    """The strongest time-consistent cluster of evidence in a passage."""
-
-    track_id: int
-    reference_passage_id: str
-    votes: int  # distinct hashes at (about) one time shift
-    lookups: int  # lookups that contributed to them
-    latest_votes: int  # of which found by the newest lookup
-    shift_seconds: float  # reference passage time minus this passage's time
-    ordinary_votes: int = 0  # of the votes, those from ordinary (not only dense) fingerprints
-
-
-@dataclass(frozen=True)
-class SongPosition:
-    """Where the song started in this passage, from evidence against positioned plays."""
-
-    start_seconds: float  # passage time of the song start
-    votes: int  # distinct (play, hash) pairs at (about) this song start
-    lookups: int
-    rival_votes: int  # the strongest cluster more than POSITION_RIVAL_SECONDS away
-
-    @property
-    def decisive(self) -> bool:
-        """Return whether this position is strong and clearly ahead of any other."""
-        return (
-            self.votes >= rules.RELIABLE_POSITION_VOTES
-            and self.lookups >= rules.CONFIRMATIONS_REQUIRED
-            and self.votes >= rules.POSITION_LEAD_FACTOR * self.rival_votes
-        )
-
-
-# Evidence work the engine runs in a worker thread (named functions: the loop watcher times them
-# by name, and tests/conftest.py checks that they never run on the event loop).
-def evidence_add(  # noqa: PLR0913, PLR0917 - positional for run_blocking
-    evidence: TimelineEvidence,
-    query: Fingerprints,
-    rows: list[MatchRow],
-    start: float,
-    new_lookup: bool,  # noqa: FBT001 - positional for run_blocking
-    dense: bool,  # noqa: FBT001
-) -> None:
-    """Add one lookup to the evidence (see TimelineEvidence.add)."""
-    evidence.add(query, rows, start, new_lookup=new_lookup, dense=dense)
-
-
-def evidence_best(
-    evidence: TimelineEvidence, track_id: int | None, min_ordinary: int, large: int | None
-) -> Coherence | None:
-    """Return the strongest cluster (see TimelineEvidence.best)."""
-    return evidence.best(track_id, min_ordinary, large)
-
-
-def other_tracks(rows: list[MatchRow], exclude: int, limit: int) -> list[int]:
-    """Return the tracks with the most shared-hash rows in a lookup, apart from exclude."""
-    counts = Counter(row.track_id for row in rows if row.track_id != exclude)
-    return [track_id for track_id, _ in counts.most_common(limit)]
-
-
-def same_audio_votes(
-    first: list[tuple[float, Fingerprints]],
-    second: list[tuple[float, Fingerprints]],
-    window_seconds: float,
-    frame_seconds: float,
-) -> int:
-    """
-    Return how many distinct hashes two plays share at one time shift (the same music).
-
-    Each list holds (window end, fingerprints) in its own passage's time. A hash's time is its
-    window's start plus its position; overlapping windows repeat a hash at the same time, so a
-    hash counts once per shift. Shifts are binned (UNCONFIRMED_SHIFT_BIN_SECONDS) and the best
-    two adjacent bins count together.
-    """
-    times: dict[str, set[float]] = {}
-    for end, hashes in first:
-        for fingerprint_hash, positions in hashes.items():
-            times.setdefault(fingerprint_hash, set()).update(
-                end - window_seconds + position * frame_seconds for position in positions
-            )
-    bins: dict[int, set[str]] = {}
-    for end, hashes in second:
-        for fingerprint_hash, positions in hashes.items():
-            for earlier in times.get(fingerprint_hash, ()):
-                for position in positions:
-                    shift = earlier - (end - window_seconds + position * frame_seconds)
-                    bins.setdefault(round(shift / rules.UNCONFIRMED_SHIFT_BIN_SECONDS), set()).add(
-                        fingerprint_hash
-                    )
-    return max(
-        (len(hashes | bins.get(index + 1, set())) for index, hashes in bins.items()), default=0
-    )
-
-
-def evidence_release(evidence: TimelineEvidence, windows: list[tuple[float, Fingerprints]]) -> None:
-    """Free a closed passage's evidence and lookup fingerprints (see TimelineEvidence.release)."""
-    evidence.release()
-    while windows:
-        windows.pop()
-
-
-def evidence_position(
-    evidence: TimelineEvidence,
-    track_id: int,
-    song_starts: dict[str, Any],
-    near: float | None,
-    tolerance: float,
-) -> tuple[SongPosition | None, int]:
-    """Return the strongest song start and, with near, the votes of the one near it."""
-    position = evidence.song_start(track_id, song_starts)
-    support = evidence.votes_near(track_id, song_starts, near, tolerance) if near is not None else 0
-    return position, support
-
-
-# One shift bin of one play: its hashes, each followed by the lookups that saw it there as a bit
-# mask (bit n = lookup n): (hash, mask, hash, mask, ...). A tuple of strings and ints, not a dict:
-# Python's garbage collector stops tracking such a tuple, while it walks every dict on every full
-# collection. A long unknown passage holds ~1 bin per shared hash (57,000 after 53 lookups of the
-# Bee Gees live side, 2026-11-26): as dicts they made a full collection ~2x as slow (0.39 s
-# stall on the HA Blue, 2026-11-25). Nearly every bin holds a single hash, so a scan is cheap.
-Bin = tuple[str | int, ...]
-
-
-def _with_lookup(seen: Bin | None, fp_hash: str, bit: int) -> Bin:
-    """Return the bin with fp_hash marked as seen by the lookup of bit."""
-    if seen is None:
-        return (fp_hash, bit)
-    for index in range(0, len(seen), 2):
-        if seen[index] == fp_hash:
-            return (*seen[: index + 1], cast("int", seen[index + 1]) | bit, *seen[index + 2 :])
-    return (*seen, fp_hash, bit)
-
-
-def _bin_pairs(seen: Bin) -> Iterator[tuple[str, int]]:
-    """Yield (hash, lookups mask) of one bin."""
-    return zip(
-        cast("tuple[str, ...]", seen[0::2]), cast("tuple[int, ...]", seen[1::2]), strict=True
-    )
-
-
-def _passes(entry: tuple[int, int, int, int, int], min_ordinary: int, large: int | None) -> bool:
-    """Return whether a counted cluster passes the filter (enough ordinary votes, or large)."""
-    return entry[3] >= min_ordinary or (large is not None and entry[0] >= large)
-
-
-def _strongest_center(
-    counted: dict[int, tuple[int, int, int, int, int]],
-    min_ordinary: int,
-    large: int | None,
-    centers: Iterable[int] | None = None,
-    current: int | None = None,
-) -> int | None:
-    """
-    Return the strongest cluster's center that passes the filter, the lowest center on a tie.
-
-    With centers, only those and the current best are compared: enough when only those centers
-    were recounted, because a cluster's counts only grow (see TimelineEvidence._count).
-    """
-    best = current
-    best_rank = (*counted[current][:2], -current) if current is not None else (-1, -1, 0)
-    for center in counted if centers is None else centers:
-        entry = counted[center]
-        if not _passes(entry, min_ordinary, large):
-            continue
-        rank = (entry[0], entry[1], -center)
-        if rank > best_rank:
-            best, best_rank = center, rank
-    return best
-
-
-class TimelineEvidence:
-    """
-    Add the shared hashes of every lookup of a passage up by (track, reference passage, shift).
-
-    The shift of one shared hash is its time in the reference passage (window offset + stored
-    position) minus its time in this passage (window start + query position). A real replay of
-    the same audio keeps one shift; accidental collisions scatter.
-    """
-
-    def __init__(
-        self,
-        frame_seconds: float = PANAKO_FRAME_SECONDS,
-        timed: Callable[[str], AbstractContextManager[None]] | None = None,
-    ) -> None:
-        """Start empty; frame_seconds is the duration of one fingerprint position step."""
-        self.frame_seconds = frame_seconds
-        # optional timing of this pure-Python work, which runs on the event loop
-        self._timed = timed or (lambda _label: nullcontext())
-        # the engine runs this work in a worker thread (it took up to ~90 ms on the HA Blue on
-        # the event loop, 2026-11-25); the lock keeps two calls from interleaving
-        self._lock = threading.Lock()
-        self.lookups = 0
-        # (track_id, reference passage) -> shift bin -> its hashes and the lookups that saw them
-        # (see Bin): plain ints and tuples, not small sets or dicts that Python's garbage
-        # collector must walk (full collections of ~0.5-0.9 s on the HA Blue, 2026-11-25)
-        self._bins: dict[tuple[int, str], dict[int, Bin]] = {}
-        # hashes only a dense (fast start) window holds, not an ordinary one
-        self._dense_only: set[str] = set()
-        # hashes of ordinary (not dense) lookups: one of them turning dense-only later would
-        # change clusters counted before (never with real fingerprints: a safety net)
-        self._ordinary_seen: set[str] = set()
-        # Counted clusters per play and center: (votes, lookups, latest votes, ordinary votes,
-        # lookup counted at), and the bins changed since. best() runs on the event loop after
-        # every lookup; recounting every cluster each time grew to ~1 s on the HA Blue for a long
-        # unknown passage (2026-11-24). A changed bin only changes the clusters around it.
-        self._counted: dict[tuple[int, str], dict[int, tuple[int, int, int, int, int]]] = {}
-        self._changed: dict[tuple[int, str], set[int]] = {}
-        # per play and filter (min_ordinary, large): the center of its strongest cluster (None:
-        # none passes), valid until the play is recounted; and the plays in a stable order
-        self._play_best: dict[tuple[int, str], dict[tuple[int, int | None], int | None]] = {}
-        self._order: list[tuple[int, str]] | None = None
-
-    def add(
-        self,
-        query: Fingerprints,
-        rows: list[MatchRow],
-        query_start_seconds: float,
-        *,
-        new_lookup: bool = True,
-        dense: bool = False,
-    ) -> None:
-        """Add one lookup (or, with new_lookup=False, another phase of the same lookup)."""
-        with self._lock, self._timed("evidence add"):
-            self._add(query, rows, query_start_seconds, new_lookup=new_lookup, dense=dense)
-
-    def _add(
-        self,
-        query: Fingerprints,
-        rows: list[MatchRow],
-        query_start_seconds: float,
-        *,
-        new_lookup: bool = True,
-        dense: bool = False,
-    ) -> None:
-        """
-        Add one lookup (or, with new_lookup=False, another phase of the same lookup).
-
-        dense tells that the query was fingerprinted at fast start's higher density.
-        """
-        if new_lookup or self.lookups == 0:
-            self.lookups += 1
-        if dense:
-            new_dense = (
-                query.keys() - density_subset(query, DENSITY_DIVISOR).keys() - self._dense_only
-            )
-            self._dense_only.update(new_dense)
-            if not new_dense.isdisjoint(self._ordinary_seen):
-                self._forget_counts()  # ordinary votes counted before may have changed
-            # otherwise a new dense-only hash occurs only in this lookup's rows, whose bins are
-            # marked changed below: no need to recount every play (it was, every fast-start
-            # lookup, the biggest cost of best() on the event loop, 2026-11-25)
-        else:
-            self._ordinary_seen.update(query.keys())
-        bit = 1 << self.lookups
-        for row in rows:
-            for query_position in query.get(row.fingerprint_hash, ()):
-                shift = (
-                    row.passage_offset_seconds
-                    + (row.position - query_position) * self.frame_seconds
-                    - query_start_seconds
-                )
-                key = (row.track_id, row.passage_id)
-                bins = self._bins.get(key)
-                if bins is None:
-                    bins = self._bins[key] = {}
-                    self._order = None
-                shift_bin = round(shift / rules.COHERENCE_BIN_SECONDS)
-                self._changed.setdefault(key, set()).add(shift_bin)
-                bins[shift_bin] = _with_lookup(bins.get(shift_bin), row.fingerprint_hash, bit)
-
-    def release(self) -> None:
-        """
-        Drop everything, one play or hash at a time (call in a worker thread).
-
-        Freeing the evidence of a long unknown passage in one go took 160-195 ms on the HA Blue,
-        on the event loop when the passage closed (2026-12-05: the A3 boundary, 462 s unknown):
-        harmless in a gap, audible after a soft boundary. One dict or set freed as a whole is
-        one C call that keeps the GIL; popping items lets the event loop in between.
-        """
-        with self._lock:
-            self._order = None
-            for plays in (self._bins, self._counted, self._play_best, self._changed):
-                while plays:
-                    plays.popitem()
-            for hashes in (self._dense_only, self._ordinary_seen):
-                while hashes:
-                    hashes.pop()
-
-    def _forget_counts(self) -> None:
-        self._counted.clear()
-        self._play_best.clear()
-
-    def best(
-        self, track_id: int | None = None, min_ordinary: int = 0, large: int | None = None
-    ) -> Coherence | None:
-        """Return the strongest cluster (of one track if given), or None (see _best)."""
-        with self._lock, self._timed("evidence best"):
-            return self._best(track_id, min_ordinary, large)
-
-    def _best(
-        self, track_id: int | None = None, min_ordinary: int = 0, large: int | None = None
-    ) -> Coherence | None:
-        """
-        Return the strongest cluster (of one track if given), or None.
-
-        With min_ordinary, a cluster needs that many ordinary votes, unless it has at least
-        large votes in total.
-        """
-        if self._order is None:
-            self._order = sorted(self._bins)
-        found: tuple[tuple[int, str], int, tuple[int, int, int, int, int]] | None = None
-        for key in self._order:
-            if track_id is not None and key[0] != track_id:
-                continue
-            counted = self._count(key[0], key[1], self._bins[key])
-            choices = self._play_best.setdefault(key, {})
-            if (min_ordinary, large) not in choices:
-                choices[min_ordinary, large] = _strongest_center(counted, min_ordinary, large)
-            center = choices[min_ordinary, large]
-            if center is None:
-                continue
-            entry = counted[center]
-            # the first strongest in (play, center) order wins, as when all were compared at once
-            if found is None or entry[:2] > found[2][:2]:
-                found = (key, center, entry)
-        if found is None:
-            return None
-        (track, passage_id), center, (votes, lookups, latest, ordinary, counted_at) = found
-        return Coherence(
-            track,
-            passage_id,
-            votes,
-            lookups,
-            latest if counted_at == self.lookups else 0,
-            center * rules.COHERENCE_BIN_SECONDS,
-            ordinary,
-        )
-
-    def _count(
-        self, track: int, passage_id: str, bins: dict[int, Bin]
-    ) -> dict[int, tuple[int, int, int, int, int]]:
-        """Return the clusters of one play per center, recounting only around changed bins."""
-        key = (track, passage_id)
-        counted = self._counted.get(key)
-        if counted is None:
-            counted, centers = {}, set(bins)
-        else:
-            changed = self._changed.get(key, set())
-            centers = {
-                center
-                for shift_bin in changed
-                for center in range(
-                    shift_bin - rules.COHERENCE_BINS, shift_bin + rules.COHERENCE_BINS + 1
-                )
-                if center in bins
-            }
-        self._changed.pop(key, None)
-        latest_bit = 1 << self.lookups
-        dense_only = self._dense_only
-        for center in centers:
-            hashes: dict[str, int] = {}
-            for index in range(center - rules.COHERENCE_BINS, center + rules.COHERENCE_BINS + 1):
-                if (seen_bin := bins.get(index)) is not None:
-                    for fp_hash, seen in _bin_pairs(seen_bin):
-                        hashes[fp_hash] = hashes.get(fp_hash, 0) | seen
-            union = 0
-            latest = 0
-            new_only = rules.COUNT_NEW_HASHES_ONLY
-            for seen in hashes.values():
-                union |= seen & -seen if new_only else seen  # the lookup that found it first
-                if seen & latest_bit:
-                    latest += 1
-            counted[center] = (
-                len(hashes),
-                union.bit_count(),
-                latest,
-                sum(1 for fp_hash in hashes if fp_hash not in dense_only),
-                self.lookups,
-            )
-        self._counted[key] = counted
-        # Keep each filter's strongest center up to date from the recounted centers alone: a
-        # cluster's votes, lookups and ordinary votes only grow (bins only gain hashes and later
-        # lookup bits; a hash is dense-only by its value, and a change of that recounts all), so
-        # no other center can overtake. Re-sorting every play's clusters after each lookup grew
-        # with the passage: ~90 ms per lookup on the HA Blue after 5 min unknown (2026-12-05).
-        if centers and (choices := self._play_best.get(key)):
-            for (min_ordinary, large), current in choices.items():
-                choices[min_ordinary, large] = _strongest_center(
-                    counted, min_ordinary, large, centers, current
-                )
-        return counted
-
-    def _song_start_clusters(
-        self, track_id: int, song_starts: dict[str, Any]
-    ) -> list[tuple[int, int, int]]:
-        """Return (votes, lookups, song start bin) per song start of a track (positioned plays)."""
-        merged: dict[int, dict[tuple[str, str], int]] = {}
-        for (track, passage_id), bins in self._bins.items():
-            start = song_starts.get(passage_id)
-            if track != track_id or isinstance(start, bool) or not isinstance(start, int | float):
-                continue
-            offset = round(float(start) / rules.COHERENCE_BIN_SECONDS)
-            for shift_bin, seen_bin in bins.items():
-                target = merged.setdefault(offset - shift_bin, {})
-                for fp_hash, seen in _bin_pairs(seen_bin):
-                    target[passage_id, fp_hash] = target.get((passage_id, fp_hash), 0) | seen
-        clusters: list[tuple[int, int, int]] = []
-        for center in sorted(merged):
-            votes: dict[tuple[str, str], int] = {}
-            for index in range(center - rules.COHERENCE_BINS, center + rules.COHERENCE_BINS + 1):
-                for key, seen in merged.get(index, {}).items():
-                    votes[key] = votes.get(key, 0) | seen
-            union = 0
-            for seen in votes.values():
-                union |= seen
-            clusters.append((len(votes), union.bit_count(), center))
-        return clusters
-
-    def song_start(self, track_id: int, song_starts: dict[str, Any]) -> SongPosition | None:
-        """Return the strongest song start of a track (see _song_start)."""
-        with self._lock, self._timed("evidence position"):
-            return self._song_start(track_id, song_starts)
-
-    def _song_start(self, track_id: int, song_starts: dict[str, Any]) -> SongPosition | None:
-        """
-        Return the strongest song start of a track, from the plays with a stored song start.
-
-        A shift maps a reference play onto this passage, so the song started at the reference
-        play's song start minus the shift; plays without a stored start cannot say where the song
-        is and are left out (their passage start is not the song start after a needle drop).
-        """
-        clusters = self._song_start_clusters(track_id, song_starts)
-        if not clusters:
-            return None
-        votes_best, lookups, center = max(clusters)
-        rival = max(
-            (
-                v
-                for v, _, c in clusters
-                if abs(c - center) * rules.COHERENCE_BIN_SECONDS > rules.POSITION_RIVAL_SECONDS
-            ),
-            default=0,
-        )
-        return SongPosition(center * rules.COHERENCE_BIN_SECONDS, votes_best, lookups, rival)
-
-    def votes_near(
-        self, track_id: int, song_starts: dict[str, Any], start_seconds: float, tolerance: float
-    ) -> int:
-        """Return the votes of the strongest song start within tolerance of start_seconds."""
-        with self._lock, self._timed("evidence position"):
-            return self._votes_near(track_id, song_starts, start_seconds, tolerance)
-
-    def _votes_near(
-        self, track_id: int, song_starts: dict[str, Any], start_seconds: float, tolerance: float
-    ) -> int:
-        return max(
-            (
-                v
-                for v, _, c in self._song_start_clusters(track_id, song_starts)
-                if abs(c * rules.COHERENCE_BIN_SECONDS - start_seconds) <= tolerance
-            ),
-            default=0,
-        )
-
-    def clear(self) -> None:
-        """Drop all evidence (after an identification)."""
-        with self._lock:
-            self._clear()
-
-    def _clear(self) -> None:
-        self._bins.clear()
-        self._dense_only.clear()
-        self._ordinary_seen.clear()
-        self._counted.clear()
-        self._changed.clear()
-        self._play_best.clear()
-        self._order = None
-
-
-@dataclass(frozen=True)
-class Continuation:
-    """How a part after a quiet moment relates to the play before it (the same play)."""
-
-    agrees: bool  # its song start is the play's (within CONTINUATION_TOLERANCE_SECONDS)
-    as_doubted: bool  # or the one a distrusted timecode gave the play before the gap
-    play_exact: bool  # the play's song start was exact (else only assumed)
-
-    @property
-    def trusted(self) -> bool:
-        """Return whether its song start agrees with what the play already says."""
-        return self.agrees or self.as_doubted
-
-
-@dataclass(frozen=True)
-class ClosedPlay:
-    """An identified passage that ended at a soft boundary (no gap): corrected later."""
-
-    passage_id: str
-    track_id: int
-    song_start_at: float | None
-    song_start_exact: bool
-    closed_at: float  # passage seconds at the soft boundary
-
-
-@dataclass(frozen=True)
-class _AwaitingNeighbour:
-    """A closed predicted passage with its windows, learned if the next track confirms it."""
-
-    passage: Passage
-    track: CollectionTrack
-    kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]]
-    song_end: float
-    threshold: float
-
-
-@dataclass(frozen=True)
-class _RecentPlay:
-    """A passage closed by a real gap, kept to be confirmed by the tracks after it."""
-
-    passage: Passage
-    kept: tuple[list[tuple[float, Fingerprints]], dict[float, int]] | None  # unidentified only
-    song_end: float
-    threshold: float
-
-
-def _same_record_track(a: CollectionTrack, b: CollectionTrack) -> bool:
-    return a.release_id == b.release_id and a.track_index == b.track_index
+    from ..database import FingerprintDatabase, LocalLookup
 
 
 class _ServiceNamed(logging.LoggerAdapter):  # type: ignore[type-arg]
@@ -793,208 +121,6 @@ class _ServiceNamed(logging.LoggerAdapter):  # type: ignore[type-arg]
         if isinstance(msg, str) and name != "AudD":
             msg = msg.replace("AudD", name)
         return msg, kwargs
-
-
-@dataclass(eq=False)
-class Passage:
-    """Active state of one continuous piece of music. Discarded at the next gap."""
-
-    window_bytes: int
-    id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    pcm: bytearray = field(default_factory=bytearray)
-    seconds: float = 0.0  # fresh audio received in this passage
-    track_id: int | None = None
-    metadata: dict[str, Any] | None = None
-    confirmer: MatchConfirmer = field(default_factory=MatchConfirmer)
-    next_local_at: float = float(rules.SAMPLE_SECONDS)
-    next_learn_at: float = 0.0
-    learning_capped: bool = False
-    audd_attempts: int = 0
-    audd_postponed: int = 0
-    next_audd_at: float = float(rules.AUDD_FIRST_ATTEMPT_SECONDS)
-    early_windows: list[tuple[float, Fingerprints]] = field(default_factory=list)
-    early_holes: dict[float, int] = field(default_factory=dict)  # stream holes per window end
-    evidence: TimelineEvidence = field(default_factory=TimelineEvidence)
-    # passage time at which the identified song started (may be negative) and should end
-    song_start_at: float | None = None
-    track_end_at: float | None = None
-    duration_checks_left: int = 0
-    position_checks_left: int = 0  # AudD asked for the position of a local hit (see above)
-    identified_at: float = 0.0  # passage seconds at identification
-    uncertain_local_start: float | None = None  # the far local start that was not trusted
-    song_start_exact: bool = False  # song_start_at from an AudD timecode or a stored song start
-    follows: ClosedPlay | None = None  # the identified play this passage followed without a gap
-    after_gap: bool = False  # opened by audio resuming after a real gap
-    opens_side: bool = False  # opened by the stream starting or after a side end's silence
-    opened_at: float = 0.0  # stream seconds when the passage opened
-    settled: bool = False  # song start stored and the previous play corrected
-    position_lookups_left: int = 0  # deciding the song start later (see LATER_POSITION_*)
-    audd_hit_speed_percent: float | None = None  # correction of the sample AudD identified
-    continuation_start: float | None = None  # song start if it goes on from before the gap
-    title_checks_left: int = 0  # AudD's title came with an implausible timecode: ask again
-    title_doubted: bool = False  # until a title check answers: windows kept, not learned
-    contradicted: CollectionTrack | None = None  # the predicted track the service named otherwise
-    title_checks_unanswered: int = 0
-    # a distrusted AudD timecode: the song start it gave, and when to ask whether the song ended
-    doubted_start: float | None = None
-    # a part of an earlier play (the same song after a quiet moment): that play's passage id,
-    # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)
-    continues: tuple[str, float, int] | None = None
-    # the exact song start (passage time) of the play this passage continues without a gap: a
-    # gap's length is measured from it, not from this part's own local position
-    play_song_start_at: float | None = None
-    # a track already learned under the record's name: merged into it once the passage closes
-    merge_into: int | None = None
-    implied_end_at: float | None = None
-    end_check_at: float | None = None
-    start_agreed: bool = False  # timed by two agreeing service answers (shown, not stored)
-    end_check_attempts: int = 0
-    length_trusted: bool = False  # the expected end comes from the record or a measured length
-    length_checks: int = 0
-    past_length: bool = False  # identified when already past its known length: check it
-    next_heard: dict[str, Any] | None = None  # the next song, heard once by a length check
-    end_evidence: TimelineEvidence | None = None  # lookups after the implied end (local check)
-    audd_hole_skips: int = 0  # AudD samples skipped in a row for stream holes
-    identified_locally: bool = False  # by the stored plays, not by AudD
-    # (track id, plays per song-position bucket) of the other plays, read once per track
-    coverage: tuple[int, dict[int, int]] | None = None
-    skipped_windows: int = 0  # windows not learned: their part of the song was learned enough
-    audd_last_speed: float | None = None  # speed of the latest AudD sample of this passage
-    audd_last_miss: str | None = None  # reason of the latest AudD no-match of this passage
-    speed_swept: bool = False  # a speed-calibration sweep ran on this passage
-    calibration_requests: int = 0  # AudD requests of that sweep (not counted as attempts)
-    tentative_checked: bool = False  # counted once as a track missed at the estimate
-    speed_checked: bool = False  # the learned speed was checked on this (known) track
-    # record context: the collection tracks this passage can be, and the predicted one (if any)
-    record_tracks: tuple[CollectionTrack, ...] = ()
-    prediction: CollectionTrack | None = None
-    record_epoch: int = 0  # the engine's record epoch when the passage opened
-    intro_seconds: float = 0.0  # quiet audio just before it opened after a gap (a quiet intro)
-    # a predicted passage's sample for the recognition service, sent only if its length misfits
-    verify_sample: tuple[float, bytes] | None = None
-    prediction_checked: bool = False  # the service was asked once about the prediction
-    prediction_checks: int = 0  # how often (no answer: ask again, Shazam is free)
-    # for the play history (history.py): when it began, how it was recognized, what MA showed
-    started_wall: float = 0.0
-    via: str | None = None
-    outcome: str | None = None
-    shown: dict[str, Any] | None = None
-
-    @property
-    def short_id(self) -> str:
-        """Return a log-friendly prefix of the id."""
-        return self.id[:8]
-
-    @property
-    def identified(self) -> bool:
-        """Return whether this passage has been identified."""
-        return self.track_id is not None
-
-    @property
-    def window_ready(self) -> bool:
-        """Return whether a full window of this passage's own audio is buffered."""
-        return len(self.pcm) >= self.window_bytes
-
-    def append(self, chunk: bytes, chunk_seconds: float) -> None:
-        """Append audio, keeping only the newest window."""
-        self.seconds += chunk_seconds
-        self.pcm.extend(chunk)
-        if (excess := len(self.pcm) - self.window_bytes) > 0:
-            del self.pcm[:excess]
-
-
-def coherent_votes_required(lookups: int) -> float:
-    """Return the votes a time-consistent cluster needs after this many lookups."""
-    return max(
-        rules.COHERENT_VOTES,
-        rules.COHERENT_VOTES_BASE + lookups / rules.COHERENT_LOOKUPS_PER_EXTRA_VOTE,
-    )
-
-
-def _local_song_start(
-    metadata: dict[str, Any], coherence: Coherence | None
-) -> tuple[float | None, bool]:
-    """
-    Return (song start in this passage, exact?) for a local match.
-
-    The time shift maps the reference play onto this passage; where the song started in that
-    play is stored for plays learned with an exact start. Without it the reference play is
-    assumed to have started with the song (true after a silence gap).
-    """
-    if coherence is None:
-        return None, False
-    starts = metadata.get(SONG_STARTS) or {}
-    reference_start = starts.get(coherence.reference_passage_id)
-    if isinstance(reference_start, int | float) and not isinstance(reference_start, bool):
-        return float(reference_start) - coherence.shift_seconds, True
-    return -coherence.shift_seconds, False
-
-
-def _song_length(metadata: dict[str, Any], hit: dict[str, Any] | None = None) -> TrackLength | None:
-    """
-    Return the length to use for a track, with its source; None when none is known.
-
-    The one place that chooses between stored lengths: one measured on this turntable beats the
-    service's answer at hand (hit), which beats the stored service or catalogue length. A
-    record's own length comes from the collection (_record_length) and beats them all there.
-    """
-    if _measured(metadata):
-        value, source = metadata.get("duration_seconds"), LENGTH_OBSERVED
-    else:
-        value = (hit or {}).get("duration_seconds") or metadata.get("duration_seconds")
-        source = LENGTH_SERVICE
-    return TrackLength(float(value), source) if _positive(value) else None
-
-
-def _text(value: Any) -> str | None:
-    """Return a non-empty string value, else None."""
-    return value if isinstance(value, str) and value else None
-
-
-def _same_recording(hit: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    """
-    Return whether a service answer names this track's recording: its key or one of its aliases.
-
-    Stricter than _same_song: the key ignores only edition suffixes like "(Remastered)", so a
-    "(Live)" answer for a studio track does not give the studio track its length or position.
-    """
-    return track_key(hit) in {track_key(metadata), *metadata.get(ALIASES, [])}
-
-
-def _same_song(hit: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    """
-    Return whether a service answer names this track: the one "same song?" rule of the checks.
-
-    The same key or one of the track's aliases (names merged by hand), or the same artist with a
-    similar title: the record rules' spelling tolerance (collection.similar_title, measured on 321
-    tracks in 0.1.1) also covers the service's own variants, e.g. "I'm Your Man (Live)" and
-    "I'm Your Man (Live in Paris, 1988)" (Live In Paris 2026-12-23: compared by key, the length
-    check never heard the next song twice). Used by every check that asks whether an answer names
-    the song (end check, title check, length check, the next song); taking a length, position or
-    speed from an answer needs the same recording (_same_recording).
-    """
-    if _same_recording(hit, metadata):
-        return True
-    return same_artist(
-        str(hit.get("artist") or ""), str(metadata.get("artist") or "")
-    ) and similar_title(str(hit.get("title") or ""), str(metadata.get("title") or ""))
-
-
-def _measured(metadata: dict[str, Any] | None) -> bool:
-    """Return whether the track's stored length was measured on this turntable (seen twice)."""
-    return (metadata or {}).get(DURATION_SOURCE) == LENGTH_OBSERVED
-
-
-def _positive(value: Any) -> TypeGuard[float]:
-    """Return whether value is a usable positive number (a duration)."""
-    return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
-
-
-def describe(metadata: dict[str, Any] | None) -> str:
-    """Return 'Artist - Title' for logs."""
-    if not metadata:
-        return "<unknown>"
-    return f"{metadata.get('artist')} - {metadata.get('title')}"
 
 
 class RecognitionEngine:
@@ -1125,9 +251,9 @@ class RecognitionEngine:
         # the record tracks the passage before the current one could be (an order tie breaker)
         self._previous_record_tracks: tuple[CollectionTrack, ...] = ()
         # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
-        self._awaiting_neighbour: _AwaitingNeighbour | None = None
-        self._last_track_checked: _AwaitingNeighbour | None = None  # checked at the shorter silence
-        self._recent_plays: deque[_RecentPlay] = deque(maxlen=rules.RECENT_PLAYS_LOOKED_BACK)
+        self._awaiting_neighbour: AwaitingNeighbour | None = None
+        self._last_track_checked: AwaitingNeighbour | None = None  # checked at the shorter silence
+        self._recent_plays: deque[RecentPlay] = deque(maxlen=rules.RECENT_PLAYS_LOOKED_BACK)
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
@@ -1593,7 +719,7 @@ class RecognitionEngine:
                 passage.short_id,
             )
             return
-        if _same_song(hit, old_metadata):
+        if same_song(hit, old_metadata):
             passage.next_heard = None
             timecode = hit_timecode(hit)
             start = passage.song_start_at
@@ -1638,7 +764,7 @@ class RecognitionEngine:
         )
         if new_start is None or not 0 < new_start < window_end:
             new_start = window_end - rules.SAMPLE_SECONDS
-        if passage.next_heard is None or not _same_song(hit, passage.next_heard):
+        if passage.next_heard is None or not same_song(hit, passage.next_heard):
             # one answer is not enough for a boundary without a gap (applause on a live record
             # sounds like another track: Live In Paris 2026-12-22): the same song twice, under
             # any of its names (Shazam alternates "I'm Your Man (Live)" and "... (Live in Paris,
@@ -1675,7 +801,7 @@ class RecognitionEngine:
             metadata,
             new_start,
             via=f"{self.service_name} (length check)",
-            duration=_song_length(metadata, hit),
+            duration=song_length(metadata, hit),
             exact=timecode is not None,
         )
 
@@ -1974,7 +1100,7 @@ class RecognitionEngine:
             passage.audd_attempts,
         )
         # Timing comes from this hit: the timecode is where this sample ended in the song.
-        duration = _song_length(metadata, hit)
+        duration = song_length(metadata, hit)
         timecode = hit_timecode(hit)
         song_start_at, exact = self._audd_song_start(
             passage, track_id, metadata, window_end, timecode, duration=duration
@@ -2015,7 +1141,11 @@ class RecognitionEngine:
         Returns the track's metadata as stored now.
         """
         stored_value, longer_value = metadata.get("duration_seconds"), hit.get("duration_seconds")
-        if _measured(metadata) or not _positive(stored_value) or not _positive(longer_value):
+        if (
+            length_measured(metadata)
+            or not positive_number(stored_value)
+            or not positive_number(longer_value)
+        ):
             return metadata
         stored, longer = float(stored_value), float(longer_value)  # int or float
         if timecode <= stored + rules.SONG_START_TOLERANCE_SECONDS or longer <= timecode:
@@ -2083,7 +1213,7 @@ class RecognitionEngine:
                     via="local",
                     song_start_at=start,
                     song_start_exact=exact,
-                    duration=_song_length(metadata),
+                    duration=song_length(metadata),
                 )
                 await self._settle(passage)
                 return True
@@ -2277,7 +1407,7 @@ class RecognitionEngine:
         self, passage: Passage, metadata: dict[str, Any], coherence: Coherence | None
     ) -> tuple[float | None, bool]:
         """Return (song start, exact?) for a local match, distrusting weak far positions."""
-        start, exact = _local_song_start(metadata, coherence)
+        start, exact = local_song_start(metadata, coherence)
         track_id = coherence.track_id if coherence is not None else None
         continuation = self._continuation_start(passage, track_id)
         found = self._continues_play(passage, track_id, start)
@@ -2361,7 +1491,7 @@ class RecognitionEngine:
             via="local",
             song_start_at=start,
             song_start_exact=exact,
-            duration=_song_length(metadata),
+            duration=song_length(metadata),
         )
         await self._settle(passage)
         return True
@@ -2990,7 +2120,7 @@ class RecognitionEngine:
         )
         if self.pending_length is not None:
             pending_track, pending_seconds, _ = self.pending_length
-            expected = _song_length(metadata)
+            expected = song_length(metadata)
             if (
                 pending_track == track_id
                 and passage.after_gap
@@ -3087,7 +2217,7 @@ class RecognitionEngine:
         track_id = passage.track_id
         if not self._is_current(passage) or metadata is None or track_id is None:
             return
-        if not _positive(length):
+        if not positive_number(length):
             self.logger.info(
                 "Apple's catalogue has no length for %s (Apple id %s)", describe(metadata), apple_id
             )
@@ -3110,7 +2240,7 @@ class RecognitionEngine:
             passage.short_id,
         )
         if passage.track_end_at is None and passage.song_start_at is not None:
-            self._set_track_timing(passage, passage.song_start_at, _song_length(metadata))
+            self._set_track_timing(passage, passage.song_start_at, song_length(metadata))
             self._reshow(passage, metadata)
 
     def _reshow(self, passage: Passage, metadata: dict[str, Any]) -> None:
@@ -3174,10 +2304,10 @@ class RecognitionEngine:
                 started_at=passage.started_wall,
                 seconds=round(passage.seconds, 1),
                 track_id=passage.track_id,
-                artist=_text(shown.get("artist")),
-                title=_text(shown.get("title")),
-                album=_text(shown.get("album")),
-                artwork=_text(shown.get("artwork")),
+                artist=nonempty_text(shown.get("artist")),
+                title=nonempty_text(shown.get("title")),
+                album=nonempty_text(shown.get("album")),
+                artwork=nonempty_text(shown.get("artwork")),
                 release_id=record.release_id if record is not None else None,
                 position=record.position if record is not None else None,
                 via=passage.via,
@@ -3263,7 +2393,7 @@ class RecognitionEngine:
                 )
             if previous.song_start_at is not None and previous.song_start_exact:
                 length = real_end - previous.song_start_at
-                expected = _song_length(passage.metadata or {})
+                expected = song_length(passage.metadata or {})
                 if (
                     previous.track_id == passage.track_id
                     and abs(length) <= rules.CONTINUED_PLAY_SECONDS
@@ -3364,7 +2494,7 @@ class RecognitionEngine:
         day before, while the same tracks played exactly as long as on 21 Nov). A turntable's
         real deviation is ~1-2 %, a few seconds of a song, within the tolerances.
         """
-        if not _positive(track.duration_seconds):
+        if not positive_number(track.duration_seconds):
             return None
         return float(track.duration_seconds)
 
@@ -3448,7 +2578,7 @@ class RecognitionEngine:
             elif expected is None and song_end >= rules.NEIGHBOUR_MIN_SECONDS:
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
-                self._awaiting_neighbour = _AwaitingNeighbour(
+                self._awaiting_neighbour = AwaitingNeighbour(
                     passage, predicted, (windows, holes), song_end, self.gap.silence_dbfs
                 )
                 self.logger.info(
@@ -3510,7 +2640,10 @@ class RecognitionEngine:
         length = song_end - passage.song_start_at
         known = None
         if passage.track_end_at is not None:
-            known = (passage.track_end_at - passage.song_start_at, _measured(passage.metadata))
+            known = (
+                passage.track_end_at - passage.song_start_at,
+                length_measured(passage.metadata),
+            )
         self._in_background(
             self._prepare_prediction(
                 passage.record_tracks, (length, known), self._record_epoch, passage.short_id
@@ -3729,7 +2862,7 @@ class RecognitionEngine:
                 decided
                 and passage.track_end_at is None
                 and passage.song_start_at is not None
-                and _positive(shown.duration_seconds)
+                and positive_number(shown.duration_seconds)
             ):
                 self._set_track_timing(
                     passage,
@@ -4168,7 +3301,7 @@ class RecognitionEngine:
         ):
             kept = (passage.early_windows, passage.early_holes)
             passage.early_windows, passage.early_holes = [], {}
-        self._recent_plays.append(_RecentPlay(passage, kept, song_end, self.gap.silence_dbfs))
+        self._recent_plays.append(RecentPlay(passage, kept, song_end, self.gap.silence_dbfs))
 
     async def _confirm_backwards(
         self, records: RecordSource, track: CollectionTrack, source_id: str
@@ -4180,14 +3313,14 @@ class RecognitionEngine:
         """
         recent, expected = list(self._recent_plays), track
         self._recent_plays.clear()
-        unknown: tuple[_RecentPlay, CollectionTrack] | None = None
+        unknown: tuple[RecentPlay, CollectionTrack] | None = None
         for play in reversed(recent):
             previous = await records.preceding(expected)
             if previous is None:
                 return
             passage = play.passage
             if passage.prediction is not None:
-                if _same_record_track(passage.prediction, previous) and unknown is not None:
+                if same_record_track(passage.prediction, previous) and unknown is not None:
                     await self._learn_between(*unknown, source_id)
                 return  # a prediction is confirmed (or not) by its own rules
             if passage.identified:
@@ -4219,7 +3352,7 @@ class RecognitionEngine:
         """Match an identified closed passage to the record track before the next; True if so."""
         metadata = passage.metadata or {}
         tracks = passage.record_tracks
-        if any(_same_record_track(t, previous) for t in tracks):
+        if any(same_record_track(t, previous) for t in tracks):
             if len({t.release_id for t in tracks}) == 1:
                 return True  # already on this record
         elif tracks or not similar_title(str(metadata.get("title") or ""), previous.title):
@@ -4247,7 +3380,7 @@ class RecognitionEngine:
         return True
 
     async def _placed_afterwards(
-        self, records: RecordSource, play: _RecentPlay, previous: CollectionTrack, source_id: str
+        self, records: RecordSource, play: RecentPlay, previous: CollectionTrack, source_id: str
     ) -> bool:
         """Match an identified closed passage to the track before the next one; True if so."""
         if not play.passage.record_tracks and await self._misnamed_before(
@@ -4269,7 +3402,7 @@ class RecognitionEngine:
         return metadata
 
     async def _misnamed_before(
-        self, records: RecordSource, play: _RecentPlay, previous: CollectionTrack, source_id: str
+        self, records: RecordSource, play: RecentPlay, previous: CollectionTrack, source_id: str
     ) -> bool:
         """
         Rename a doubted passage before a record track to the track before it; True if done.
@@ -4283,7 +3416,7 @@ class RecognitionEngine:
         passage = play.passage
         contradicted = passage.contradicted
         doubted = passage.title_doubted
-        if not doubted and (contradicted is None or not _same_record_track(contradicted, previous)):
+        if not doubted and (contradicted is None or not same_record_track(contradicted, previous)):
             return False
         old_id, old = passage.track_id, describe(passage.metadata)
         if doubted:
@@ -4320,7 +3453,7 @@ class RecognitionEngine:
         return True
 
     async def _learn_between(
-        self, play: _RecentPlay, track: CollectionTrack, source_id: str
+        self, play: RecentPlay, track: CollectionTrack, source_id: str
     ) -> None:
         """Learn an unidentified passage between the tracks before and after it on the record."""
         assert play.kept is not None  # only unidentified plays with windows wait here
@@ -4349,7 +3482,7 @@ class RecognitionEngine:
         self._play_outcome(play.passage.id, **changes)
 
     async def _confirm_at_side_end(
-        self, waiting: _AwaitingNeighbour, *, only_if_last: bool = False
+        self, waiting: AwaitingNeighbour, *, only_if_last: bool = False
     ) -> None:
         """
         Learn a predicted track without a length when the side ends after it, as the record does.
@@ -4591,7 +3724,7 @@ class RecognitionEngine:
 
     def _learn_guard(self, passage: Passage) -> int:
         """Seconds before the expected end at which learning stops."""
-        if self.soft_boundaries and not _measured(passage.metadata):
+        if self.soft_boundaries and not length_measured(passage.metadata):
             return rules.UNCERTAIN_END_GUARD_SECONDS
         return rules.TRACK_END_GUARD_SECONDS
 
@@ -4728,7 +3861,7 @@ class RecognitionEngine:
                 passage.short_id,
             )
         passage.track_end_at = None
-        self._set_track_timing(passage, position.start_seconds, _song_length(metadata))
+        self._set_track_timing(passage, position.start_seconds, song_length(metadata))
         passage.song_start_exact = True
         passage.settled = False
         await self._settle(passage)
@@ -4812,7 +3945,7 @@ class RecognitionEngine:
                     passage.next_audd_at, passage.seconds + rules.AUDD_MIN_INTERVAL_SECONDS
                 )
             return
-        if _same_song(hit, old_metadata):
+        if same_song(hit, old_metadata):
             self.logger.info(
                 "AudD still names %s: its first timecode was another edit's (passage %s)",
                 describe(old_metadata),
@@ -4821,7 +3954,7 @@ class RecognitionEngine:
             if passage.start_agreed:  # timed by two answers of another edit: back to start 0
                 passage.start_agreed = False
                 passage.track_end_at = None
-                self._set_track_timing(passage, 0.0, _song_length(old_metadata))
+                self._set_track_timing(passage, 0.0, song_length(old_metadata))
                 self._publish(self._report(passage, old_metadata))
             return
         # another song at the implied end: close the needle-drop play there
@@ -4854,7 +3987,7 @@ class RecognitionEngine:
             metadata,
             new_start,
             f"{self.service_name} (end check)",
-            _song_length(metadata, hit),
+            song_length(metadata, hit),
         )
 
     async def _close_needle_drop(  # noqa: PLR0913, PLR0917 - one step of two end checks
@@ -5002,7 +4135,7 @@ class RecognitionEngine:
             or metadata is None
         ):
             return False
-        new_start, _ = _local_song_start(metadata, coherence)
+        new_start, _ = local_song_start(metadata, coherence)
         if (
             new_start is None
             or not 0 < new_start < window_end
@@ -5033,7 +4166,7 @@ class RecognitionEngine:
             metadata,
             new_start,
             "local (end check)",
-            _song_length(metadata),
+            song_length(metadata),
         )
         return True
 
@@ -5068,7 +4201,7 @@ class RecognitionEngine:
             passage.short_id,
         )
         passage.track_end_at = None
-        self._set_track_timing(passage, doubted, _song_length(passage.metadata))
+        self._set_track_timing(passage, doubted, song_length(passage.metadata))
         passage.track_end_at = None  # no end guard: the end checks and a gap decide, as before
         passage.start_agreed = True
         return True
@@ -5096,7 +4229,7 @@ class RecognitionEngine:
         if hit is None:
             self._title_check_unanswered(passage, old_metadata)
             return
-        if _same_song(hit, old_metadata):
+        if same_song(hit, old_metadata):
             self.logger.info(
                 "AudD confirms %s (passage %s)", describe(old_metadata), passage.short_id
             )
@@ -5142,7 +4275,7 @@ class RecognitionEngine:
             via=f"{self.service_name} (title checked)",
             song_start_at=start,
             song_start_exact=True,
-            duration=_song_length(metadata, hit),
+            duration=song_length(metadata, hit),
         )
         await self._settle(passage)
         await self._end_title_doubt(passage)
@@ -5197,7 +4330,7 @@ class RecognitionEngine:
         passage.duration_checks_left = 0  # AudD answered: no further checks this passage
         passage.position_checks_left = 0
         duration = hit.get("duration_seconds")
-        if not _same_recording(hit, passage.metadata):
+        if not same_recording(hit, passage.metadata):
             self.logger.info(
                 "AudD names it %s, not %s: keeping the local recognition, %s not stored "
                 "(passage %s)",
@@ -5208,7 +4341,7 @@ class RecognitionEngine:
             )
             return
         track_id = passage.track_id
-        if for_length and not _positive(duration):
+        if for_length and not positive_number(duration):
             self.logger.info(
                 "AudD reports no length for %s; not asked again", describe(passage.metadata)
             )
@@ -5258,7 +4391,7 @@ class RecognitionEngine:
                 metadata,
                 window_end,
                 timecode,
-                duration=_song_length(metadata, hit),
+                duration=song_length(metadata, hit),
             )
         if not for_length:
             passage.title_checks_left = 0  # recognized locally: the title is not in doubt
@@ -5267,7 +4400,7 @@ class RecognitionEngine:
         length_hit = hit if for_length or exact else None
         song_start_at = hit_start if exact else passage.song_start_at
         passage.track_end_at = None
-        self._set_track_timing(passage, song_start_at, _song_length(metadata, length_hit))
+        self._set_track_timing(passage, song_start_at, song_length(metadata, length_hit))
         if exact:
             passage.song_start_exact = True
             passage.position_lookups_left = 0

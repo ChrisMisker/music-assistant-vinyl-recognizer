@@ -1,0 +1,128 @@
+"""
+Passage: one continuous piece of music between confirmed gaps.
+
+The shared record every part reads; each field has one owning part.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from ..fingerprints import Fingerprints
+from . import rules
+from .evidence import TimelineEvidence
+from .play import ClosedPlay
+from .song import MatchConfirmer
+
+if TYPE_CHECKING:
+    from ..collection import CollectionTrack
+
+
+@dataclass(eq=False)
+class Passage:
+    """Active state of one continuous piece of music. Discarded at the next gap."""
+
+    window_bytes: int
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    pcm: bytearray = field(default_factory=bytearray)
+    seconds: float = 0.0  # fresh audio received in this passage
+    track_id: int | None = None
+    metadata: dict[str, Any] | None = None
+    confirmer: MatchConfirmer = field(default_factory=MatchConfirmer)
+    next_local_at: float = float(rules.SAMPLE_SECONDS)
+    next_learn_at: float = 0.0
+    learning_capped: bool = False
+    audd_attempts: int = 0
+    audd_postponed: int = 0
+    next_audd_at: float = float(rules.AUDD_FIRST_ATTEMPT_SECONDS)
+    early_windows: list[tuple[float, Fingerprints]] = field(default_factory=list)
+    early_holes: dict[float, int] = field(default_factory=dict)  # stream holes per window end
+    evidence: TimelineEvidence = field(default_factory=TimelineEvidence)
+    # passage time at which the identified song started (may be negative) and should end
+    song_start_at: float | None = None
+    track_end_at: float | None = None
+    duration_checks_left: int = 0
+    position_checks_left: int = 0  # AudD asked for the position of a local hit (see above)
+    identified_at: float = 0.0  # passage seconds at identification
+    uncertain_local_start: float | None = None  # the far local start that was not trusted
+    song_start_exact: bool = False  # song_start_at from an AudD timecode or a stored song start
+    follows: ClosedPlay | None = None  # the identified play this passage followed without a gap
+    after_gap: bool = False  # opened by audio resuming after a real gap
+    opens_side: bool = False  # opened by the stream starting or after a side end's silence
+    opened_at: float = 0.0  # stream seconds when the passage opened
+    settled: bool = False  # song start stored and the previous play corrected
+    position_lookups_left: int = 0  # deciding the song start later (see LATER_POSITION_*)
+    audd_hit_speed_percent: float | None = None  # correction of the sample AudD identified
+    continuation_start: float | None = None  # song start if it goes on from before the gap
+    title_checks_left: int = 0  # AudD's title came with an implausible timecode: ask again
+    title_doubted: bool = False  # until a title check answers: windows kept, not learned
+    contradicted: CollectionTrack | None = None  # the predicted track the service named otherwise
+    title_checks_unanswered: int = 0
+    # a distrusted AudD timecode: the song start it gave, and when to ask whether the song ended
+    doubted_start: float | None = None
+    # a part of an earlier play (the same song after a quiet moment): that play's passage id,
+    # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)
+    continues: tuple[str, float, int] | None = None
+    # the exact song start (passage time) of the play this passage continues without a gap: a
+    # gap's length is measured from it, not from this part's own local position
+    play_song_start_at: float | None = None
+    # a track already learned under the record's name: merged into it once the passage closes
+    merge_into: int | None = None
+    implied_end_at: float | None = None
+    end_check_at: float | None = None
+    start_agreed: bool = False  # timed by two agreeing service answers (shown, not stored)
+    end_check_attempts: int = 0
+    length_trusted: bool = False  # the expected end comes from the record or a measured length
+    length_checks: int = 0
+    past_length: bool = False  # identified when already past its known length: check it
+    next_heard: dict[str, Any] | None = None  # the next song, heard once by a length check
+    end_evidence: TimelineEvidence | None = None  # lookups after the implied end (local check)
+    audd_hole_skips: int = 0  # AudD samples skipped in a row for stream holes
+    identified_locally: bool = False  # by the stored plays, not by AudD
+    # (track id, plays per song-position bucket) of the other plays, read once per track
+    coverage: tuple[int, dict[int, int]] | None = None
+    skipped_windows: int = 0  # windows not learned: their part of the song was learned enough
+    audd_last_speed: float | None = None  # speed of the latest AudD sample of this passage
+    audd_last_miss: str | None = None  # reason of the latest AudD no-match of this passage
+    speed_swept: bool = False  # a speed-calibration sweep ran on this passage
+    calibration_requests: int = 0  # AudD requests of that sweep (not counted as attempts)
+    tentative_checked: bool = False  # counted once as a track missed at the estimate
+    speed_checked: bool = False  # the learned speed was checked on this (known) track
+    # record context: the collection tracks this passage can be, and the predicted one (if any)
+    record_tracks: tuple[CollectionTrack, ...] = ()
+    prediction: CollectionTrack | None = None
+    record_epoch: int = 0  # the engine's record epoch when the passage opened
+    intro_seconds: float = 0.0  # quiet audio just before it opened after a gap (a quiet intro)
+    # a predicted passage's sample for the recognition service, sent only if its length misfits
+    verify_sample: tuple[float, bytes] | None = None
+    prediction_checked: bool = False  # the service was asked once about the prediction
+    prediction_checks: int = 0  # how often (no answer: ask again, Shazam is free)
+    # for the play history (history.py): when it began, how it was recognized, what MA showed
+    started_wall: float = 0.0
+    via: str | None = None
+    outcome: str | None = None
+    shown: dict[str, Any] | None = None
+
+    @property
+    def short_id(self) -> str:
+        """Return a log-friendly prefix of the id."""
+        return self.id[:8]
+
+    @property
+    def identified(self) -> bool:
+        """Return whether this passage has been identified."""
+        return self.track_id is not None
+
+    @property
+    def window_ready(self) -> bool:
+        """Return whether a full window of this passage's own audio is buffered."""
+        return len(self.pcm) >= self.window_bytes
+
+    def append(self, chunk: bytes, chunk_seconds: float) -> None:
+        """Append audio, keeping only the newest window."""
+        self.seconds += chunk_seconds
+        self.pcm.extend(chunk)
+        if (excess := len(self.pcm) - self.window_bytes) > 0:
+            del self.pcm[:excess]

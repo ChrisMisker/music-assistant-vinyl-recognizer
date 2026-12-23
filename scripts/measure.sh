@@ -42,8 +42,7 @@ replay() {  # replay <name> <regression options...>: run, print the summary, rem
   out=$(cd "$MEASURE_WORKTREE" && nice -n 10 uv run python scripts/regression.py "$@" \
     --baseline-commit "$BASE" ${EXTRA[@]+"${EXTRA[@]}"} 2>&1) || { echo "$out" | tail -20; exit 1; }
   echo "$out" | grep -E "^Baseline|^(recent|older) " || true
-  echo "$out" | grep -cE "^  20[0-9]{6}-[0-9]{6} .*(→|new passage|passage gone)" |
-    sed 's/^/changed passages: /'
+  echo "changed passages: $(echo "$out" | grep -cE "^  20[0-9]{6}-[0-9]{6} .*(→|new passage|passage gone)" || true)"
   SAVED+=("$(echo "$out" | sed -n 's/^Saved: //p')")
 }
 
