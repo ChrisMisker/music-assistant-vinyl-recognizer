@@ -129,8 +129,12 @@ def _calls(tree: ast.Module, attr: str) -> list[int]:
 
 def test_only_play_tells_music_assistant() -> None:
     """Metadata reaches Music Assistant only from the Play part."""
-    users = {name for name, tree in _modules().items() if _calls(tree, "publish_to_ma")}
-    assert users == {"play"}
+    users = {
+        name
+        for name, tree in _modules().items()
+        if _calls(tree, "publish_to_ma") or _calls(tree, "publish")
+    }
+    assert users == {"play"}  # the others call Play.show, reshow or withdraw_shown_track
 
 
 def test_only_service_sends_samples() -> None:

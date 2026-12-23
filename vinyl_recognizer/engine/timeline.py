@@ -639,9 +639,7 @@ class TimelinePart(Part):
         await self.memory.settle(passage)
         if not self.is_current(passage):
             return
-        if not self.play.publish(self.play.report(passage, metadata)):
-            self.logger.info("Music Assistant declined our metadata; recognition stopped")
-            self.engine.stopped = True
+        self.play.reshow(passage, metadata)
 
     def duration_check_due(self, passage: Passage, window_end: float) -> bool:
         """Return whether to ask AudD about a local hit now: its length or its position."""

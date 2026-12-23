@@ -563,7 +563,7 @@ class SongPart(Part):
             agreed = self.timeline.agreeing_start(passage, hit, window_end)
             await self._end_title_doubt(passage)
             if agreed and self.is_current(passage) and passage.metadata is not None:
-                self.play.publish(self.play.report(passage, passage.metadata))
+                self.play.reshow(passage, passage.metadata)
             return
         start = self.timeline.start_from_timecode(passage, window_end, hit_timecode(hit))
         if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:

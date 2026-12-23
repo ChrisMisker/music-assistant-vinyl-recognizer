@@ -555,7 +555,7 @@ class SegmentPart(Part):
             )
             if passage.start_agreed:  # timed by two answers of another edit: back to start 0
                 self.timeline.distrust_agreed_start(passage, old_metadata)
-                self.play.publish(self.play.report(passage, old_metadata))
+                self.play.reshow(passage, old_metadata)
             return
         # another song at the implied end: close the needle-drop play there
         timecode = hit_timecode(hit)
