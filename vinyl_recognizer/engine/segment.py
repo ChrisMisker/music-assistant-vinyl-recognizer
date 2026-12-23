@@ -146,6 +146,9 @@ class SegmentPart(Part):
         self.first_attempt_seconds = max(float(rules.SAMPLE_SECONDS), first_attempt_seconds)
         self.soft_boundaries = 0
         self.last_close_at = 0.0  # stream seconds when the last passage closed
+        # the last closed passage opened a side and was too short to be looked up (a crackle or
+        # a bump as the needle goes down): the next passage opens the side instead
+        self.side_still_opening = False
         self.dropout_seconds = 0.0  # digital zeros so far (a dropout, until it is long enough)
         self.timed = timed
 
@@ -167,7 +170,7 @@ class SegmentPart(Part):
         """Open a passage after a real gap: the record's predicted track, or the same song going on."""
         resumed = self.open_passage(reason or f"audio resumed at {level:.1f} dBFS")
         resumed.after_gap = True
-        resumed.opens_side = (
+        resumed.opens_side = self.side_still_opening or (
             resumed.opened_at - self.last_close_at
             >= rules.RECORD_SIDE_END_SILENCE_SECONDS + self.gap.settings.min_gap_seconds
         )
@@ -256,6 +259,10 @@ class SegmentPart(Part):
         self.record.merge_into_record_name(passage)
         self.timeline.commit_pending_length()
         self.last_close_at = self.engine.stream_seconds
+        # 2026-11-19, Live In Paris: two 1 s bumps and 17 s of silence came before side A's music
+        self.side_still_opening = (
+            passage.opens_side and not passage.identified and passage.seconds < rules.SAMPLE_SECONDS
+        )
         start_from_gap = self.timeline.confirm_start_by_gap(passage, level, chunk_seconds)
         self.play.note_closed(passage, at_gap=True)
         self.logger.info(

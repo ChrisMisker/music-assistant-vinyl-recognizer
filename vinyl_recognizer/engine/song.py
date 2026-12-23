@@ -8,8 +8,9 @@ Ladder (recognize, every lookup of an unidentified passage):
 3. the service (recognize_with_audd via Service.try_audd), postponed one lookup while a local
    candidate is close (postpones_service). An answer that contradicts what is expected is held
    until a second answer names the same song (holds_back): the song before a quiet moment going
-   on (expect_same_song, until its expected end), or the record's prediction (an answer not on
-   the side playing, Record.contradicts).
+   on (expect_same_song, until its expected end), the record's prediction (an answer not on
+   the side playing), or a side's first track (a mid-side track of the record in context as a
+   side starts) (Record.contradicts).
 identify then makes it the passage's song: timing from the Timeline part, the report from the
 Play part, the record from the Record part.
 

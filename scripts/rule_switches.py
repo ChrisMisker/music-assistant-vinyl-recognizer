@@ -132,6 +132,11 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
         False,
         "one service answer replaces the record's prediction",
     ),
+    "side-start-needs-two": (
+        "RecordPart.contradicts_side_start",
+        False,
+        "one service answer at a side start may name any track of the record in context",
+    ),
     "past-record-length": (
         "RecordPart.past_record_length",
         None,

@@ -1045,3 +1045,46 @@ async def test_a_new_session_long_after_the_previous_one_has_no_record_in_contex
     await second.play(2, 20, start=20)
     assert not any("of the previous session" in r.getMessage() for r in caplog.records)
     assert second.published[-1]["album"] == "Definitive"
+
+
+async def test_a_mid_side_track_named_as_a_side_starts_needs_a_second_answer(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Live In Paris, 2026-11-19: Careless Whisper (B4) was named for side A's first track."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 60.0, 4: 50.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)  # A1: The Record is in context
+    await h.quiet(SIDE_END)  # turned over
+    h.audd_script = [metadata_for(2)]  # A2, from the middle of side A: one wrong answer
+    await h.play(4, 60)  # B1
+    assert any(
+        "as a side starts: one answer does not replace" in r.getMessage() for r in caplog.records
+    )
+    titles = [m["title"] for m in h.published]
+    assert "Song 2" not in titles
+    assert titles[-1] == "Song 4"
+
+
+async def test_a_side_first_track_or_another_record_is_taken_at_once_as_a_side_starts(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 60.0, 9: 50.0}, audd_known={1, 9}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(SIDE_END)
+    await h.play(9, 30)  # not on the record: another record went on
+    assert h.published[-1]["title"] == "Song 9"
+    assert not any("as a side starts" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_short_bump_as_the_needle_goes_down_hands_the_side_start_on(
+    make_harness: Any,
+) -> None:
+    """Live In Paris, 2026-11-19: two 1 s bumps and 17 s of silence before side A's music."""
+    h = make_harness(records=FakeRecords(RECORD))
+    await h.play(9, 1)
+    await h.quiet(GAP)
+    await h.play(9, 1)
+    await h.quiet(17)
+    await h.play(1, 5)
+    assert h.engine.passage.opens_side
