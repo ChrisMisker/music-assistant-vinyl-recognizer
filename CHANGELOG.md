@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.4 (2026-12-23)
+
+**Connect Discogs right from the page.** Without a Discogs token, *My records* offers a *Connect Discogs* button. It
+was meant to open the provider's settings, but on a new installation it did nothing: Music Assistant shows the
+provider's page in a protected tab, and the settings could not open from there. The button now opens a small window
+on the page itself: a link to Discogs to make a personal access token, and a field to paste it. The token is checked
+with Discogs and saved in the provider's settings, as if you had entered it there.
+
+- After connecting, Music Assistant restarts the provider (as when you change a setting), which then reads your
+  collection. The page stops working at that moment: open it again from the Music Assistant menu.
+- Only users who may change the provider's settings see the button.
+- What is sent: connecting asks Discogs once whose token it is (the same request the provider makes when it starts).
+  The token is stored where it always was, encrypted in Music Assistant's settings, and never logged.
+- Nothing changes in recognition.
+
 ## 0.2.3 (2026-12-22)
 
 **No more stutter warning when Music Assistant starts.** Music Assistant's newest versions watch for providers that

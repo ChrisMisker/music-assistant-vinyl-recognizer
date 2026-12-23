@@ -44,9 +44,10 @@ Records that are not in your collection are shown with the service's names, as w
 
 1. Log in at [discogs.com](https://www.discogs.com/), open **Settings → Developers** and choose
    **Generate new token**.
-2. Paste the token in the provider's settings under *Discogs personal access token (optional)*.
-   (Without a token, *My records* on the provider's page has a **Connect Discogs** button that
-   opens those settings.)
+2. On the provider's page, *My records* → **Connect Discogs**: paste the token and choose
+   **Connect**. The token is checked with Discogs and saved in the provider's settings; Music
+   Assistant then restarts the provider, so open its page again from the menu. (Or paste it in
+   the provider's settings under *Discogs personal access token (optional)*.)
 3. The collection is read when the provider starts. Make sure the records you play are in your
    Discogs collection (the exact pressing works best: its tracklist and lengths are used).
 4. Added a record on Discogs just now? It is picked up while you play it (from the second track

@@ -24,6 +24,7 @@ from music_assistant_models.config_entries import (
     ConfigValueOption,
 )
 from music_assistant_models.enums import ConfigEntryType, MediaType, ProviderFeature
+from music_assistant_models.errors import MusicAssistantError
 from music_assistant_models.streamdetails import StreamMetadata
 
 from music_assistant.constants import MASS_LOGGER_NAME
@@ -93,7 +94,7 @@ if TYPE_CHECKING:
 
     from .guess import RecordFinder
 
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"
@@ -322,7 +323,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             self._discogs,
             asyncio.to_thread,
             self._now_playing,
-            settings_url=f"/#/settings/editprovider/{self.instance_id}",
+            connect_discogs=self._connect_discogs,
             musicbrainz=self._musicbrainz,
             guesser=self._guesser,
         )
@@ -1144,6 +1145,28 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
 
     def _storage_dir(self) -> Path:
         return Path(self.mass.storage_path) / STORAGE_SUBDIR
+
+    async def _connect_discogs(self, token: str) -> str:
+        """
+        Check a Discogs token from the page, then save it in this provider's settings.
+
+        One Discogs request (whose token is it); Music Assistant checks the page user's right to
+        change the settings, stores the token encrypted and reloads the provider a second later,
+        which then reads the collection. Returns the Discogs username. The token is never logged.
+        """
+        username = await DiscogsClient(self.mass.http_session, token).username()
+        try:
+            await self.mass.config.save_provider_config(
+                self.domain, {CONF_DISCOGS_TOKEN: token}, instance_id=self.instance_id
+            )
+        except (MusicAssistantError, ValueError, KeyError) as err:  # permissions, validation
+            self.logger.warning(
+                "Saving the Discogs token from the page failed: %s", type(err).__name__
+            )
+            msg = "Music Assistant did not save the token. Enter it in the provider's settings instead."
+            raise ValueError(msg) from None
+        self.logger.info("Discogs connected from the page: Music Assistant reloads the provider")
+        return username
 
     def _discogs_token(self) -> str:
         return str(self.config.get_value(CONF_DISCOGS_TOKEN) or "").strip()
