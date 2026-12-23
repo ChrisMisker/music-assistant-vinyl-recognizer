@@ -15,6 +15,8 @@ response. The page runs sandboxed in its own origin and calls these sub-paths of
   position}``, ``release_id`` null = unlink): which record track a learned track (or one play) is
 - POST ``api/records/refresh`` (the Discogs collection now, and new records' tracklists),
   ``api/records/<id>/refresh`` (one tracklist again)
+- POST ``api/discogs/connect`` (JSON ``{token}``): check a Discogs token and save it in the
+  provider's settings (Music Assistant then reloads the provider)
 - POST ``api/records/own`` (a new own record: JSON ``{title, artist, year, cover_url,
   tracklist}``), ``api/records/<id>/edit``, ``api/records/<id>/delete`` (own records only)
 
@@ -61,6 +63,7 @@ MAX_HISTORY_PAGE_SIZE = 200
 # releases refreshed for one history page at most (Discogs allows 60 requests a minute)
 MAX_REFRESHES_PER_PAGE = 10
 MAX_NAME_LENGTH = 300
+MAX_TOKEN_LENGTH = 200  # a Discogs personal access token has 40 characters
 
 _TRACK = re.compile(r"api/tracks/(\d+)")
 _TRACK_ACTION = re.compile(r"api/tracks/(\d+)/(rename|forget|merge)")
@@ -93,7 +96,7 @@ class PageApi:
         run_blocking: Callable[..., Awaitable[Any]],
         now_playing: Callable[[], list[dict[str, Any]]],
         clock: Callable[[], float] = time.time,
-        settings_url: str | None = None,
+        connect_discogs: Callable[[str], Awaitable[str]] | None = None,
         discogs_reader: DiscogsClient | None = None,
         musicbrainz: MusicBrainzClient | None = None,
         guesser: RecordGuesser | None = None,
@@ -103,6 +106,8 @@ class PageApi:
 
         discogs_reader: reads the release of a pasted link; defaults to the collection's
         client (Discogs answers only requests with a token).
+        connect_discogs: checks a token with Discogs, saves it in the provider's settings and
+        returns the Discogs username; raises DiscogsError (Discogs) or ValueError (saving).
         """
         self._db = db
         self._history = history
@@ -111,7 +116,7 @@ class PageApi:
         self._run_blocking = run_blocking
         self._now_playing = now_playing
         self._clock = clock
-        self._settings_url = settings_url  # the provider's settings in MA (Discogs token)
+        self._connect_discogs = connect_discogs
         self._discogs_reader = discogs_reader or discogs
         self._musicbrainz = musicbrainz  # fills in an own record without an account
         self._guesser = guesser  # records guessed for tracks on none of the user's records
@@ -165,7 +170,7 @@ class PageApi:
         self._history.delete(passages)
         return deleted
 
-    async def _post(self, path: str, body: bytes) -> PageResponse:  # noqa: PLR0911 - per route
+    async def _post(self, path: str, body: bytes) -> PageResponse:  # noqa: C901, PLR0911 - per route
         if found := _TRACK_ACTION.fullmatch(path):
             return await self._track_action(int(found[1]), found[2], body)
         if found := _PLAY_FORGET.fullmatch(path):
@@ -178,6 +183,8 @@ class PageApi:
             return await self._link(found[1], found[2], data)
         if path == "api/records/refresh":
             return await self._refresh_collection()
+        if path == "api/discogs/connect":
+            return await self._connect(data)
         if path == "api/records/own":
             return await self._save_own(None, data)
         if path == "api/records/fill-in":
@@ -187,6 +194,28 @@ class PageApi:
         if found := _RECORD_ACTION.fullmatch(path):
             return await self._record_action(int(found[1]), found[2], data)
         return PageResponse(404, {"error": "Not found"})
+
+    async def _connect(self, data: dict[str, Any]) -> PageResponse:
+        """Check a Discogs token and have the provider save it (never logged, never echoed)."""
+        if self._connect_discogs is None:
+            return PageResponse(404, {"error": "Not found"})
+        token = str(data.get("token") or "").strip()
+        if not token or len(token) > MAX_TOKEN_LENGTH or any(c.isspace() for c in token):
+            return PageResponse(400, {"error": "Paste the whole token: one word, no spaces."})
+        try:
+            username = await self._connect_discogs(token)
+        except DiscogsError as err:
+            if err.status in {401, 403}:
+                return PageResponse(
+                    400,
+                    {
+                        "error": "Discogs does not accept this token: check that you copied all of it."
+                    },
+                )
+            return PageResponse(502, {"error": "Discogs could not be reached. Try again later."})
+        except ValueError as err:
+            return PageResponse(400, {"error": str(err)})
+        return PageResponse(200, {"username": username})
 
     async def _track_action(self, track_id: int, action: str, body: bytes) -> PageResponse:
         if action == "forget":
@@ -715,7 +744,7 @@ class PageApi:
             "discogs": discogs,
             "unavailable": discogs and not showable,
             "records": records,
-            "settings_url": self._settings_url,
+            "can_connect": self._connect_discogs is not None,
         }
 
     async def _record(self, release_id: int) -> PageResponse:
