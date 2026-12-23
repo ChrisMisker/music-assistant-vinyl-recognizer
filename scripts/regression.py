@@ -536,6 +536,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--jobs", type=int, default=6, help="replays at the same time (default 6)")
     parser.add_argument("--baseline", type=Path, help="run to compare with (default: the last)")
     parser.add_argument(
+        "--baseline-commit",
+        metavar="COMMIT",
+        help="compare with the newest run of this commit of the same kind (scripts/measure.sh)",
+    )
+    parser.add_argument(
         "--fast-start",
         type=float,
         default=FAST_START_SECONDS,
@@ -610,8 +615,8 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
         tag += "-discogs"
     if args.only:  # a partial run never becomes the default baseline of a full one
         tag += "-only"
-    if args.library is not None:
-        tag += "-library"
+    if args.library is not None:  # named after its file: the library and the record cases apart
+        tag += "-library-" + re.sub(r"[^A-Za-z0-9]+", "", args.library.stem)
     if args.service is not None:
         tag += f"-{args.service}"
     base_tag = tag  # runs of the same kind without rules switched off: the default baseline
@@ -642,6 +647,7 @@ def main() -> None:
             p
             for p in runs.glob("[0-9]*.json")  # runs only (truth-corrections.json lives here)
             if _run_tag(p) == base_tag
+            and (args.baseline_commit is None or p.stem.split("-")[2] == args.baseline_commit)
         )
         if runs.exists()
         else []
