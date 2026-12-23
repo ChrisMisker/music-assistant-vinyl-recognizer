@@ -6,10 +6,9 @@ Ladder (recognize, every lookup of an unidentified passage):
    cluster across lookups (TimelineEvidence, judge_timeline).
 2. a predicted track confirmed by the service (the Record part asks, check_prediction).
 3. the service (recognize_with_audd via Service.try_audd), postponed one lookup while a local
-   candidate is close (postpones_service). An answer that contradicts the record is held until
-   a second answer names the same song (holds_back): the record's prediction (an answer not on
-   the side playing) or a side's first track (a mid-side track of the record in context as a
-   side starts) (Record.contradicts).
+   candidate is close (postpones_service). An answer that contradicts the record's prediction
+   (not on the side playing, Record.contradicts) is held until a second answer names the same
+   song (holds_back).
 identify then makes it the passage's song: timing from the Timeline part, the report from the
 Play part, the record from the Record part.
 
@@ -307,8 +306,8 @@ class SongPart(Part):
         """
         Return True when one service answer is not enough to name the passage: it contradicts.
 
-        It contradicts the record (Record.contradicts: not on the side playing, or a mid-side
-        track as a side starts). A second answer naming the same song is taken. A wrong answer from one sample is not rare (2026-12-23: a
+        It contradicts the record's prediction (Record.contradicts: not on the side playing).
+        A second answer naming the same song is taken. A wrong answer from one sample is not rare (2026-12-23: a
         bossa cover of Watermelon Sugar for Richard Kerr's Somewhere In The Night, a song no
         service knows; Careless Whisper, B4, while side A of Live In Paris played).
         """

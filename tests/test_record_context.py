@@ -1053,62 +1053,6 @@ async def test_a_new_session_long_after_the_previous_one_has_no_record_in_contex
     assert second.published[-1]["album"] == "Definitive"
 
 
-async def test_a_mid_side_track_named_as_a_side_starts_needs_a_second_answer(
-    make_harness: Any, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Live In Paris, 2026-11-19: Careless Whisper (B4) was named for side A's first track."""
-    caplog.set_level(logging.INFO)
-    h = make_harness(durations={1: 60.0, 4: 50.0}, records=FakeRecords(RECORD))
-    await h.play(1, 60)  # A1: The Record is in context
-    await h.quiet(SIDE_END)  # turned over
-    h.audd_script = [metadata_for(2)]  # A2, from the middle of side A: one wrong answer
-    await h.play(4, 60)  # B1
-    assert any(
-        "as a side starts: one answer does not replace" in r.getMessage() for r in caplog.records
-    )
-    titles = [m["title"] for m in h.published]
-    assert "Song 2" not in titles
-    assert titles[-1] == "Song 4"
-
-
-class _CountingRecords(FakeRecords):
-    """Remembers the titles given to candidates (where the real one notes a heard track)."""
-
-    def __init__(self, tracks: list[CollectionTrack]) -> None:
-        super().__init__(tracks)
-        self.asked: list[str] = []
-
-    async def candidates(
-        self, artist: str, title: str, length_seconds: float | None = None
-    ) -> list[CollectionTrack]:
-        self.asked.append(title)
-        return await super().candidates(artist, title, length_seconds)
-
-
-async def test_an_answer_that_is_held_is_not_heard_by_the_record_guess(make_harness: Any) -> None:
-    """A held answer is only checked (in_collection): it does not reach the guess or a resync."""
-    records = _CountingRecords(RECORD)
-    h = make_harness(durations={1: 60.0, 4: 50.0}, records=records)
-    await h.play(1, 60)
-    await h.quiet(SIDE_END)
-    h.audd_script = [metadata_for(2)]
-    await h.play(4, 60)
-    assert "Song 2" not in records.asked
-    assert "Song 4" in records.asked
-
-
-async def test_a_side_first_track_or_another_record_is_taken_at_once_as_a_side_starts(
-    make_harness: Any, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.INFO)
-    h = make_harness(durations={1: 60.0, 9: 50.0}, audd_known={1, 9}, records=FakeRecords(RECORD))
-    await h.play(1, 60)
-    await h.quiet(SIDE_END)
-    await h.play(9, 30)  # not on the record: another record went on
-    assert h.published[-1]["title"] == "Song 9"
-    assert not any("as a side starts" in r.getMessage() for r in caplog.records)
-
-
 async def test_a_short_bump_as_the_needle_goes_down_hands_the_side_start_on(
     make_harness: Any,
 ) -> None:

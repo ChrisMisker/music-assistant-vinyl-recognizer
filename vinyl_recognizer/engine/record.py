@@ -55,7 +55,6 @@ class RecordHandover:
     """The record in context at the end of a session, for the next session of the source."""
 
     release_id: int
-    guessed: bool
     side_tracks: tuple[CollectionTrack, ...]  # what the last passage could be (play order)
 
 
@@ -90,7 +89,7 @@ class RecordPart(Part):
     Record part: record, side, track and prediction (see the module docstring).
 
     Rule switches: check-prediction, record-context-at-gap, side-end, compare-last-play, neighbour-confirm,
-    misnamed-before, contradiction-needs-two, side-start-needs-two, past-record-length.
+    misnamed-before, contradiction-needs-two, past-record-length.
     """
 
     def __init__(
@@ -110,7 +109,6 @@ class RecordPart(Part):
         self.record_epoch = 0
         self.next_prediction: CollectionTrack | None = None
         self.record_release: int | None = None  # the record identified last (a tie breaker)
-        self.record_guessed = False  # that record was only guessed (guess.py), not the user's
         # the record tracks the passage before the current one could be (an order tie breaker)
         self.previous_record_tracks: tuple[CollectionTrack, ...] = ()
         # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
@@ -122,7 +120,7 @@ class RecordPart(Part):
         """Return the record in context for the next session of the same source, if any."""
         if self.record_release is None:
             return None
-        return RecordHandover(self.record_release, self.record_guessed, self.previous_record_tracks)
+        return RecordHandover(self.record_release, self.previous_record_tracks)
 
     def take_over(self, handed: RecordHandover, silent_for: float) -> None:
         """
@@ -133,7 +131,7 @@ class RecordPart(Part):
         """
         if silent_for > rules.RECORD_HANDOVER_MAX_SECONDS:
             return
-        self.record_release, self.record_guessed = handed.release_id, handed.guessed
+        self.record_release = handed.release_id
         if silent_for < rules.RECORD_SIDE_END_SILENCE_SECONDS:
             self.previous_record_tracks = handed.side_tracks
         self.logger.info(
@@ -315,8 +313,6 @@ class RecordPart(Part):
         track), does not; nor does any answer while the record was only guessed.
         """
         predicted, records = passage.prediction, self.collection
-        if predicted is None and records is not None:
-            return await self.contradicts_side_start(passage, hit, records)
         if predicted is None or records is None or predicted.guessed:
             return False  # a guessed record may be the wrong one: the answer may be right
         # found on the record as attach_record finds it: by name, else by a similar title
@@ -343,46 +339,6 @@ class RecordPart(Part):
             predicted.release_title,
             predicted.position,
             predicted.title,
-            passage.short_id,
-        )
-        return True
-
-    async def contradicts_side_start(
-        self, passage: Passage, hit: dict[str, Any], records: RecordSource
-    ) -> bool:
-        """
-        Return whether an answer as a side starts names a mid-side track of the record in context.
-
-        After a side's silence the record is turned over, or another one goes on: a side's first
-        track, or a song not on the record, is taken at once. A track from the middle of a side
-        of the record in context is not likely (2026-11-19, Live In Paris: Careless Whisper, B4,
-        named for side A's first track when side A played again): it needs a second answer
-        (Song.holds_back). Not for a record that was only guessed.
-        """
-        release = self.record_release
-        if not passage.opens_side or release is None or self.record_guessed:
-            return False
-        title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
-        everywhere = await records.in_collection(
-            str(hit.get("artist") or ""),
-            title,
-            float(length) if isinstance(length, int | float) and length > 0 else None,
-        )
-        found = [track for track in everywhere if track.release_id == release] or (
-            await records.on_record(release, title)
-        )
-        if not found or not self.is_current(passage):
-            return False  # another record went on (or the passage is gone)
-        for track in [*found, *everywhere]:
-            if await records.preceding(track) is None:
-                return False  # a side's first track, on this record or on another one
-        self.logger.info(
-            "RECORD CONTEXT: %s names %s, %s on %s, as a side starts: one answer does not "
-            "replace a side's first track; asking again (passage %s)",
-            self.service.service_name,
-            describe(hit),
-            found[0].position,
-            found[0].release_title,
             passage.short_id,
         )
         return True
@@ -761,7 +717,6 @@ class RecordPart(Part):
             if decided:
                 chosen: CollectionTrack | None = candidates[0]
                 self.record_release = candidates[0].release_id
-                self.record_guessed = candidates[0].guessed
                 await self._take_record_name(passage, candidates[0])
                 if not self.is_current(passage):
                     return
@@ -1531,7 +1486,6 @@ class RecordPart(Part):
                 passage.short_id,
             )
             self.record_release = track.release_id
-            self.record_guessed = track.guessed
         except asyncio.CancelledError:
             raise
         except Exception:
