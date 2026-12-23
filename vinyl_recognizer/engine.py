@@ -638,6 +638,32 @@ class MatchConfirmer:
         return Decision.REJECT
 
 
+# Where a track length came from (TrackLength.source): the record's own length (Discogs, own
+# records), one measured twice at real gaps on this turntable, or the recognition service's /
+# Apple's catalogue length (in the recording's time; maybe another edit's).
+LENGTH_RECORD = "record"
+LENGTH_OBSERVED = "observed"
+LENGTH_SERVICE = "service"
+
+
+@dataclass(frozen=True)
+class TrackLength:
+    """A track length and its source; chosen in one place (_song_length, or the record's)."""
+
+    seconds: float
+    source: str
+
+    @property
+    def turntable_time(self) -> bool:
+        """
+        Return whether it is in this turntable's time: measured here or the record's own.
+
+        Such a length gets no speed factor and is trusted for a soft boundary; the service's
+        length is scaled and, when the song already ran past it, checked (_check_past_length).
+        """
+        return self.source != LENGTH_SERVICE
+
+
 @dataclass(frozen=True)
 class Coherence:
     """The strongest time-consistent cluster of evidence in a passage."""
@@ -1318,16 +1344,30 @@ def _local_song_start(
     return -coherence.shift_seconds, False
 
 
-def _track_length(metadata: dict[str, Any], hit: dict[str, Any] | None = None) -> Any:
-    """Return the track length to use: one measured on this record beats AudD's."""
-    if metadata.get(DURATION_SOURCE) == "observed":
-        return metadata.get("duration_seconds")
-    return (hit or {}).get("duration_seconds") or metadata.get("duration_seconds")
+def _song_length(metadata: dict[str, Any], hit: dict[str, Any] | None = None) -> TrackLength | None:
+    """
+    Return the length to use for a track, with its source; None when none is known.
+
+    The one place that chooses between stored lengths: one measured on this turntable beats the
+    service's answer at hand (hit), which beats the stored service or catalogue length. A
+    record's own length comes from the collection (_record_length) and beats them all there.
+    """
+    if _measured(metadata):
+        value, source = metadata.get("duration_seconds"), LENGTH_OBSERVED
+    else:
+        value = (hit or {}).get("duration_seconds") or metadata.get("duration_seconds")
+        source = LENGTH_SERVICE
+    return TrackLength(float(value), source) if _positive(value) else None
 
 
 def _text(value: Any) -> str | None:
     """Return a non-empty string value, else None."""
     return value if isinstance(value, str) and value else None
+
+
+def _measured(metadata: dict[str, Any] | None) -> bool:
+    """Return whether the track's stored length was measured on this turntable (seen twice)."""
+    return (metadata or {}).get(DURATION_SOURCE) == LENGTH_OBSERVED
 
 
 def _positive(value: Any) -> TypeGuard[float]:
@@ -2013,7 +2053,7 @@ class RecognitionEngine:
             metadata,
             new_start,
             via=f"{self.service_name} (length check)",
-            duration=_track_length(metadata, hit),
+            duration=_song_length(metadata, hit),
             exact=timecode is not None,
         )
 
@@ -2311,7 +2351,7 @@ class RecognitionEngine:
             passage.audd_attempts,
         )
         # Timing comes from this hit: the timecode is where this sample ended in the song.
-        duration = _track_length(metadata, hit)
+        duration = _song_length(metadata, hit)
         timecode = hit_timecode(hit)
         song_start_at, exact = self._audd_song_start(
             passage, track_id, metadata, window_end, timecode, duration=duration
@@ -2352,11 +2392,7 @@ class RecognitionEngine:
         Returns the track's metadata as stored now.
         """
         stored_value, longer_value = metadata.get("duration_seconds"), hit.get("duration_seconds")
-        if (
-            metadata.get(DURATION_SOURCE) == "observed"
-            or not _positive(stored_value)
-            or not _positive(longer_value)
-        ):
+        if _measured(metadata) or not _positive(stored_value) or not _positive(longer_value):
             return metadata
         stored, longer = float(stored_value), float(longer_value)  # int or float
         if timecode <= stored + SONG_START_TOLERANCE_SECONDS or longer <= timecode:
@@ -2424,7 +2460,7 @@ class RecognitionEngine:
                     via="local",
                     song_start_at=start,
                     song_start_exact=exact,
-                    duration=metadata.get("duration_seconds"),
+                    duration=_song_length(metadata),
                 )
                 await self._settle(passage)
                 return True
@@ -2549,7 +2585,7 @@ class RecognitionEngine:
         window_end: float,
         timecode: float | None,
         *,
-        duration: Any = None,
+        duration: TrackLength | None = None,
     ) -> tuple[float | None, bool]:
         """
         Return (song start, exact?) from an AudD timecode, distrusting another edit's timecode.
@@ -2591,13 +2627,13 @@ class RecognitionEngine:
         passage: Passage,
         metadata: dict[str, Any],
         start: float,
-        duration: Any,
+        duration: TrackLength | None,
         window_end: float,
     ) -> None:
         """Ask AudD again just after the end its own timecode implies (a needle drop?)."""
-        if not _positive(duration):
+        if duration is None:
             return
-        implied_end = start + duration * self._passage_factor(passage)
+        implied_end = start + duration.seconds * self._passage_factor(passage)
         if implied_end <= window_end:
             return  # by AudD's timecode the song has ended already: it cannot be right
         passage.doubted_start = start
@@ -2699,7 +2735,7 @@ class RecognitionEngine:
             via="local",
             song_start_at=start,
             song_start_exact=exact,
-            duration=metadata.get("duration_seconds"),
+            duration=_song_length(metadata),
         )
         await self._settle(passage)
         return True
@@ -3302,7 +3338,7 @@ class RecognitionEngine:
         via: str,
         song_start_at: float | None = None,
         song_start_exact: bool = False,
-        duration: Any = None,
+        duration: TrackLength | None = None,
     ) -> None:
         """Mark the passage identified, report metadata and start learning."""
         self.logger.info(
@@ -3318,11 +3354,14 @@ class RecognitionEngine:
         )
         if self.pending_length is not None:
             pending_track, pending_seconds, _ = self.pending_length
-            expected = _track_length(metadata)
+            expected = _song_length(metadata)
             if (
                 pending_track == track_id
                 and passage.after_gap
-                and not (_positive(expected) and pending_seconds >= expected - END_REACHED_SECONDS)
+                and not (
+                    expected is not None
+                    and pending_seconds >= expected.seconds - END_REACHED_SECONDS
+                )
             ):
                 self.logger.info(
                     "The gap before passage %s was not the end of %s (the same song came back "
@@ -3368,7 +3407,7 @@ class RecognitionEngine:
         passage.confirmer.reset()
         passage.next_learn_at = passage.seconds + LEARN_INTERVAL_SECONDS
         passage.identified_at = passage.seconds
-        if via == "local" and not _positive(duration):
+        if via == "local" and duration is None:
             self._ask_length(passage, metadata)
         self._set_track_timing(passage, song_start_at, duration)
         passage.song_start_exact = song_start_exact and song_start_at is not None
@@ -3435,7 +3474,7 @@ class RecognitionEngine:
             passage.short_id,
         )
         if passage.track_end_at is None and passage.song_start_at is not None:
-            self._set_track_timing(passage, passage.song_start_at, _track_length(metadata))
+            self._set_track_timing(passage, passage.song_start_at, _song_length(metadata))
             self._reshow(passage, metadata)
 
     def _reshow(self, passage: Passage, metadata: dict[str, Any]) -> None:
@@ -3588,7 +3627,7 @@ class RecognitionEngine:
                 )
             if previous.song_start_at is not None and previous.song_start_exact:
                 length = real_end - previous.song_start_at
-                expected = _track_length(passage.metadata or {})
+                expected = _song_length(passage.metadata or {})
                 if (
                     previous.track_id == passage.track_id
                     and abs(length) <= CONTINUED_PLAY_SECONDS
@@ -3604,7 +3643,7 @@ class RecognitionEngine:
                             previous.passage_id[:8],
                         )
                 elif previous.track_id == passage.track_id and not (
-                    _positive(expected) and length >= expected - END_REACHED_SECONDS
+                    expected is not None and length >= expected.seconds - END_REACHED_SECONDS
                 ):
                     # the same song again without a gap: the needle was moved back or ahead
                     # quickly (2026-12-05, When I Fall In Love: 101 s noted for a 185 s song)
@@ -3829,8 +3868,7 @@ class RecognitionEngine:
         length = song_end - passage.song_start_at
         known = None
         if passage.track_end_at is not None:
-            measured = (passage.metadata or {}).get(DURATION_SOURCE) == "observed"
-            known = (passage.track_end_at - passage.song_start_at, measured)
+            known = (passage.track_end_at - passage.song_start_at, _measured(passage.metadata))
         self._in_background(
             self._prepare_prediction(
                 passage.record_tracks, (length, known), self._record_epoch, passage.short_id
@@ -4052,7 +4090,9 @@ class RecognitionEngine:
                 and _positive(shown.duration_seconds)
             ):
                 self._set_track_timing(
-                    passage, passage.song_start_at, shown.duration_seconds, scaled=False
+                    passage,
+                    passage.song_start_at,
+                    TrackLength(float(shown.duration_seconds), LENGTH_RECORD),
                 )
             if not self._publish(self._report(passage, self._display(metadata, shown))):
                 self.logger.info("Music Assistant declined our metadata; recognition stopped")
@@ -4819,7 +4859,7 @@ class RecognitionEngine:
             await self._prepare_prediction((track,), None, epoch, passage.short_id)
 
     def _set_track_timing(
-        self, passage: Passage, song_start_at: float | None, duration: Any, *, scaled: bool = True
+        self, passage: Passage, song_start_at: float | None, length: TrackLength | None
     ) -> None:
         """
         Remember where the song started and should end in passage time (the gapless guard).
@@ -4830,20 +4870,17 @@ class RecognitionEngine:
         if song_start_at is None:
             return
         passage.song_start_at = song_start_at
-        if isinstance(duration, bool) or not isinstance(duration, int | float) or duration <= 0:
+        if length is None:
             self.logger.debug(
                 "No track duration known: no end guard (passage %s)", passage.short_id
             )
             return
-        metadata = passage.metadata or {}
-        measured = metadata.get(DURATION_SOURCE) == "observed" and duration == metadata.get(
-            "duration_seconds"
-        )
-        # AudD's length is in the recording's time; a length measured here is already turntable time
-        # (a Discogs length, scaled=False, is the record's own: see _played_length)
-        factor = self._passage_factor(passage) if scaled and not measured else 1.0
+        duration = length.seconds
+        # the service's length is in the recording's time; a length measured here, or the
+        # record's own (see _played_length), is already turntable time
+        factor = 1.0 if length.turntable_time else self._passage_factor(passage)
         end_at = song_start_at + duration * factor
-        passage.length_trusted = measured or not scaled
+        passage.length_trusted = length.turntable_time
         if passage.seconds > end_at + TRACK_END_GUARD_SECONDS:
             # The track already played longer than its duration says (another version or edit).
             if self._check_past_length(passage, duration):
@@ -4911,8 +4948,7 @@ class RecognitionEngine:
 
     def _learn_guard(self, passage: Passage) -> int:
         """Seconds before the expected end at which learning stops."""
-        measured = (passage.metadata or {}).get(DURATION_SOURCE) == "observed"
-        if self.soft_boundaries and not measured:
+        if self.soft_boundaries and not _measured(passage.metadata):
             return UNCERTAIN_END_GUARD_SECONDS
         return TRACK_END_GUARD_SECONDS
 
@@ -5049,7 +5085,7 @@ class RecognitionEngine:
                 passage.short_id,
             )
         passage.track_end_at = None
-        self._set_track_timing(passage, position.start_seconds, metadata.get("duration_seconds"))
+        self._set_track_timing(passage, position.start_seconds, _song_length(metadata))
         passage.song_start_exact = True
         passage.settled = False
         await self._settle(passage)
@@ -5142,7 +5178,7 @@ class RecognitionEngine:
             if passage.start_agreed:  # timed by two answers of another edit: back to start 0
                 passage.start_agreed = False
                 passage.track_end_at = None
-                self._set_track_timing(passage, 0.0, _track_length(old_metadata))
+                self._set_track_timing(passage, 0.0, _song_length(old_metadata))
                 self._publish(self._report(passage, old_metadata))
             return
         # another song at the implied end: close the needle-drop play there
@@ -5175,7 +5211,7 @@ class RecognitionEngine:
             metadata,
             new_start,
             f"{self.service_name} (end check)",
-            _track_length(metadata, hit),
+            _song_length(metadata, hit),
         )
 
     async def _close_needle_drop(  # noqa: PLR0913, PLR0917 - one step of two end checks
@@ -5185,7 +5221,7 @@ class RecognitionEngine:
         metadata: dict[str, Any],
         new_start: float,
         via: str,
-        duration: Any,
+        duration: TrackLength | None,
     ) -> None:
         """Close this play at new_start, the next song's start: the doubted timecode was right."""
         doubted = passage.doubted_start
@@ -5209,7 +5245,7 @@ class RecognitionEngine:
         new_start: float,
         *,
         via: str,
-        duration: Any,
+        duration: TrackLength | None,
         exact: bool,
     ) -> None:
         """
@@ -5350,7 +5386,7 @@ class RecognitionEngine:
             metadata,
             new_start,
             "local (end check)",
-            _track_length(metadata),
+            _song_length(metadata),
         )
         return True
 
@@ -5385,7 +5421,7 @@ class RecognitionEngine:
             passage.short_id,
         )
         passage.track_end_at = None
-        self._set_track_timing(passage, doubted, _track_length(passage.metadata))
+        self._set_track_timing(passage, doubted, _song_length(passage.metadata))
         passage.track_end_at = None  # no end guard: the end checks and a gap decide, as before
         passage.start_agreed = True
         return True
@@ -5459,7 +5495,7 @@ class RecognitionEngine:
             via=f"{self.service_name} (title checked)",
             song_start_at=start,
             song_start_exact=True,
-            duration=_track_length(metadata, hit),
+            duration=_song_length(metadata, hit),
         )
         await self._settle(passage)
         await self._end_title_doubt(passage)
@@ -5572,7 +5608,7 @@ class RecognitionEngine:
                 metadata,
                 window_end,
                 timecode,
-                duration=_track_length(metadata, hit),
+                duration=_song_length(metadata, hit),
             )
         if not for_length:
             passage.title_checks_left = 0  # recognized locally: the title is not in doubt
@@ -5581,7 +5617,7 @@ class RecognitionEngine:
         length_hit = hit if for_length or exact else None
         song_start_at = hit_start if exact else passage.song_start_at
         passage.track_end_at = None
-        self._set_track_timing(passage, song_start_at, _track_length(metadata, length_hit))
+        self._set_track_timing(passage, song_start_at, _song_length(metadata, length_hit))
         if exact:
             passage.song_start_exact = True
             passage.position_lookups_left = 0
