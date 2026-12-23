@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.4 (unreleased)
+## 0.2.4 (2026-12-23)
 
 **Connect Discogs right from the page.** Without a Discogs token, *My records* offers a *Connect Discogs* button. It
 was meant to open the provider's settings, but on a new installation it did nothing: Music Assistant shows the
