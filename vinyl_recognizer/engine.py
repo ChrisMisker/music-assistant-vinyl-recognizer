@@ -1365,13 +1365,33 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _same_song(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    """Return whether two answers name the same song (the service varies the edition suffix)."""
-    if track_key(a) == track_key(b):
+def _same_recording(hit: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    """
+    Return whether a service answer names this track's recording: its key or one of its aliases.
+
+    Stricter than _same_song: the key ignores only edition suffixes like "(Remastered)", so a
+    "(Live)" answer for a studio track does not give the studio track its length or position.
+    """
+    return track_key(hit) in {track_key(metadata), *metadata.get(ALIASES, [])}
+
+
+def _same_song(hit: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    """
+    Return whether a service answer names this track: the one "same song?" rule of the checks.
+
+    The same key or one of the track's aliases (names merged by hand), or the same artist with a
+    similar title: the record rules' spelling tolerance (collection.similar_title, measured on 321
+    tracks in 0.1.1) also covers the service's own variants, e.g. "I'm Your Man (Live)" and
+    "I'm Your Man (Live in Paris, 1988)" (Live In Paris 2026-12-23: compared by key, the length
+    check never heard the next song twice). Used by every check that asks whether an answer names
+    the song (end check, title check, length check, the next song); taking a length, position or
+    speed from an answer needs the same recording (_same_recording).
+    """
+    if _same_recording(hit, metadata):
         return True
-    return same_artist(str(a.get("artist") or ""), str(b.get("artist") or "")) and similar_title(
-        str(a.get("title") or ""), str(b.get("title") or "")
-    )
+    return same_artist(
+        str(hit.get("artist") or ""), str(metadata.get("artist") or "")
+    ) and similar_title(str(hit.get("title") or ""), str(metadata.get("title") or ""))
 
 
 def _measured(metadata: dict[str, Any] | None) -> bool:
@@ -1982,9 +2002,7 @@ class RecognitionEngine:
                 passage.short_id,
             )
             return
-        if track_key(hit) == track_key(old_metadata) or similar_title(
-            str(hit.get("title") or ""), str(old_metadata.get("title") or "")
-        ):
+        if _same_song(hit, old_metadata):
             passage.next_heard = None
             timecode = hit_timecode(hit)
             start = passage.song_start_at
@@ -2027,7 +2045,7 @@ class RecognitionEngine:
         )
         if new_start is None or not 0 < new_start < window_end:
             new_start = window_end - SAMPLE_SECONDS
-        if passage.next_heard is None or not _same_song(passage.next_heard, hit):
+        if passage.next_heard is None or not _same_song(hit, passage.next_heard):
             # one answer is not enough for a boundary without a gap (applause on a live record
             # sounds like another track: Live In Paris 2026-12-22): the same song twice, under
             # any of its names (Shazam alternates "I'm Your Man (Live)" and "... (Live in Paris,
@@ -5180,7 +5198,7 @@ class RecognitionEngine:
                     passage.next_audd_at, passage.seconds + AUDD_MIN_INTERVAL_SECONDS
                 )
             return
-        if track_key(hit) in {track_key(old_metadata), *old_metadata.get(ALIASES, [])}:
+        if _same_song(hit, old_metadata):
             self.logger.info(
                 "AudD still names %s: its first timecode was another edit's (passage %s)",
                 describe(old_metadata),
@@ -5460,7 +5478,7 @@ class RecognitionEngine:
         if hit is None:
             self._title_check_unanswered(passage, old_metadata)
             return
-        if track_key(hit) in {track_key(old_metadata), *old_metadata.get(ALIASES, [])}:
+        if _same_song(hit, old_metadata):
             self.logger.info(
                 "AudD confirms %s (passage %s)", describe(old_metadata), passage.short_id
             )
@@ -5560,9 +5578,8 @@ class RecognitionEngine:
             return
         passage.duration_checks_left = 0  # AudD answered: no further checks this passage
         passage.position_checks_left = 0
-        known = {track_key(passage.metadata), *passage.metadata.get(ALIASES, [])}
         duration = hit.get("duration_seconds")
-        if track_key(hit) not in known:
+        if not _same_recording(hit, passage.metadata):
             self.logger.info(
                 "AudD names it %s, not %s: keeping the local recognition, %s not stored "
                 "(passage %s)",
