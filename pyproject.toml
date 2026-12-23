@@ -155,6 +155,9 @@ convention = "pep257"
 [tool.ruff.lint.per-file-ignores]
 # command line scripts
 "scripts/**" = ["INP001", "T201"]
+# the engine package imports its siblings relatively: in Music Assistant the provider lives at
+# music_assistant.providers.vinyl_recognizer, so an absolute vinyl_recognizer.* import would break
+"vinyl_recognizer/engine/**" = ["TID252"]
 # tests: descriptive test names over docstrings, private access to the engine under test
 "tests/**" = ["D103", "SLF001", "PLR0913", "FBT001", "FBT002"]
 

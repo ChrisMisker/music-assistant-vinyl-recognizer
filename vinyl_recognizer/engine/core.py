@@ -35,9 +35,9 @@ from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
-from . import speed_calibration as calibration_rules
-from .collection import UnconfirmedPlay, same_artist, similar_title
-from .database import (
+from .. import speed_calibration as calibration_rules
+from ..collection import UnconfirmedPlay, same_artist, similar_title
+from ..database import (
     ALIASES,
     DISCOGS_POSITION,
     DISCOGS_RELEASE_ID,
@@ -49,10 +49,9 @@ from .database import (
     title_key,
     track_key,
 )
-from .fingerprints import (
+from ..fingerprints import (
     DENSITY_DIVISOR,
     PANAKO_FRAME_SECONDS,
-    SILENCE_FLOOR_DBFS,
     Fingerprints,
     PcmFormat,
     QueryMatch,
@@ -62,7 +61,7 @@ from .fingerprints import (
     sample_stats,
     stream_holes,
 )
-from .history import (
+from ..history import (
     MIN_UNKNOWN_SECONDS,
     OUTCOME_CONFIRMED,
     OUTCOME_NOT_CONFIRMED,
@@ -70,436 +69,18 @@ from .history import (
     PlayRecord,
     PlayUpdate,
 )
-from .musicbrainz import is_musicbrainz_number
-from .noise_floor import DEFAULT_FLOOR_DBFS, NoiseFloor
-from .recognition import NoMatch, RecognitionError, hit_timecode
-from .speed_calibration import SpeedCalibration, edge_speeds, wall_clock
+from ..musicbrainz import is_musicbrainz_number
+from ..noise_floor import DEFAULT_FLOOR_DBFS, NoiseFloor
+from ..recognition import NoMatch, RecognitionError, hit_timecode
+from ..speed_calibration import SpeedCalibration, edge_speeds, wall_clock
+from . import rules
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
     from contextlib import AbstractContextManager
 
-    from .collection import CollectionTrack, RecordSource
-    from .database import FingerprintDatabase, LocalLookup, MatchRow
-
-# Window and cadence (seconds of passage audio).
-SAMPLE_SECONDS = 12
-LOCAL_INTERVAL_SECONDS = 6
-# Faster than 12 s (0.11): an unidentified passage is also looked up before a full window is
-# buffered, from EARLY_LOOKUP_FIRST_SECONDS every EARLY_LOOKUP_INTERVAL_SECONDS, on all of its
-# audio so far. The normal schedule (12 s, then every 6 s) and AudD's are unchanged. Short
-# windows are never stored as references (the 12 s window covers them). Equal to SAMPLE_SECONDS
-# switches it off. Chain run from an empty DB (2026-11-27, 63 recordings): at 4 and 8 s, 130 of
-# 290 local identifications came before 12 s (52 at 4 s), 2 AudD calls fewer, the highest
-# accidental vote and the needle-drop test unchanged; 3/6/9 s and 6 s alone cost 2 needle drops.
-EARLY_LOOKUP_FIRST_SECONDS = 4.0
-EARLY_LOOKUP_INTERVAL_SECONDS = 4.0
-LEARN_INTERVAL_SECONDS = 6  # 12 s windows every 6 s: overlap is intentional (replay coverage)
-# Stop learning a passage after this long. Guards against learning the next track under
-# the current identity on records without audible gaps between tracks. When the song's start is
-# exact and its length known, the end guard (below) stops learning at the right moment, so a long
-# track (an 18-minute suite, 2026-11-19) is learned whole, up to MAX_LEARN_SECONDS_KNOWN_END.
-MAX_LEARN_SECONDS_PER_PASSAGE = 600
-MAX_LEARN_SECONDS_KNOWN_END = 1800
-# Gapless guard: once a passage is identified, AudD's timecode (the song position at the end of
-# the sample, 1 s resolution) or the time shift of a local match, plus the track's duration, tell
-# when the track should end in passage time. Learning stops TRACK_END_GUARD_SECONDS before that
-# moment, and if no silence gap came TRACK_END_GUARD_SECONDS after it, the passage is closed anyway
-# (a soft boundary) and a new, unidentified one starts. The audio in between is never learned, so
-# on records without gaps the next track is not learned under this one. Early lookup windows that
-# start before the song did (a passage that began on the previous track) are not stored either;
-# that check allows SONG_START_TOLERANCE_SECONDS for the timecode's 1 s resolution.
-TRACK_END_GUARD_SECONDS = 5
-# A song identified when it already plays longer than its catalogue length (0.3, 2026-12-23): the
-# length may be another edit's, or the name wrong (Live In Paris 2026-12-22: "Careless Whisper"
-# locked in on side A). The service is asked whether it still plays, again this much later while
-# it gives no answer, at most this often; the next song needs its name twice (applause on a live
-# record sounds like another track); a confirmed same song learns on without an end guard.
-LENGTH_CHECK_AGAIN_SECONDS = 30.0
-LENGTH_CHECK_ATTEMPTS = 20
-LENGTH_CHECK_TAIL_SECONDS = 8.0  # the sample still held the song's own end: ask again this soon
-PREDICTION_CHECKS = 4  # a predicted track is asked about again after no answer, this often
-SONG_START_TOLERANCE_SECONDS = 2
-# Self-correction on gapless/live records (2026-11-19): AudD's length is often another edit (on a
-# live LP 10-30 s too long). Once the session has had a soft boundary, learning stops this far
-# before the expected end unless the length was measured on this record. When the next track's
-# song start is known, the previous play is trimmed to its real end and that length is observed;
-# a length seen twice (within the tolerance) replaces AudD's. A real silence gap also gives an
-# observed length; a digital dropout (exact zeros, -120 dBFS) does not.
-UNCERTAIN_END_GUARD_SECONDS = 20
-# An unidentified passage after a soft boundary that ends in a real gap within this many seconds
-# is taken as the rest of the previous track (see _soft_boundary_tail).
-SOFT_TAIL_MAX_SECONDS = 30
-OBSERVED_LENGTH_TOLERANCE_SECONDS = 3.0
-# A length that ended at the next song's exact start (a soft boundary corrected afterwards, no
-# threshold involved) pairs within this wider tolerance: on a live record such an end lies
-# somewhere in the applause. George Michael Live In Paris (2026-12-06): One More Try measured 330.0
-# and 333.6 s (AudD 396 s), 3.6 s apart, so not adopted, and the next title came 63 s late. Pairs
-# of such lengths in all recordings (n=23): 19 within 1 s, then 2, 4, 5 s and two at 90 s (a
-# misnamed play); a lifted needle gives a gap length and keeps the 3 s tolerance.
-OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS = 6.0
-# A lifted needle also ends in a real gap and so gives an observed length, but it is only noted:
-# adopting needs two observations within the tolerance. A rule that ignored gaps far before the
-# expected end (2026-11-19) blocked a real correction (Barry White, 188 s twice, AudD 280 s) in the
-# overnight ablation, so it was removed again (2026-11-20).
-DROPOUT_DBFS = SILENCE_FLOOR_DBFS + 1
-# Stream dropouts: the Sendspin input sometimes delivers ~2 s of exact digital zeros in the middle
-# of a track (5x on 2026-11-19 morning). A turntable never produces exact zeros (the needle and
-# preamp hiss sit around -55..-80 dBFS), so such a run does not count as a gap: the passage
-# continues. Only a longer run (the source stopped sending audio) becomes a gap.
-DROPOUT_MAX_SECONDS = 10.0
-# ...or this long inside an identified passage: when the source reconnects (Wi-Fi, 2026-11-20/21)
-# MA delivers 10-26 s of zeros and the same song goes on; at 10 s every reconnect split the track
-# into a new passage (Spaceman in 4 pieces). 30 s was still too short (2026-11-25, user's test):
-# Wi-Fi off ~25 s gave ~32 s of zeros (reconnecting adds 5-10 s), so the passage closed and the
-# rest of the song went unrecognized. A source that really stopped closes 50 s later.
-RECONNECT_MAX_SECONDS = 60.0
-# Published instead of a track when the shown track has clearly ended: a new passage plays and its
-# first lookup did not identify it (user's wish 2026-11-19; during a gap the last track stays).
-# The provider reports the source's own placeholder metadata for it.
-PLACEHOLDER = "placeholder"
-# A silence this long (the side or the record has ended) also withdraws the shown track; shorter
-# gaps between tracks keep it, so the title does not flicker. 12 s (30 s until 0.12, user's choice
-# 2026-12-04): of 565 track changes within a side in the recordings, the silence lasted >= 12 s in
-# 6 % (Coldplay True Love -> Midnight ~23 s); those show the source for a few seconds instead.
-WITHDRAW_AFTER_SILENCE_SECONDS = 12.0
-# A track recognized locally without a stored length gets one extra AudD request (from
-# AUDD_FIRST_ATTEMPT_SECONDS into the passage, at most this many per passage) just to learn its
-# length and the song position (user's choice, 2026-11-19: the extra requests are fine). Only a
-# hit with the same track key (or alias) is used; another name is ignored (local wins). Once AudD
-# names the track but reports no length, it is never asked again (LENGTH_CHECKED; until 0.12 it
-# was asked at every play: 2 of 296 tracks on 2026-12-05, for which AudD has no length).
-MAX_DURATION_CHECKS_PER_PASSAGE = 2
-# A track learned from Shazam carries an Apple Music id. When it has no length yet, the length is
-# asked from Apple's public catalogue for that id (0.1.2): free, no Shazam request. Until 0.1.2 the
-# catalogue was asked in the wrong storefront, so 18 of 103 learned tracks had no length and every
-# local play of them spent up to two Shazam requests on a length Shazam never gives.
-# Exact song start for locally recognized plays (0.11, 2026-11-28): a local hit only knows where
-# the song started when an earlier play of it has a stored start. On a live record without them,
-# one needle drop (or starting mid-song) made every following soft boundary minutes late, and it
-# never healed (known tracks never ask AudD). So a locally recognized track whose position is
-# still uncertain this long after it was identified asks AudD once for its timecode (at most
-# MAX_POSITION_CHECKS_PER_PASSAGE tries); the start is stored, so later plays are positioned too.
-# After a gap AudD's far start is distrusted as before (another edit?) unless the local evidence
-# put the song start at the same moment; otherwise the needle-drop end check takes over.
-# Measured 2026-11-28: chain run from an empty DB (every first play learned via AudD, so starts
-# are stored) +0 AudD calls, same names and needle drops; regression over the old session DBs
-# +3.6 % calls (old plays without stored starts, one-off per track in real use); on the Father
-# Figure needle drop the soft boundary moved from 08:13:55 to 08:11:04, when B2 really began.
-# 24 s leaves the evidence time to decide the position on its own first (Ink: 19 s).
-# 5 tries (2 until 0.13): AudD often misses live recordings, and the position check is the only
-# way their plays get a start. Measured 2026-12-05 over all 102 recordings (432 passages): after
-# misses, AudD's next try still hit 22 % (2nd), 35 % (3rd), 30 % (4th), 23 % (5th), then 5-8 %.
-# The extra requests are rare: once per track until AudD answers, only for a local hit whose
-# position is uncertain (7 position checks in a week of listening).
-POSITION_CHECK_DELAY_SECONDS = 24.0
-MAX_POSITION_CHECKS_PER_PASSAGE = 5
-POSITION_AGREEMENT_SECONDS = 3.0
-# An AudD hit whose timecode puts the song start far before a passage that began after a gap is
-# usually right (a needle drop, another edit: 4 of 7 cases 2026-11-20..23) but can be another track
-# that shares the audio: Coldplay's Always In My Head named "O" twice, whose hidden reprise has
-# the same intro. Such a title is shown at once and asked once more a little later (at the speed
-# of the hit); another track with a plausible song start then replaces it. About 4 % of AudD hits.
-MAX_TITLE_CHECKS_PER_PASSAGE = 1
-# Until the check answers, the doubted title's windows are kept, not learned (0.1.2): a check that
-# got no answer (Shazam refusing, AudD no match) left Kurt Vile D1 learned for 2.5 minutes under a
-# Shazam upload of an unrelated 14-minute mix (2026-12-12). Of 16 doubted titles 2026-12-10..13,
-# 11 were confirmed, 1 corrected, 1 never answered (that mix). An unanswered check is asked again
-# at the service's cadence, at most this many times in all; a passage that ends still in doubt is
-# not learned.
-MAX_UNANSWERED_TITLE_CHECKS = 3
-# The same far timecode is also a real needle drop (Olivia Dean, 2026-11-24: needle at 2:09, AudD
-# right, but the next track played 2.5 min under the old name because no gap came). So AudD is
-# asked once more when its own timecode says the song ended: the sample then starts this many
-# seconds after that moment (a full window past it). Another title there is a soft boundary at
-# the new song's start; the same title means the timecode was another edit's. One request.
-END_CHECK_DELAY_SECONDS = 15
-# AudD misses a 12 s sample now and then (Olivia Dean, 2026-11-24: the one end check got no match):
-# the check is tried this many times in all, AUDD_MIN_INTERVAL_SECONDS apart, until AudD answers.
-END_CHECK_ATTEMPTS = 3
-# A real gap this close to the end such a timecode implies confirms it without asking (Tom Odell,
-# 2026-11-24: implied end 97 s, gap at 93 s): the song start is stored and the length observed.
-NEEDLE_DROP_END_TOLERANCE_SECONDS = 10.0
-# The next song is often known locally (George Michael Live In Paris B, 2026-12-06: AudD was right
-# about Father Figure's needle drop at -102 s, the end check at 260 s got no match and the next try
-# named One More Try 36 s later, so the title changed 57 s late). So the learned windows ending
-# from FROM to UNTIL seconds after the implied end are also looked up locally: another track that
-# is accepted there (strong, or time-consistent) and whose song start lies within
-# NEEDLE_DROP_END_TOLERANCE_SECONDS of the implied end confirms the needle drop without AudD.
-LOCAL_END_CHECK = True
-LOCAL_END_CHECK_FROM_SECONDS = 6
-LOCAL_END_CHECK_UNTIL_SECONDS = 60
-LOCAL_END_CHECK_CANDIDATES = 3  # other tracks with the most shared hashes, judged per window
-# Lookup fingerprints of a still-unknown passage are kept (at most this many windows, i.e.
-# the first ~10 minutes) and stored as references once the passage is identified, so the
-# start of a track is learned too even when identification only succeeds later. 20 (~2 min)
-# until 2026-12-10: a passage the record context names afterwards (between two known tracks,
-# or at the side's end) is then learned whole, not only its first 2 minutes.
-MAX_EARLY_WINDOWS = 100
-
-# Record context (Discogs collection, 2026-12-10, user's decisions): once a passage is identified
-# and its track is on a record in the user's collection, the next track on that side is shown as
-# soon as the following passage starts after a real gap, but only when this track really ended:
-# the passage played its length within a tolerance. A lifted needle, a quiet
-# part that split a song or a needle drop gives no prediction. Discogs' lengths are not scaled by
-# the AudD speed calibration (see _played_length). A length measured here is compared
-# +-10 s; a nominal one (Discogs, AudD) may end up to 15 s early: over 624 live passages (251
-# tracks, 2026-12-10) the measured end was median 3 s and p10 13 s before the speed-corrected
-# nominal end, and p95 0 s after it (the end is where the fade-out drops below the silence
-# threshold, a nominal length runs to the last sample). Lengths: measured > Discogs > AudD.
-RECORD_LENGTH_TOLERANCE_SECONDS = 10.0
-RECORD_NOMINAL_EARLY_SECONDS = 15.0
-# with only the recognition service's length (another release's edit): this much shorter still
-# counts as played to its end (see _played_its_length)
-SERVICE_LENGTH_SHORTER_FRACTION = 0.15
-# A silence this long ends the side (the record is turned over or another goes on): the context
-# is dropped and the next side waits for a recognition (user, 2026-12-10). 12 s until 2026-12-10:
-# between two tracks of one side 160 of 896 live silences were 12 s or longer (I Write The Songs:
-# 14 s before C5, so C5 was not predicted); a recording splits at 30 s, a side change.
-RECORD_SIDE_END_SILENCE_SECONDS = 30.0
-# ... but after the last track of a side (as the record says) this much silence already confirms
-# it: the turntable may be stopped soon after it (12 s, the side end until 2026-12-10)
-RECORD_LAST_TRACK_SILENCE_SECONDS = 12.0
-# A predicted passage is not identified: local lookups go on (a local hit on another track wins),
-# AudD is not asked, and its lookup windows are kept (up to this many, ~10 minutes) to be learned
-# under the predicted track only once a real gap confirms it at the expected length.
-MAX_PREDICTED_WINDOWS = 100
-# A predicted track without a length on the record cannot be confirmed by its end. It is learned
-# once the next passage is recognized as the track after it on the record (its neighbour; user,
-# 2026-12-10); that next passage is not predicted, so it is recognized independently. Only a
-# passage of at least this length (not a fragment) waits for its neighbour. The last track of a
-# side is confirmed instead when the side ends after it (_confirm_at_side_end).
-NEIGHBOUR_MIN_SECONDS = 60.0
-# The next track also confirms the ones before it, afterwards (user, 2026-12-10, "I Write The
-# Songs" side C: Shazam named C1 as a karaoke version and knew no C2). When a passage is found on
-# one record at position k, the passages before it (real gaps, same side, no other passage between)
-# are looked at, at most this many: an identified one that was not matched to the record becomes
-# k-1 when its title is similar (or it was on several records, one of them this one); an
-# unidentified one (>= NEIGHBOUR_MIN_SECONDS) between k and an identified k-2 is learned as k-1.
-RECENT_PLAYS_LOOKED_BACK = 2
-# A track that opens a side (the stream started, or audio resumed after a side end's silence, and
-# the song started within this many seconds of it) on several records is shown from the one where
-# it is the first track of a side (user, 2026-12-13, Jim Croce: Operator, B1 on The Definitive
-# Croce that played, was shown from the record played most, where it is A2). Only shown: the play
-# order or the length still decides, as for the record played most.
-SIDE_START_MAX_INTO_SONG_SECONDS = 15.0
-# metadata flag of a reported prediction (kept internally and in the logs, never shown)
-PREDICTED = "predicted"
-# A predicted play whose length does not fit the record's (user, 2026-12-10, after Percy Sledge B6:
-# 170 s played, 186 s on Discogs) is not learned on the prediction alone:
-# 1. one 12 s sample of it (the window ending at AUDD_FIRST_ATTEMPT_SECONDS, past most intros) is
-#    sent to the recognition service once, at its end: a hit on the predicted track confirms it,
-#    a hit on another track learns that one (the prediction was wrong, e.g. a skipped track);
-# 2. without an answer (no token, no match, an error) the play is kept (its length and the 1/16
-#    fingerprints of its first UNCONFIRMED_KEPT_WINDOWS windows). When the track is predicted
-#    again, ends within OBSERVED_LENGTH_TOLERANCE_SECONDS of that length and shares at least
-#    UNCONFIRMED_SAME_AUDIO_VOTES time-consistent hashes with it, the record's name is followed:
-#    the same place on the record (after a recognized or confirmed track), the same length and the
-#    same music twice. The length is then adopted as this record's (two observations).
-UNCONFIRMED_KEPT_WINDOWS = 20  # ~2 minutes
-UNCONFIRMED_DENSITY_DIVISOR = DENSITY_DIVISOR  # kept at 1/16 (fast-start windows are 1/4)
-# Time-consistent shared hashes between two whole plays (bins of this width, two adjacent bins).
-# Within one passage genuine clusters reached 6-21 after 18-24 s and accidental ones <= 3 over whole
-# passages (docs/measurements/2026-11-18-time-consistent.md); two whole plays share far more.
-UNCONFIRMED_SAME_AUDIO_VOTES = 12
-UNCONFIRMED_SHIFT_BIN_SECONDS = 0.3
-
-# AudD cadence per unknown passage. The first attempt waits for 24 s of audio: in real vinyl
-# tests AudD missed the first 12 s (intro) of every track (6/6) and matched 30-42 s, while
-# local lookups still start at 12 s. Then 30 s between the first attempts and 90 s after that,
-# to spare AudD requests (the point of local fingerprints). The cap is high enough (20, ~27 min)
-# that a long unidentified passage on a live or gapless record, which can hold several tracks,
-# keeps a chance every 90 s (the old cap of 8 left the next tracks without AudD, 2026-11-19).
-# "Thorough" (advanced setting, user's testing): every 30 s, cap 40.
-AUDD_FIRST_ATTEMPT_SECONDS = 24
-AUDD_FAST_ATTEMPTS = 3
-AUDD_FAST_INTERVAL_SECONDS = 30
-AUDD_SLOW_INTERVAL_SECONDS = 90
-AUDD_MAX_ATTEMPTS_PER_PASSAGE = 20
-AUDD_THOROUGH_MAX_ATTEMPTS = 40
-# Stream-wide: never two AudD calls closer than this, whatever the passages do.
-AUDD_MIN_INTERVAL_SECONDS = 30
-# Speed correction per attempt (2026-11-20, Barry White singles in the AudD dashboard): AudD holds
-# several uploads of one recording, mastered ~1-2 % apart in speed, and accepts a sample only within
-# ~±0.5-1 % of the one it matches, so no single correction finds them all. Retries therefore go
-# through these offsets (in AUDD_SPEED_STEP_PERCENT steps) from the configured correction: the
-# setting itself every other attempt (a miss from a scratch or a stream hole gets a second chance),
-# slower first (most hits so far were on the slow side). 0 % steps switch it off.
-AUDD_SPEED_STEP_PERCENT = 1.0
-AUDD_SPEED_PATTERN = (0, -1, 0, 1)
-# Stream-wide exponential backoff, only for real HTTP/network/API failures.
-# When AudD is due but the latest local lookup already points at a known track (a candidate with
-# >= POSTPONE_MIN_VOTES), wait one more lookup for local confirmation instead of spending an AudD
-# call. At most MAX_AUDD_POSTPONES times per passage. Offline on real vinyl (Barry White replay):
-# genuine candidates at 24 s had 3 votes, accidental ones up to 2, so 2 postponed for nothing.
-# Raised to 4 (2026-11-27, user's choice): in the live logs since 2026-11-20 a 3-vote postponement
-# led to a local identification ~5 times in 76 and delayed ~58 AudD identifications by 6-12 s; a
-# chain run over 66 recordings: postponements 119 -> 25, those tracks ~6 s sooner, +5 AudD calls
-# (+1.2 %), no extra wrong name, needle drops unchanged. (The soft-tail rule below shares it.)
-POSTPONE_MIN_VOTES = 4
-MAX_AUDD_POSTPONES = 2
-# Stream holes (runs of exact digital zeros: audio lost between source and MA) can defeat AudD. In
-# 318 real AudD samples (2026-11-19..23) of tracks AudD knows, the hit rate was 64 % with no hole,
-# 60 % with 1, 44-58 % with 2-4 and 25 % with 5 or more (1 of 4). A sample with at least
-# AUDD_HOLES_TO_WAIT holes waits for the next window (6 s later), at most AUDD_MAX_HOLE_SKIPS times
-# in a row. Waiting for any hole (first version, same day) cost 12 s on a third of the tracks in the
-# regression and rarely found a clean window: holes come in bursts.
-AUDD_HOLE_MIN_SECONDS = 0.002
-AUDD_HOLES_TO_WAIT = 5
-AUDD_MAX_HOLE_SKIPS = 1
-# "Fast start": windows that end within the first fast_start_seconds of a passage are
-# fingerprinted at 1/4 instead of 1/16 (a superset), when learning and when looking up, so a
-# known track is recognized sooner from its start. Costs disk space; off unless configured.
-FAST_START_DENSITY_DIVISOR = 4
-AUDD_INITIAL_BACKOFF_SECONDS = 60
-AUDD_MAX_BACKOFF_SECONDS = 900
-
-# Local match acceptance. A strong candidate identifies at once; a credible one must be the
-# same track on consecutive attempts. Random collisions mostly give 1-3 votes; the best wrong
-# track of a lookup is the maximum over the whole database, so it grows (slowly) with every
-# record learned: offline max 4 over all recent recordings, and on 2026-11-21 one live lookup gave
-# a wrong track 5 votes (Percy Sledge shown as Kurt Vile). Strong needs 6: the 5-vote genuine hits
-# (6 of ~70 offline) are then accepted a lookup later (the overnight ablation saw no difference).
-STRONG_VOTES = 6
-STRONG_RATIO = 0.60
-# ...and those votes must come from at least this many distinct moments (query frames) of the
-# window: Panako makes several hashes per anchor peak, so 7 votes can be one accidental 46 ms
-# resemblance (2026-11-27, live: Crying In The Rain shown as Jim Croce after 4 s, all 7 votes from
-# one frame). 0 switches it off. 2 (user's choice): regression over all recordings fixed that hit
-# and made 3 genuine hits a lookup later; chain run: 60 of 65 hits at 4 s stay there, needle drops
-# 1 better, +2 AudD calls (+0.5 %). 3 and 4 cost more and gained nothing.
-STRONG_MIN_MOMENTS = 2
-CONFIRM_VOTES = 3
-CONFIRM_RATIO = 0.60
-CONFIRMATIONS_REQUIRED = 2
-# ...and together those windows must hold this many distinct hashes at one time shift (the
-# track's time-consistent cluster). A live false hit (2026-11-19: a Kurt Vile track identified as
-# a Barry White track) had 3 votes on two lookups but a cluster of only 3. Genuine confirmed hits
-# measured on all recordings: clusters of 6 and 7.
-CONFIRM_COHERENT_VOTES = 5
-# Time-consistent evidence: on a new play of a record only 2-4 votes per window repeat (vinyl
-# differs a little every play), so the votes of every lookup of a passage add up per (track,
-# reference passage), but only those at the same absolute time shift between this passage and the
-# earlier play. Genuine replays stay within +-0.15 s over minutes; accidental hits fall at random
-# shifts. Offline on three real sessions (2026-11-18): genuine 6-21 votes after 18-24 s, accidental
-# at most 3 over whole 4-5 minute passages (30-51 lookups). A hash counts once per cluster.
-# Every lookup is another chance for an accidental cluster, so the bar rises with the number of
-# lookups: max(6, 5 + lookups/6) votes (6 up to 1 minute, 10 after 3 minutes). Measured
-# 2026-11-19 on all 12 recordings replayed without AudD (no token): accidental clusters reached
-# 6 votes after 30 lookups (a false "Easy Lover" that poisoned the DB) and 5 votes from 120 s on;
-# this rule rejects all 217, keeps every genuine time-consistent hit up to 168 s (median 18 s),
-# with at least 2.3 votes margin to the closest accidental cluster.
-COHERENT_VOTES = 6
-COHERENT_VOTES_BASE = 5
-COHERENT_LOOKUPS_PER_EXTRA_VOTE = 6
-COHERENT_LOOKUPS = 2  # from at least this many lookups (a single window is judged above)
-# A lookup counts towards those lookups only when it found hashes of the cluster that no earlier
-# lookup had found: a later window that contains an earlier one (the early lookups at 4 and 8 s
-# hold all audio so far) finds the same accidental hashes again, which is no confirmation. The
-# regression of 2026-11-27 had 2 false hits that way (3 and 5 identical votes at 4/8 s and 8/12 s).
-COUNT_NEW_HASHES_ONLY = True
-# ...and at least this many of those votes must come from ordinary (1/16) fingerprints: the dense
-# ones of fast start (1/4) make more accidental votes. Measured 2026-11-22 by looking up 318
-# recorded tracks in a database without them: 7 false hits, all with 6-7 votes at 18-42 s and at
-# most 3 ordinary ones; with 4 none, and no genuine hit lost (24 of 240 came 15 s later on average).
-COHERENT_ORDINARY_VOTES = 4
-# ...unless the cluster is this big anyway: the largest accidental cluster in all recordings had 8
-# votes, genuine replays of a first play learned densely reach 11-12 at 26-32 s (Everly Brothers,
-# 2026-11-23); with this, 0 false hits and 21 (not 24) of 240 genuine ones later than before.
-COHERENT_LARGE_VOTES = 10
-# A single lookup is enough for a cluster this big (with the ordinary votes above): Ink at 14 s had
-# 58 time-consistent votes but a ratio of 0.557 and waited a lookup (2026-11-22). Simulated on 410
-# passages (2026-11-23): 10 known tracks 6 s sooner, no extra false hit; the largest cluster of a
-# really different track had 9 votes.
-COHERENT_SINGLE_LOOKUP_VOTES = 20
-COHERENCE_BIN_SECONDS = 0.05
-COHERENCE_BINS = 3  # a cluster spans +-3 bins: +-0.15 s (+ quantization)
-
-# Keep the references of at most this many plays per part of a track (the current one included),
-# so a 5-minute track keeps as many plays as a 3-minute one (a reference cap of 60 left long tracks
-# with a single play): ~1 MB per 3-minute track. Counted per song position, not per play: an older
-# play goes only when newer plays cover all but MIN_UNIQUE_COVERAGE_SECONDS of it this many times,
-# so a needle drop mid-song never evicts the play that holds the start (2026-11-19: two drops in
-# Foreigner Suite removed both full plays).
-MAX_PLAYS_PER_TRACK = 2
-# A passage the stored plays recognized themselves (a local identification with an exact song
-# start) does not learn the parts of the song that MAX_PLAYS_PER_TRACK plays with a stored song
-# start already cover: learning fingerprinted a 12 s window every 6 s for the whole of every known
-# track (~0.6 s of CPU each on the HA Blue, 2026-11-24), only for prune_track to drop the oldest
-# play again. An AudD identification still learns everything: the stored plays did not recognize
-# this audio (another pressing, a worn stylus, another speed) (user's choice, 2026-11-26).
-SKIP_LEARNED_PARTS = True
-MIN_UNIQUE_COVERAGE_SECONDS = 30
-# Where in the song a local match is. A loop-based track repeats itself, so a weak match can be
-# right about the track and wrong about the position (2026-11-19, Hard Day: song start -195 s
-# instead of +2 s, which gave a false soft boundary mid-song). A passage that began after a real
-# gap normally begins with its song: a weak position (fewer than RELIABLE_POSITION_VOTES in its
-# cluster) that puts the song start more than LOCAL_START_PRIOR_SECONDS before the passage start
-# is not trusted; the song is assumed to start with the passage (not exact: nothing is stored
-# or trimmed). Measured on 45 local hits of all recordings: genuine starts after a gap -9..+1 s.
-LOCAL_START_PRIOR_SECONDS = 15
-RELIABLE_POSITION_VOTES = 12
-# ...but kept after all when the gap at the end of the passage comes where that start and the
-# track's length put the song's end (0.13; merged with the service's case in _confirm_start_by_gap): the song
-# end may come up to LOCAL_START_END_EARLY_SECONDS before (a fade-out reaches the silence
-# threshold before the stored length) or LOCAL_START_END_LATE_SECONDS after. Measured 2026-12-05
-# on the 31 distrusted local starts of all recordings: 10 gaps came -8.9..-0.2 s from that end
-# (9 within -6..+3); the nearest others at -12 and -13 s (mostly lifted needles of a test). The
-# start is stored for this play (later plays are positioned by it); no length is observed from
-# it (the length decided the fit).
-LOCAL_START_END_EARLY_SECONDS = 6.0
-LOCAL_START_END_LATE_SECONDS = 3.0
-# Decide the position later (2026-11-20, needle drops in Foreigner Suite: all three positions were
-# right but too weak to trust at the first hit): after a local identification without an exact
-# song start, every learned window is also looked up for up to LATER_POSITION_LOOKUPS windows. The
-# shared hashes with plays whose song start is stored add up per song start (all those plays vote
-# together); a song start is adopted once its cluster has RELIABLE_POSITION_VOTES from at least
-# CONFIRMATIONS_REQUIRED lookups and POSITION_LEAD_FACTOR times the votes of any cluster more than
-# POSITION_RIVAL_SECONDS away (a song that repeats itself makes rival clusters: no decision).
-LATER_POSITION_LOOKUPS = 20
-# a passage after a gap whose AudD song start matches the play before the gap: the same song
-CONTINUATION_TOLERANCE_SECONDS = 5
-# A local hit after a gap that split this same song (Hard Day's quiet moment at 0:25, 2026-11-21):
-# the song goes on where the play before the gap was, which a loop-based song can contradict with
-# a stronger cluster elsewhere (decided at 3:43 instead of 0:25 live). The continuation is shown at
-# once and adopted once positioned plays give it CONTINUATION_CONFIRM_VOTES; another position only
-# after CONTINUATION_PATIENCE_LOOKUPS lookups without any support for it (a needle moved within
-# the same song).
-# A quiet moment inside a song resumes right after the gap is confirmed (Hard Day: 1 s after the
-# close), a lifted needle later (the needle drops of 2026-11-20: ~3 s): only the former continues.
-CONTINUATION_MAX_RESUME_SECONDS = 1.5
-CONTINUATION_CONFIRM_VOTES = 3
-# A length measured at a gap counts only once it is clear the gap was the song's end (2026-12-05):
-# the same song right after it means a quiet moment inside the song (Foreigner Suite at 9:38 resumed
-# after ~2 s, longer than CONTINUATION_MAX_RESUME_SECONDS, and noted 574 s for a 1074 s suite) or a
-# needle lifted and put back (earlier or later in the song), whatever the silence lasted. Only when
-# that play reached its expected end (within END_REACHED_SECONDS; a fade-out ends sooner with a
-# higher silence threshold) was it a full play that is now played again. A silence longer than
-# PENDING_LENGTH_MAX_SILENCE_SECONDS (a side or record change), the next passage ending
-# unidentified, or another song settles it as an end.
-PENDING_LENGTH_MAX_SILENCE_SECONDS = 20.0
-END_REACHED_SECONDS = 30.0
-# A soft boundary followed by the same song from (about) the same song start: one play that ran
-# past its stored AudD length (another edit). Within this many seconds of the previous play's start.
-CONTINUED_PLAY_SECONDS = 10.0
-# A passage after a gap that continues the same song (its song start matches the play before the
-# gap) is one play with it: the history keeps one entry that grows, not one per part (user,
-# 2026-12-17: Tom Odell's Sense showed three times after two quiet moments; Private Investigations
-# B2 twice, 2026-12-13). Only when the silence was at most this long (longer: a side change).
-REJOIN_MAX_SILENCE_SECONDS = 20.0
-# A play without an exact start (its passage began after a quiet intro, below the silence
-# threshold) is continued by a part whose exact position puts the song start at most this long
-# before that play's passage began (Sense: a ~26 s quiet intro, 2026-12-18).
-QUIET_INTRO_MAX_SECONDS = 60.0
-CONTINUATION_PATIENCE_LOOKUPS = 5
-POSITION_LEAD_FACTOR = 2
-POSITION_RIVAL_SECONDS = 5
-# A 12 s window at 6.25% density holds ~260 landmarks on real vinyl (9-390 measured). A window
-# far above that means abnormal input (noise, a broken source); it is not stored, so such a
-# source cannot blow up the database.
-MAX_LANDMARKS_PER_REFERENCE = 2000
-# the start floor of a quiet source is logged once it is this far below the default floor
-QUIET_START_LOG_DB = 3.0
+    from ..collection import CollectionTrack, RecordSource
+    from ..database import FingerprintDatabase, LocalLookup, MatchRow
 
 
 @dataclass(frozen=True)
@@ -617,19 +198,19 @@ class MatchConfirmer:
         """Judge one candidate."""
         self.latest = (candidate.track_id, candidate.best_votes)
         if (
-            candidate.best_votes >= STRONG_VOTES
-            and candidate.ratio >= STRONG_RATIO
-            and (candidate.moments is None or candidate.moments >= STRONG_MIN_MOMENTS)
+            candidate.best_votes >= rules.STRONG_VOTES
+            and candidate.ratio >= rules.STRONG_RATIO
+            and (candidate.moments is None or candidate.moments >= rules.STRONG_MIN_MOMENTS)
         ):
             self.reset()
             return Decision.ACCEPT_STRONG
-        if candidate.best_votes >= CONFIRM_VOTES and candidate.ratio >= CONFIRM_RATIO:
+        if candidate.best_votes >= rules.CONFIRM_VOTES and candidate.ratio >= rules.CONFIRM_RATIO:
             if self.pending_track_id == candidate.track_id:
                 self.pending_count += 1
             else:
                 self.pending_track_id = candidate.track_id
                 self.pending_count = 1
-            if self.pending_count >= CONFIRMATIONS_REQUIRED:
+            if self.pending_count >= rules.CONFIRMATIONS_REQUIRED:
                 self.reset()
                 return Decision.ACCEPT_CONFIRMED
             return Decision.PENDING
@@ -690,9 +271,9 @@ class SongPosition:
     def decisive(self) -> bool:
         """Return whether this position is strong and clearly ahead of any other."""
         return (
-            self.votes >= RELIABLE_POSITION_VOTES
-            and self.lookups >= CONFIRMATIONS_REQUIRED
-            and self.votes >= POSITION_LEAD_FACTOR * self.rival_votes
+            self.votes >= rules.RELIABLE_POSITION_VOTES
+            and self.lookups >= rules.CONFIRMATIONS_REQUIRED
+            and self.votes >= rules.POSITION_LEAD_FACTOR * self.rival_votes
         )
 
 
@@ -749,7 +330,7 @@ def same_audio_votes(
             for earlier in times.get(fingerprint_hash, ()):
                 for position in positions:
                     shift = earlier - (end - window_seconds + position * frame_seconds)
-                    bins.setdefault(round(shift / UNCONFIRMED_SHIFT_BIN_SECONDS), set()).add(
+                    bins.setdefault(round(shift / rules.UNCONFIRMED_SHIFT_BIN_SECONDS), set()).add(
                         fingerprint_hash
                     )
     return max(
@@ -929,7 +510,7 @@ class TimelineEvidence:
                 if bins is None:
                     bins = self._bins[key] = {}
                     self._order = None
-                shift_bin = round(shift / COHERENCE_BIN_SECONDS)
+                shift_bin = round(shift / rules.COHERENCE_BIN_SECONDS)
                 self._changed.setdefault(key, set()).add(shift_bin)
                 bins[shift_bin] = _with_lookup(bins.get(shift_bin), row.fingerprint_hash, bit)
 
@@ -997,7 +578,7 @@ class TimelineEvidence:
             votes,
             lookups,
             latest if counted_at == self.lookups else 0,
-            center * COHERENCE_BIN_SECONDS,
+            center * rules.COHERENCE_BIN_SECONDS,
             ordinary,
         )
 
@@ -1014,7 +595,9 @@ class TimelineEvidence:
             centers = {
                 center
                 for shift_bin in changed
-                for center in range(shift_bin - COHERENCE_BINS, shift_bin + COHERENCE_BINS + 1)
+                for center in range(
+                    shift_bin - rules.COHERENCE_BINS, shift_bin + rules.COHERENCE_BINS + 1
+                )
                 if center in bins
             }
         self._changed.pop(key, None)
@@ -1022,13 +605,13 @@ class TimelineEvidence:
         dense_only = self._dense_only
         for center in centers:
             hashes: dict[str, int] = {}
-            for index in range(center - COHERENCE_BINS, center + COHERENCE_BINS + 1):
+            for index in range(center - rules.COHERENCE_BINS, center + rules.COHERENCE_BINS + 1):
                 if (seen_bin := bins.get(index)) is not None:
                     for fp_hash, seen in _bin_pairs(seen_bin):
                         hashes[fp_hash] = hashes.get(fp_hash, 0) | seen
             union = 0
             latest = 0
-            new_only = COUNT_NEW_HASHES_ONLY
+            new_only = rules.COUNT_NEW_HASHES_ONLY
             for seen in hashes.values():
                 union |= seen & -seen if new_only else seen  # the lookup that found it first
                 if seen & latest_bit:
@@ -1062,7 +645,7 @@ class TimelineEvidence:
             start = song_starts.get(passage_id)
             if track != track_id or isinstance(start, bool) or not isinstance(start, int | float):
                 continue
-            offset = round(float(start) / COHERENCE_BIN_SECONDS)
+            offset = round(float(start) / rules.COHERENCE_BIN_SECONDS)
             for shift_bin, seen_bin in bins.items():
                 target = merged.setdefault(offset - shift_bin, {})
                 for fp_hash, seen in _bin_pairs(seen_bin):
@@ -1070,7 +653,7 @@ class TimelineEvidence:
         clusters: list[tuple[int, int, int]] = []
         for center in sorted(merged):
             votes: dict[tuple[str, str], int] = {}
-            for index in range(center - COHERENCE_BINS, center + COHERENCE_BINS + 1):
+            for index in range(center - rules.COHERENCE_BINS, center + rules.COHERENCE_BINS + 1):
                 for key, seen in merged.get(index, {}).items():
                     votes[key] = votes.get(key, 0) | seen
             union = 0
@@ -1100,11 +683,11 @@ class TimelineEvidence:
             (
                 v
                 for v, _, c in clusters
-                if abs(c - center) * COHERENCE_BIN_SECONDS > POSITION_RIVAL_SECONDS
+                if abs(c - center) * rules.COHERENCE_BIN_SECONDS > rules.POSITION_RIVAL_SECONDS
             ),
             default=0,
         )
-        return SongPosition(center * COHERENCE_BIN_SECONDS, votes_best, lookups, rival)
+        return SongPosition(center * rules.COHERENCE_BIN_SECONDS, votes_best, lookups, rival)
 
     def votes_near(
         self, track_id: int, song_starts: dict[str, Any], start_seconds: float, tolerance: float
@@ -1120,7 +703,7 @@ class TimelineEvidence:
             (
                 v
                 for v, _, c in self._song_start_clusters(track_id, song_starts)
-                if abs(c * COHERENCE_BIN_SECONDS - start_seconds) <= tolerance
+                if abs(c * rules.COHERENCE_BIN_SECONDS - start_seconds) <= tolerance
             ),
             default=0,
         )
@@ -1223,12 +806,12 @@ class Passage:
     track_id: int | None = None
     metadata: dict[str, Any] | None = None
     confirmer: MatchConfirmer = field(default_factory=MatchConfirmer)
-    next_local_at: float = float(SAMPLE_SECONDS)
+    next_local_at: float = float(rules.SAMPLE_SECONDS)
     next_learn_at: float = 0.0
     learning_capped: bool = False
     audd_attempts: int = 0
     audd_postponed: int = 0
-    next_audd_at: float = float(AUDD_FIRST_ATTEMPT_SECONDS)
+    next_audd_at: float = float(rules.AUDD_FIRST_ATTEMPT_SECONDS)
     early_windows: list[tuple[float, Fingerprints]] = field(default_factory=list)
     early_holes: dict[float, int] = field(default_factory=dict)  # stream holes per window end
     evidence: TimelineEvidence = field(default_factory=TimelineEvidence)
@@ -1322,7 +905,10 @@ class Passage:
 
 def coherent_votes_required(lookups: int) -> float:
     """Return the votes a time-consistent cluster needs after this many lookups."""
-    return max(COHERENT_VOTES, COHERENT_VOTES_BASE + lookups / COHERENT_LOOKUPS_PER_EXTRA_VOTE)
+    return max(
+        rules.COHERENT_VOTES,
+        rules.COHERENT_VOTES_BASE + lookups / rules.COHERENT_LOOKUPS_PER_EXTRA_VOTE,
+    )
 
 
 def _local_song_start(
@@ -1443,7 +1029,7 @@ class RecognitionEngine:
         lookup_phases: int = 1,
         audd_thorough: bool = False,
         service_name: str = "AudD",
-        first_attempt_seconds: float = AUDD_FIRST_ATTEMPT_SECONDS,
+        first_attempt_seconds: float = rules.AUDD_FIRST_ATTEMPT_SECONDS,
         timed: Callable[[str], AbstractContextManager[None]] | None = None,
         speed_calibration: SpeedCalibration | None = None,
         save_calibration: Callable[[SpeedCalibration], Awaitable[None]] | None = None,
@@ -1484,7 +1070,7 @@ class RecognitionEngine:
         self.audd_thorough = audd_thorough
         self.service_name = service_name  # who answers samples, for the logs: Shazam, AudD, ...
         # passage seconds of the first sample (its window ends there; at least one full window)
-        self.first_attempt_seconds = max(float(SAMPLE_SECONDS), first_attempt_seconds)
+        self.first_attempt_seconds = max(float(rules.SAMPLE_SECONDS), first_attempt_seconds)
         self.soft_boundaries = 0
         # the last identified play that closed: (track id, song start in stream seconds)
         self.last_play: tuple[int, float] | None = None
@@ -1515,7 +1101,7 @@ class RecognitionEngine:
         self._run_blocking = run_blocking
         self._hole_cache: tuple[bytes, tuple[int, float]] | None = None
         self.logger = _ServiceNamed(logger, self)
-        self.window_bytes = fmt.bytes_per_second * SAMPLE_SECONDS
+        self.window_bytes = fmt.bytes_per_second * rules.SAMPLE_SECONDS
         self.stream_seconds = 0.0
         self.stopped = False
         self.task: asyncio.Task[None] | None = None
@@ -1541,7 +1127,7 @@ class RecognitionEngine:
         # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
         self._awaiting_neighbour: _AwaitingNeighbour | None = None
         self._last_track_checked: _AwaitingNeighbour | None = None  # checked at the shorter silence
-        self._recent_plays: deque[_RecentPlay] = deque(maxlen=RECENT_PLAYS_LOOKED_BACK)
+        self._recent_plays: deque[_RecentPlay] = deque(maxlen=rules.RECENT_PLAYS_LOOKED_BACK)
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
@@ -1569,15 +1155,18 @@ class RecognitionEngine:
         if self.passage is None:
             if (
                 self.pending_length is not None
-                and self.stream_seconds - self.last_close_at > PENDING_LENGTH_MAX_SILENCE_SECONDS
+                and self.stream_seconds - self.last_close_at
+                > rules.PENDING_LENGTH_MAX_SILENCE_SECONDS
             ):
                 self._commit_pending_length()  # a long silence: the song had ended
             if (
                 self.shown_passage_id is not None
                 and self.gap.in_gap
-                and self.gap.silence_seconds >= WITHDRAW_AFTER_SILENCE_SECONDS
+                and self.gap.silence_seconds >= rules.WITHDRAW_AFTER_SILENCE_SECONDS
             ):
-                self._withdraw_shown_track(f"{WITHDRAW_AFTER_SILENCE_SECONDS:.0f}s of silence")
+                self._withdraw_shown_track(
+                    f"{rules.WITHDRAW_AFTER_SILENCE_SECONDS:.0f}s of silence"
+                )
             self._at_side_end()
             return  # inside a gap: no buffering, fingerprinting, matching or AudD
         self.passage.append(chunk, chunk_seconds)
@@ -1589,7 +1178,7 @@ class RecognitionEngine:
         resumed.after_gap = True
         resumed.opens_side = (
             resumed.opened_at - self.last_close_at
-            >= RECORD_SIDE_END_SILENCE_SECONDS + self.gap.settings.min_gap_seconds
+            >= rules.RECORD_SIDE_END_SILENCE_SECONDS + self.gap.settings.min_gap_seconds
         )
         resumed.intro_seconds = self.gap.intro_seconds
         if resumed.intro_seconds:
@@ -1604,7 +1193,7 @@ class RecognitionEngine:
 
     def _side_ended(self) -> bool:
         """Return whether the silence so far is long enough to end the side."""
-        return self.gap.in_gap and self.gap.silence_seconds >= RECORD_SIDE_END_SILENCE_SECONDS
+        return self.gap.in_gap and self.gap.silence_seconds >= rules.RECORD_SIDE_END_SILENCE_SECONDS
 
     def _at_side_end(self) -> None:
         """
@@ -1622,7 +1211,7 @@ class RecognitionEngine:
             (waiting := self._awaiting_neighbour) is not None
             and waiting is not self._last_track_checked
             and self.gap.in_gap
-            and self.gap.silence_seconds >= RECORD_LAST_TRACK_SILENCE_SECONDS
+            and self.gap.silence_seconds >= rules.RECORD_LAST_TRACK_SILENCE_SECONDS
         ):
             self._last_track_checked = waiting  # once: if it is the side's last track, confirm
             self._in_background(self._confirm_at_side_end(waiting, only_if_last=True))
@@ -1641,11 +1230,11 @@ class RecognitionEngine:
 
     def _gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
         """Update the gap detector, treating a short run of digital zeros as a dropout."""
-        if level <= DROPOUT_DBFS and not self.gap.in_gap:
+        if level <= rules.DROPOUT_DBFS and not self.gap.in_gap:
             self.dropout_seconds += chunk_seconds
             identified = self.passage is not None and self.passage.identified
             if self.dropout_seconds < (
-                RECONNECT_MAX_SECONDS if identified else DROPOUT_MAX_SECONDS
+                rules.RECONNECT_MAX_SECONDS if identified else rules.DROPOUT_MAX_SECONDS
             ):
                 return None  # keep the passage (and its clock) running through the dropout
             # the source stopped sending audio: a real gap, counted from the first zero
@@ -1699,7 +1288,7 @@ class RecognitionEngine:
             window_bytes=self.window_bytes,
             evidence=TimelineEvidence(self.frame_seconds, self._timed),
             opened_at=self.stream_seconds,
-            next_local_at=min(EARLY_LOOKUP_FIRST_SECONDS, float(SAMPLE_SECONDS)),
+            next_local_at=min(rules.EARLY_LOOKUP_FIRST_SECONDS, float(rules.SAMPLE_SECONDS)),
             next_audd_at=self.first_attempt_seconds,
             record_epoch=self._record_epoch,
             started_wall=self._clock(),
@@ -1801,7 +1390,7 @@ class RecognitionEngine:
         if (
             passage.track_id is not None
             and play_start is not None
-            and level > DROPOUT_DBFS
+            and level > rules.DROPOUT_DBFS
             and not start_from_gap
         ):
             # the chunk that confirmed the gap is not part of the passage
@@ -1834,13 +1423,13 @@ class RecognitionEngine:
         service's is judged first. Return True when the local one was trusted: its play length
         is then not observed at this gap (as since 2026-12-05).
         """
-        if passage.track_id is None or passage.song_start_exact or level <= DROPOUT_DBFS:
+        if passage.track_id is None or passage.song_start_exact or level <= rules.DROPOUT_DBFS:
             return False
         song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
         if (
             passage.doubted_start is not None
             and passage.implied_end_at is not None
-            and abs(song_end - passage.implied_end_at) <= NEEDLE_DROP_END_TOLERANCE_SECONDS
+            and abs(song_end - passage.implied_end_at) <= rules.NEEDLE_DROP_END_TOLERANCE_SECONDS
         ):
             self._trust_doubted_start(passage, song_end)
             return False
@@ -1849,7 +1438,9 @@ class RecognitionEngine:
             return False
         implied_end = local + passage.track_end_at - passage.song_start_at
         if not (
-            -LOCAL_START_END_EARLY_SECONDS <= song_end - implied_end <= LOCAL_START_END_LATE_SECONDS
+            -rules.LOCAL_START_END_EARLY_SECONDS
+            <= song_end - implied_end
+            <= rules.LOCAL_START_END_LATE_SECONDS
         ):
             return False
         self.logger.info(
@@ -1899,15 +1490,15 @@ class RecognitionEngine:
             or passage.identified
             or previous.song_start_at is None
             or not previous.song_start_exact
-            or level <= DROPOUT_DBFS
-            or passage.seconds > SOFT_TAIL_MAX_SECONDS
+            or level <= rules.DROPOUT_DBFS
+            or passage.seconds > rules.SOFT_TAIL_MAX_SECONDS
         ):
             return None
         other = passage.evidence.best()
         if (
             other is not None
             and other.track_id != previous.track_id
-            and other.votes >= POSTPONE_MIN_VOTES
+            and other.votes >= rules.POSTPONE_MIN_VOTES
         ):
             return None
         return previous
@@ -1916,7 +1507,7 @@ class RecognitionEngine:
     def _past_track_end(passage: Passage) -> bool:
         return (
             passage.track_end_at is not None
-            and passage.seconds >= passage.track_end_at + TRACK_END_GUARD_SECONDS
+            and passage.seconds >= passage.track_end_at + rules.TRACK_END_GUARD_SECONDS
         )
 
     def _at_track_end(self, passage: Passage) -> None:
@@ -1934,7 +1525,7 @@ class RecognitionEngine:
             self._end_at_track_end(passage)
             return
         assert passage.track_end_at is not None  # checked by _past_track_end
-        if passage.seconds < passage.track_end_at + RECORD_LENGTH_TOLERANCE_SECONDS:
+        if passage.seconds < passage.track_end_at + rules.RECORD_LENGTH_TOLERANCE_SECONDS:
             return
         predicted, passage.prediction = passage.prediction, None
         passage.record_tracks = ()
@@ -1964,7 +1555,7 @@ class RecognitionEngine:
             or passage.length_trusted
             or passage.track_end_at is None
             or self._audd is None
-            or passage.length_checks >= LENGTH_CHECK_ATTEMPTS
+            or passage.length_checks >= rules.LENGTH_CHECK_ATTEMPTS
             or not passage.window_ready
         ):
             return False
@@ -1974,7 +1565,7 @@ class RecognitionEngine:
         if self._audd_wait_reason(passage) is not None:
             return True  # busy, spacing or backoff: try again on a later chunk
         passage.length_checks += 1
-        passage.track_end_at += LENGTH_CHECK_AGAIN_SECONDS
+        passage.track_end_at += rules.LENGTH_CHECK_AGAIN_SECONDS
         self._start(self._check_length_end(passage, bytes(passage.pcm), passage.seconds))
         return True
 
@@ -2007,7 +1598,7 @@ class RecognitionEngine:
             timecode = hit_timecode(hit)
             start = passage.song_start_at
             end = passage.track_end_at
-            known_end = (end or 0.0) - LENGTH_CHECK_AGAIN_SECONDS
+            known_end = (end or 0.0) - rules.LENGTH_CHECK_AGAIN_SECONDS
             if (
                 timecode is not None
                 and start is not None
@@ -2016,14 +1607,16 @@ class RecognitionEngine:
             ):
                 # the sample still held this song's own last seconds (a gapless crossfade)
                 passage.track_end_at = (
-                    passage.seconds + LENGTH_CHECK_TAIL_SECONDS - TRACK_END_GUARD_SECONDS
+                    passage.seconds
+                    + rules.LENGTH_CHECK_TAIL_SECONDS
+                    - rules.TRACK_END_GUARD_SECONDS
                 )
                 self.logger.info(
                     "%s heard at %.0fs, within its length: its tail; asking again in %.0fs "
                     "(passage %s)",
                     describe(old_metadata),
                     timecode,
-                    LENGTH_CHECK_TAIL_SECONDS,
+                    rules.LENGTH_CHECK_TAIL_SECONDS,
                     passage.short_id,
                 )
                 return
@@ -2035,7 +1628,7 @@ class RecognitionEngine:
             )
             # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
             # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
-            passage.length_checks = LENGTH_CHECK_ATTEMPTS
+            passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
             passage.track_end_at = None
             passage.learning_capped = False  # learn the rest of the longer edit
             return
@@ -2044,7 +1637,7 @@ class RecognitionEngine:
             None if timecode is None else window_end - timecode * self._passage_factor(passage)
         )
         if new_start is None or not 0 < new_start < window_end:
-            new_start = window_end - SAMPLE_SECONDS
+            new_start = window_end - rules.SAMPLE_SECONDS
         if passage.next_heard is None or not _same_song(hit, passage.next_heard):
             # one answer is not enough for a boundary without a gap (applause on a live record
             # sounds like another track: Live In Paris 2026-12-22): the same song twice, under
@@ -2052,13 +1645,13 @@ class RecognitionEngine:
             # 1988)": Live In Paris 2026-12-23, compared exactly the check never ended)
             passage.next_heard = hit
             passage.track_end_at = (
-                passage.seconds + LENGTH_CHECK_TAIL_SECONDS - TRACK_END_GUARD_SECONDS
+                passage.seconds + rules.LENGTH_CHECK_TAIL_SECONDS - rules.TRACK_END_GUARD_SECONDS
             )
             self.logger.info(
                 "%s names %s once: asking again in %.0fs before ending %s (passage %s)",
                 self.service_name,
                 describe(hit),
-                LENGTH_CHECK_TAIL_SECONDS,
+                rules.LENGTH_CHECK_TAIL_SECONDS,
                 describe(old_metadata),
                 passage.short_id,
             )
@@ -2143,7 +1736,8 @@ class RecognitionEngine:
         if not passage.window_ready:
             if not passage.identified and passage.seconds >= passage.next_local_at:
                 passage.next_local_at = min(
-                    passage.seconds + EARLY_LOOKUP_INTERVAL_SECONDS, float(SAMPLE_SECONDS)
+                    passage.seconds + rules.EARLY_LOOKUP_INTERVAL_SECONDS,
+                    float(rules.SAMPLE_SECONDS),
                 )
                 self._start(self._recognize(passage, bytes(passage.pcm), passage.seconds))
             return
@@ -2172,11 +1766,11 @@ class RecognitionEngine:
                 passage.learning_capped = True
                 self.logger.info("Passage %s: stopped learning after %ds", passage.short_id, limit)
                 return
-            passage.next_learn_at = passage.seconds + LEARN_INTERVAL_SECONDS
+            passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
             self._start(self._learn(passage, bytes(passage.pcm), passage.seconds))
             return
         if passage.seconds >= passage.next_local_at:
-            passage.next_local_at = passage.seconds + LOCAL_INTERVAL_SECONDS
+            passage.next_local_at = passage.seconds + rules.LOCAL_INTERVAL_SECONDS
             self._start(self._recognize(passage, bytes(passage.pcm), passage.seconds))
 
     def _slot_free(self, passage: Passage) -> bool:
@@ -2209,7 +1803,7 @@ class RecognitionEngine:
                 return
             full = len(pcm) >= self.window_bytes  # an early lookup has less audio
             window_start = window_end - len(pcm) / self.fmt.bytes_per_second
-            kept = MAX_PREDICTED_WINDOWS if passage.prediction else MAX_EARLY_WINDOWS
+            kept = rules.MAX_PREDICTED_WINDOWS if passage.prediction else rules.MAX_EARLY_WINDOWS
             self._keep_verify_sample(passage, pcm, window_end, full=full)
             if full and len(passage.early_windows) < kept:
                 passage.early_windows.append((window_end, query))
@@ -2263,7 +1857,7 @@ class RecognitionEngine:
         """
         if (
             not self.check_predictions
-            or passage.prediction_checks >= PREDICTION_CHECKS
+            or passage.prediction_checks >= rules.PREDICTION_CHECKS
             or self._audd_wait_reason(passage) is not None
         ):
             self.logger.debug(
@@ -2299,7 +1893,7 @@ class RecognitionEngine:
             full
             and passage.prediction is not None
             and passage.verify_sample is None
-            and window_end >= AUDD_FIRST_ATTEMPT_SECONDS
+            and window_end >= rules.AUDD_FIRST_ATTEMPT_SECONDS
         ):
             passage.verify_sample = (window_end, bytes(pcm))
 
@@ -2424,7 +2018,7 @@ class RecognitionEngine:
         if _measured(metadata) or not _positive(stored_value) or not _positive(longer_value):
             return metadata
         stored, longer = float(stored_value), float(longer_value)  # int or float
-        if timecode <= stored + SONG_START_TOLERANCE_SECONDS or longer <= timecode:
+        if timecode <= stored + rules.SONG_START_TOLERANCE_SECONDS or longer <= timecode:
             return metadata
         if not await self._run_blocking(self._db.distrust_duration, track_id, longer):
             return metadata
@@ -2453,16 +2047,16 @@ class RecognitionEngine:
             )
             if (
                 decision is Decision.ACCEPT_CONFIRMED
-                and CONFIRM_COHERENT_VOTES > 0  # 0 switches the rule off (experiments)
+                and rules.CONFIRM_COHERENT_VOTES > 0  # 0 switches the rule off (experiments)
             ) and (
                 coherence is None
-                or coherence.votes < CONFIRM_COHERENT_VOTES
-                or coherence.lookups < CONFIRMATIONS_REQUIRED
+                or coherence.votes < rules.CONFIRM_COHERENT_VOTES
+                or coherence.lookups < rules.CONFIRMATIONS_REQUIRED
             ):
                 # The windows agree on the track but not on the time shift: not yet one recording.
                 decision = Decision.PENDING
                 passage.confirmer.pending_track_id = candidate.track_id
-                passage.confirmer.pending_count = CONFIRMATIONS_REQUIRED - 1
+                passage.confirmer.pending_count = rules.CONFIRMATIONS_REQUIRED - 1
             self.logger.info(
                 "LOCAL %s: %s votes=%d moments=%s acc=%d ratio=%.3f shared=%d ref=%d offset=%+d "
                 "ref_passage=%s at=%.0fs -> %s (passage %s)",
@@ -2553,7 +2147,7 @@ class RecognitionEngine:
             or last[0] != track_id
             or chain[0] != track_id
             or not passage.after_gap
-            or passage.opened_at - self.last_close_at > REJOIN_MAX_SILENCE_SECONDS
+            or passage.opened_at - self.last_close_at > rules.REJOIN_MAX_SILENCE_SECONDS
         ):
             return None
         began = passage.opened_at + start  # where this part puts the song start
@@ -2561,17 +2155,20 @@ class RecognitionEngine:
         as_doubted = (
             doubted is not None
             and doubted[0] == track_id
-            and abs(began - doubted[1]) <= CONTINUATION_TOLERANCE_SECONDS
+            and abs(began - doubted[1]) <= rules.CONTINUATION_TOLERANCE_SECONDS
         )
         # also after an "exact" start: a service's edit without the quiet intro puts it there
         # (Sense, 2026-12-17: Shazam placed the first part 32 s late). A needle moved on within
         # the song (Foreigner Suite, 2026-11-20: 40 s on after 13 s) is then the same play too.
-        earliest = min(last[1], chain[1]) - QUIET_INTRO_MAX_SECONDS
-        if not as_doubted and not earliest <= began <= last[1] + CONTINUATION_TOLERANCE_SECONDS:
+        earliest = min(last[1], chain[1]) - rules.QUIET_INTRO_MAX_SECONDS
+        if (
+            not as_doubted
+            and not earliest <= began <= last[1] + rules.CONTINUATION_TOLERANCE_SECONDS
+        ):
             return None
         self._join_last_entry(passage, track_id)
         return Continuation(
-            agrees=abs(began - last[1]) <= CONTINUATION_TOLERANCE_SECONDS,
+            agrees=abs(began - last[1]) <= rules.CONTINUATION_TOLERANCE_SECONDS,
             as_doubted=as_doubted,
             play_exact=chain[2],
         )
@@ -2596,7 +2193,7 @@ class RecognitionEngine:
         self,
         passage: Passage,
         track_id: int | None,
-        max_resume: float = CONTINUATION_MAX_RESUME_SECONDS,
+        max_resume: float = rules.CONTINUATION_MAX_RESUME_SECONDS,
     ) -> float | None:
         """Return the song start if this passage (after a gap) continues the same song, or None."""
         if not passage.after_gap or self.last_play is None or self.last_play[0] != track_id:
@@ -2631,7 +2228,7 @@ class RecognitionEngine:
         if timecode is None:
             return None, False
         start = window_end - timecode * self._passage_factor(passage)
-        if passage.after_gap and start < -LOCAL_START_PRIOR_SECONDS:
+        if passage.after_gap and start < -rules.LOCAL_START_PRIOR_SECONDS:
             found = self._continues_play(passage, track_id, start)
             # trusted after a play without an exact start too (Sense, 2026-12-20: Shazam placed
             # the third part right, 26 s before where the first part's assumed start put it)
@@ -2645,7 +2242,7 @@ class RecognitionEngine:
                 -start,
                 passage.short_id,
             )
-            passage.title_checks_left = MAX_TITLE_CHECKS_PER_PASSAGE
+            passage.title_checks_left = rules.MAX_TITLE_CHECKS_PER_PASSAGE
             passage.title_doubted = True
             self._plan_end_check(passage, metadata, start, duration, window_end)
             return 0.0, False
@@ -2667,7 +2264,7 @@ class RecognitionEngine:
             return  # by AudD's timecode the song has ended already: it cannot be right
         passage.doubted_start = start
         passage.implied_end_at = implied_end
-        passage.end_check_at = implied_end + END_CHECK_DELAY_SECONDS
+        passage.end_check_at = implied_end + rules.END_CHECK_DELAY_SECONDS
         self.logger.info(
             "If it was a needle drop, %s ends at %.0fs: asking AudD again at %.0fs (passage %s)",
             describe(metadata),
@@ -2694,8 +2291,8 @@ class RecognitionEngine:
             start is not None
             and coherence is not None
             and passage.after_gap
-            and start < -LOCAL_START_PRIOR_SECONDS
-            and coherence.votes < RELIABLE_POSITION_VOTES
+            and start < -rules.LOCAL_START_PRIOR_SECONDS
+            and coherence.votes < rules.RELIABLE_POSITION_VOTES
         ):
             if continuation is not None:
                 # the gap split this song (a quiet moment): it goes on, whatever a loop says
@@ -2729,14 +2326,14 @@ class RecognitionEngine:
             evidence_best,
             passage.evidence,
             None,
-            COHERENT_ORDINARY_VOTES,
-            COHERENT_LARGE_VOTES,
+            rules.COHERENT_ORDINARY_VOTES,
+            rules.COHERENT_LARGE_VOTES,
         )
         if coherence is None or coherence.votes < coherent_votes_required(passage.evidence.lookups):
             return False
-        if coherence.lookups < COHERENT_LOOKUPS and not (
-            coherence.votes >= COHERENT_SINGLE_LOOKUP_VOTES
-            and coherence.ordinary_votes >= COHERENT_ORDINARY_VOTES
+        if coherence.lookups < rules.COHERENT_LOOKUPS and not (
+            coherence.votes >= rules.COHERENT_SINGLE_LOOKUP_VOTES
+            and coherence.ordinary_votes >= rules.COHERENT_ORDINARY_VOTES
         ):
             return False
         metadata = await self._run_blocking(self._db.track_metadata, coherence.track_id)
@@ -2772,17 +2369,17 @@ class RecognitionEngine:
     def _divisor(self, window_end: float) -> int:
         """Fingerprint density for a window: denser at the start of a passage when enabled."""
         if self.fast_start_seconds and window_end <= self.fast_start_seconds:
-            return FAST_START_DENSITY_DIVISOR
+            return rules.FAST_START_DENSITY_DIVISOR
         return DENSITY_DIVISOR
 
     async def _postpone_audd(self, passage: Passage) -> bool:
         """Return True (and log) when AudD is due but a local candidate looks promising."""
         if not self.postpone_audd or self._audd is None:
             return False
-        if passage.audd_postponed >= MAX_AUDD_POSTPONES:
+        if passage.audd_postponed >= rules.MAX_AUDD_POSTPONES:
             return False
         latest = passage.confirmer.latest
-        track_id = latest[0] if latest and latest[1] >= POSTPONE_MIN_VOTES else None
+        track_id = latest[0] if latest and latest[1] >= rules.POSTPONE_MIN_VOTES else None
         coherence = await self._run_blocking(evidence_best, passage.evidence, track_id, 0, None)
         if track_id is None:
             # or a cluster that would be accepted but for its ordinary votes (a genuine one mostly
@@ -2790,7 +2387,7 @@ class RecognitionEngine:
             if (
                 coherence is None
                 or coherence.votes < coherent_votes_required(passage.evidence.lookups)
-                or coherence.lookups < COHERENT_LOOKUPS
+                or coherence.lookups < rules.COHERENT_LOOKUPS
             ):
                 return False  # no promising candidate
             track_id = coherence.track_id
@@ -2800,7 +2397,7 @@ class RecognitionEngine:
         self.logger.info(
             "AudD postponed (%d/%d): local candidate track %d has %d votes so far (passage %s)",
             passage.audd_postponed,
-            MAX_AUDD_POSTPONES,
+            rules.MAX_AUDD_POSTPONES,
             track_id,
             coherence.votes if coherence else (latest[1] if latest else 0),
             passage.short_id,
@@ -2819,7 +2416,7 @@ class RecognitionEngine:
             return f"error backoff ({self.audd_backoff_seconds}s)"
         if (
             self.last_audd_at is not None
-            and self.stream_seconds - self.last_audd_at < AUDD_MIN_INTERVAL_SECONDS
+            and self.stream_seconds - self.last_audd_at < rules.AUDD_MIN_INTERVAL_SECONDS
         ):
             return "stream-wide minimum interval"
         return None
@@ -2848,9 +2445,9 @@ class RecognitionEngine:
         if not holes_checked and await self._wait_for_clean_sample(passage, pcm):
             return None
         passage.audd_attempts += 1
-        fast = self.audd_thorough or passage.audd_attempts < AUDD_FAST_ATTEMPTS
+        fast = self.audd_thorough or passage.audd_attempts < rules.AUDD_FAST_ATTEMPTS
         passage.next_audd_at = passage.seconds + (
-            AUDD_FAST_INTERVAL_SECONDS if fast else AUDD_SLOW_INTERVAL_SECONDS
+            rules.AUDD_FAST_INTERVAL_SECONDS if fast else rules.AUDD_SLOW_INTERVAL_SECONDS
         )
         self.last_audd_at = self.stream_seconds
         if speed is None:
@@ -2862,7 +2459,7 @@ class RecognitionEngine:
             self.service_name,
             passage.audd_attempts,
             self._audd_max_attempts,
-            SAMPLE_SECONDS,
+            rules.SAMPLE_SECONDS,
             speed,
             passage.short_id,
         )
@@ -2924,7 +2521,10 @@ class RecognitionEngine:
         row; after that the sample goes anyway.
         """
         holes, longest = await self._hole_stats(pcm)
-        if holes >= AUDD_HOLES_TO_WAIT and passage.audd_hole_skips < AUDD_MAX_HOLE_SKIPS:
+        if (
+            holes >= rules.AUDD_HOLES_TO_WAIT
+            and passage.audd_hole_skips < rules.AUDD_MAX_HOLE_SKIPS
+        ):
             passage.audd_hole_skips += 1
             self.logger.info(
                 "AudD sample has %d stream hole(s) (longest %d ms): waiting for a clean window "
@@ -2932,11 +2532,11 @@ class RecognitionEngine:
                 holes,
                 round(longest * 1000),
                 passage.audd_hole_skips,
-                AUDD_MAX_HOLE_SKIPS,
+                rules.AUDD_MAX_HOLE_SKIPS,
                 passage.short_id,
             )
             return True
-        if holes >= AUDD_HOLES_TO_WAIT:
+        if holes >= rules.AUDD_HOLES_TO_WAIT:
             self.logger.info(
                 "AudD sample has %d stream hole(s) (longest %d ms): no cleaner window, "
                 "sending it anyway (passage %s)",
@@ -2951,8 +2551,8 @@ class RecognitionEngine:
         """Return the speed correction (%) for the n-th AudD attempt of a passage (1-based)."""
         if self.calibration is not None:
             return self.calibration.attempt_speed(attempt)
-        offset = AUDD_SPEED_PATTERN[(attempt - 1) % len(AUDD_SPEED_PATTERN)]
-        return self.audd_speed_percent + offset * AUDD_SPEED_STEP_PERCENT
+        offset = rules.AUDD_SPEED_PATTERN[(attempt - 1) % len(rules.AUDD_SPEED_PATTERN)]
+        return self.audd_speed_percent + offset * rules.AUDD_SPEED_STEP_PERCENT
 
     # ------------------------------------------------------------ speed calibration
 
@@ -3156,8 +2756,8 @@ class RecognitionEngine:
             and passage.identified_locally
             and not passage.speed_checked
             and passage.metadata is not None
-            and window_end >= AUDD_FIRST_ATTEMPT_SECONDS  # past most intros
-            and passage.seconds >= passage.identified_at + SAMPLE_SECONDS
+            and window_end >= rules.AUDD_FIRST_ATTEMPT_SECONDS  # past most intros
+            and passage.seconds >= passage.identified_at + rules.SAMPLE_SECONDS
             and self._is_current(passage)
             and self._audd_wait_reason(passage) is None
         )
@@ -3269,7 +2869,7 @@ class RecognitionEngine:
 
     def _log_quiet_start(self, noise_floor: NoiseFloor) -> None:
         """Log once when quiet music lowers the thresholds before the floor is learned."""
-        quiet = noise_floor.start_floor <= DEFAULT_FLOOR_DBFS - QUIET_START_LOG_DB
+        quiet = noise_floor.start_floor <= DEFAULT_FLOOR_DBFS - rules.QUIET_START_LOG_DB
         if not quiet or noise_floor.learned is not None:
             return
         self._quiet_start_logged = True
@@ -3320,7 +2920,10 @@ class RecognitionEngine:
             info: dict[str, Any] = {
                 "passage": passage.id,
                 "attempt": passage.audd_attempts,
-                "window_seconds": [round(max(0.0, window_end - SAMPLE_SECONDS), 1), window_end],
+                "window_seconds": [
+                    round(max(0.0, window_end - rules.SAMPLE_SECONDS), 1),
+                    window_end,
+                ],
                 "outcome": outcome,
                 "speed_correction_percent": speed,
                 "source_format": f"{self.fmt.sample_rate}Hz/{self.fmt.channels}ch/"
@@ -3334,9 +2937,9 @@ class RecognitionEngine:
 
     def _register_audd_failure(self, reason: str) -> None:
         self.audd_backoff_seconds = (
-            AUDD_INITIAL_BACKOFF_SECONDS
+            rules.AUDD_INITIAL_BACKOFF_SECONDS
             if self.audd_backoff_seconds <= 0
-            else min(self.audd_backoff_seconds * 2, AUDD_MAX_BACKOFF_SECONDS)
+            else min(self.audd_backoff_seconds * 2, rules.AUDD_MAX_BACKOFF_SECONDS)
         )
         self.audd_blocked_until = self.stream_seconds + self.audd_backoff_seconds
         self.logger.warning(
@@ -3345,7 +2948,11 @@ class RecognitionEngine:
 
     @property
     def _audd_max_attempts(self) -> int:
-        return AUDD_THOROUGH_MAX_ATTEMPTS if self.audd_thorough else AUDD_MAX_ATTEMPTS_PER_PASSAGE
+        return (
+            rules.AUDD_THOROUGH_MAX_ATTEMPTS
+            if self.audd_thorough
+            else rules.AUDD_MAX_ATTEMPTS_PER_PASSAGE
+        )
 
     @property
     def _speed_factor(self) -> float:
@@ -3389,7 +2996,7 @@ class RecognitionEngine:
                 and passage.after_gap
                 and not (
                     expected is not None
-                    and pending_seconds >= expected.seconds - END_REACHED_SECONDS
+                    and pending_seconds >= expected.seconds - rules.END_REACHED_SECONDS
                 )
             ):
                 self.logger.info(
@@ -3434,7 +3041,7 @@ class RecognitionEngine:
         passage.identified_locally = via == "local"
         passage.via, passage.outcome = via, None
         passage.confirmer.reset()
-        passage.next_learn_at = passage.seconds + LEARN_INTERVAL_SECONDS
+        passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
         passage.identified_at = passage.seconds
         if via == "local" and duration is None:
             self._ask_length(passage, metadata)
@@ -3446,9 +3053,9 @@ class RecognitionEngine:
             and self._audd is not None
             and not metadata.get(POSITION_CHECKED)  # once per track, whatever AudD answered
         ):
-            passage.position_checks_left = MAX_POSITION_CHECKS_PER_PASSAGE
+            passage.position_checks_left = rules.MAX_POSITION_CHECKS_PER_PASSAGE
         if not passage.song_start_exact:
-            passage.position_lookups_left = LATER_POSITION_LOOKUPS  # keep the evidence
+            passage.position_lookups_left = rules.LATER_POSITION_LOOKUPS  # keep the evidence
         else:
             passage.evidence.clear()  # not needed once identified
         if self._publish(self._report(passage, metadata)):
@@ -3469,7 +3076,7 @@ class RecognitionEngine:
             self._in_background(self._learn_catalogue_length(passage, apple_id))
         elif self._audd is not None and not metadata.get(LENGTH_CHECKED):
             # once per track: the service named it but knew no length
-            passage.duration_checks_left = MAX_DURATION_CHECKS_PER_PASSAGE
+            passage.duration_checks_left = rules.MAX_DURATION_CHECKS_PER_PASSAGE
 
     async def _learn_catalogue_length(self, passage: Passage, apple_id: str) -> None:
         """Store a locally recognized track's length from Apple's catalogue; else ask the service."""
@@ -3485,7 +3092,7 @@ class RecognitionEngine:
                 "Apple's catalogue has no length for %s (Apple id %s)", describe(metadata), apple_id
             )
             if self._audd is not None and not metadata.get(LENGTH_CHECKED):
-                passage.duration_checks_left = MAX_DURATION_CHECKS_PER_PASSAGE
+                passage.duration_checks_left = rules.MAX_DURATION_CHECKS_PER_PASSAGE
             return
         # an earlier "the service has no length" mark came from the wrong storefront: lift it
         stored = await self._run_blocking(self._db.set_catalogue_length, track_id, float(length))
@@ -3597,7 +3204,7 @@ class RecognitionEngine:
     def _withdraw_shown_track(self, reason: str) -> None:
         """Report the source placeholder instead of the track shown so far."""
         self.shown_passage_id = None
-        if self._publish({PLACEHOLDER: True}):
+        if self._publish({rules.PLACEHOLDER: True}):
             self.logger.info("No longer showing the previous track: %s", reason)
         else:
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
@@ -3641,7 +3248,7 @@ class RecognitionEngine:
                     previous.track_id,
                     previous.passage_id,
                     real_end,
-                    float(SAMPLE_SECONDS),
+                    float(rules.SAMPLE_SECONDS),
                     (passage.track_id, passage.id, previous.closed_at),
                 )
                 self.logger.info(
@@ -3659,7 +3266,7 @@ class RecognitionEngine:
                 expected = _song_length(passage.metadata or {})
                 if (
                     previous.track_id == passage.track_id
-                    and abs(length) <= CONTINUED_PLAY_SECONDS
+                    and abs(length) <= rules.CONTINUED_PLAY_SECONDS
                     and passage.identified_locally
                 ):
                     # the same play went on through the end its stored length implied: that
@@ -3672,7 +3279,7 @@ class RecognitionEngine:
                             previous.passage_id[:8],
                         )
                 elif previous.track_id == passage.track_id and not (
-                    expected is not None and length >= expected.seconds - END_REACHED_SECONDS
+                    expected is not None and length >= expected.seconds - rules.END_REACHED_SECONDS
                 ):
                     # the same song again without a gap: the needle was moved back or ahead
                     # quickly (2026-12-05, When I Fall In Love: 101 s noted for a 185 s song)
@@ -3710,16 +3317,16 @@ class RecognitionEngine:
         track measured at -3 % and at -2 % gave lengths ~1 % apart that were never adopted).
         """
         seconds = played_seconds
-        if seconds <= SAMPLE_SECONDS:
+        if seconds <= rules.SAMPLE_SECONDS:
             return
         try:
             adopted = await self._run_blocking(
                 self._db.record_observed_duration,
                 track_id,
                 seconds,
-                OBSERVED_LENGTH_TOLERANCE_SECONDS,
+                rules.OBSERVED_LENGTH_TOLERANCE_SECONDS,
                 threshold,
-                OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS,
+                rules.OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS,
             )
         except Exception:
             self.logger.exception("Could not record an observed length (track %d)", track_id)
@@ -3777,17 +3384,23 @@ class RecognitionEngine:
         if (nominal := self._played_length(track)) is not None:
             return self._ended_at(played, nominal, measured=False)
         if known is None:
-            return played >= NEIGHBOUR_MIN_SECONDS
+            return played >= rules.NEIGHBOUR_MIN_SECONDS
         # a compilation's edits often fade sooner (2026-12-10 side C: 184 s played of Shazam's
         # 203 s, 215 of 224, 291 of 313): up to SERVICE_LENGTH_SHORTER_FRACTION shorter counts
-        early = max(RECORD_NOMINAL_EARLY_SECONDS, known[0] * SERVICE_LENGTH_SHORTER_FRACTION)
+        early = max(
+            rules.RECORD_NOMINAL_EARLY_SECONDS, known[0] * rules.SERVICE_LENGTH_SHORTER_FRACTION
+        )
         return played - known[0] >= -early
 
     @staticmethod
     def _ended_at(played: float, expected: float, *, measured: bool) -> bool:
         """Return whether a play of this length reached the end of a track of that length."""
-        early = RECORD_LENGTH_TOLERANCE_SECONDS if measured else RECORD_NOMINAL_EARLY_SECONDS
-        return -early <= played - expected <= RECORD_LENGTH_TOLERANCE_SECONDS
+        early = (
+            rules.RECORD_LENGTH_TOLERANCE_SECONDS
+            if measured
+            else rules.RECORD_NOMINAL_EARLY_SECONDS
+        )
+        return -early <= played - expected <= rules.RECORD_LENGTH_TOLERANCE_SECONDS
 
     @staticmethod
     def _display(metadata: dict[str, Any], track: CollectionTrack) -> dict[str, Any]:
@@ -3808,7 +3421,7 @@ class RecognitionEngine:
 
     def _record_context_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
         """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
-        if self._records is None or level <= DROPOUT_DBFS:
+        if self._records is None or level <= rules.DROPOUT_DBFS:
             self._recent_plays.clear()
             self._previous_record_tracks = ()
             return  # digital zeros: the source stopped, not the end of a track
@@ -3832,7 +3445,7 @@ class RecognitionEngine:
                     passage.short_id,
                 )
                 expected = -1.0  # never "ended at its length" below
-            elif expected is None and song_end >= NEIGHBOUR_MIN_SECONDS:
+            elif expected is None and song_end >= rules.NEIGHBOUR_MIN_SECONDS:
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
                 self._awaiting_neighbour = _AwaitingNeighbour(
@@ -4002,11 +3615,11 @@ class RecognitionEngine:
         passage.record_tracks = (track,)
         # after a gap the song starts with the passage; a soft boundary opens it a guard late
         song_start = (
-            -passage.intro_seconds if passage.after_gap else -float(TRACK_END_GUARD_SECONDS)
+            -passage.intro_seconds if passage.after_gap else -float(rules.TRACK_END_GUARD_SECONDS)
         )
         played = self._played_length(track)
         report = self._display({"artist": track.artist, "title": track.title, "uri": None}, track)
-        report[PREDICTED] = True
+        report[rules.PREDICTED] = True
         report["elapsed_seconds"] = max(0.0, passage.seconds - song_start)
         if played is not None:
             passage.track_end_at = song_start + played
@@ -4250,7 +3863,7 @@ class RecognitionEngine:
         if (
             passage.opens_side
             and passage.song_start_at is not None
-            and passage.song_start_at >= -SIDE_START_MAX_INTO_SONG_SECONDS
+            and passage.song_start_at >= -rules.SIDE_START_MAX_INTO_SONG_SECONDS
         ):
             firsts = [track for track in candidates if await records.preceding(track) is None]
             if firsts and len(firsts) < len(candidates):
@@ -4352,7 +3965,7 @@ class RecognitionEngine:
             "%+.1f%%, passage %s)",
             predicted.position,
             predicted.title,
-            window_end - SAMPLE_SECONDS,
+            window_end - rules.SAMPLE_SECONDS,
             window_end,
             speed,
             passage.short_id,
@@ -4454,16 +4067,16 @@ class RecognitionEngine:
                 self._db.add_references,
                 track_id,
                 passage.id,
-                [(max(0.0, end - SAMPLE_SECONDS), hashes) for end, hashes in windows],
+                [(max(0.0, end - rules.SAMPLE_SECONDS), hashes) for end, hashes in windows],
                 [holes.get(end) for end, _ in windows],
             )
         await self._run_blocking(
             self._db.prune_track,
             track_id,
             passage.id,
-            MAX_PLAYS_PER_TRACK,
-            float(LEARN_INTERVAL_SECONDS),
-            MIN_UNIQUE_COVERAGE_SECONDS,
+            rules.MAX_PLAYS_PER_TRACK,
+            float(rules.LEARN_INTERVAL_SECONDS),
+            rules.MIN_UNIQUE_COVERAGE_SECONDS,
         )
         self.logger.info(
             "Learned %d references of %s as track %d (passage %s)",
@@ -4487,21 +4100,21 @@ class RecognitionEngine:
         records = self._records
         assert records is not None  # checked by the caller
         windows = [
-            (end, density_subset(hashes, UNCONFIRMED_DENSITY_DIVISOR))
-            for end, hashes in kept[0][:UNCONFIRMED_KEPT_WINDOWS]
+            (end, density_subset(hashes, rules.UNCONFIRMED_DENSITY_DIVISOR))
+            for end, hashes in kept[0][: rules.UNCONFIRMED_KEPT_WINDOWS]
         ]
         last = await records.unconfirmed(predicted)
         if last is not None and abs(last.played_seconds - song_end) <= (
-            OBSERVED_LENGTH_TOLERANCE_SECONDS
+            rules.OBSERVED_LENGTH_TOLERANCE_SECONDS
         ):
             votes = await self._run_blocking(
                 same_audio_votes,
                 last.windows,
                 windows,
-                float(SAMPLE_SECONDS),
+                float(rules.SAMPLE_SECONDS),
                 self.frame_seconds,
             )
-            if votes >= UNCONFIRMED_SAME_AUDIO_VOTES:
+            if votes >= rules.UNCONFIRMED_SAME_AUDIO_VOTES:
                 self.logger.info(
                     "RECORD CONTEXT: %s %s played again at the same place, length (%.0fs, last "
                     "time %.0fs) and music (%d shared hashes): following the record (passage %s)",
@@ -4551,7 +4164,7 @@ class RecognitionEngine:
             passage.prediction is None
             and (not passage.identified or passage.title_doubted)
             and passage.early_windows
-            and song_end >= NEIGHBOUR_MIN_SECONDS
+            and song_end >= rules.NEIGHBOUR_MIN_SECONDS
         ):
             kept = (passage.early_windows, passage.early_holes)
             passage.early_windows, passage.early_holes = [], {}
@@ -4846,7 +4459,7 @@ class RecognitionEngine:
                     self._db.add_references,
                     track_id,
                     passage.id,
-                    [(max(0.0, end - SAMPLE_SECONDS), hashes) for end, hashes in windows],
+                    [(max(0.0, end - rules.SAMPLE_SECONDS), hashes) for end, hashes in windows],
                     [holes.get(end) for end, _ in windows],
                 )
             # the song began after a real gap, with the passage or in its quiet intro just before
@@ -4860,9 +4473,9 @@ class RecognitionEngine:
                 self._db.prune_track,
                 track_id,
                 passage.id,
-                MAX_PLAYS_PER_TRACK,
-                float(LEARN_INTERVAL_SECONDS),
-                MIN_UNIQUE_COVERAGE_SECONDS,
+                rules.MAX_PLAYS_PER_TRACK,
+                float(rules.LEARN_INTERVAL_SECONDS),
+                rules.MIN_UNIQUE_COVERAGE_SECONDS,
             )
             self._play_outcome(passage.id, outcome=OUTCOME_CONFIRMED, track_id=track_id)
             self.logger.info(
@@ -4910,7 +4523,7 @@ class RecognitionEngine:
         factor = 1.0 if length.turntable_time else self._passage_factor(passage)
         end_at = song_start_at + duration * factor
         passage.length_trusted = length.turntable_time
-        if passage.seconds > end_at + TRACK_END_GUARD_SECONDS:
+        if passage.seconds > end_at + rules.TRACK_END_GUARD_SECONDS:
             # The track already played longer than its duration says (another version or edit).
             if self._check_past_length(passage, duration):
                 return
@@ -4944,14 +4557,14 @@ class RecognitionEngine:
             return False
         passage.past_length, passage.length_trusted = True, False
         passage.track_end_at = (
-            passage.seconds + LENGTH_CHECK_AGAIN_SECONDS - TRACK_END_GUARD_SECONDS
+            passage.seconds + rules.LENGTH_CHECK_AGAIN_SECONDS - rules.TRACK_END_GUARD_SECONDS
         )
         self.logger.info(
             "%s is already playing longer than its known duration (%.0fs): asking "
             "every %.0fs whether it still plays (passage %s)",
             describe(passage.metadata),
             duration,
-            LENGTH_CHECK_AGAIN_SECONDS,
+            rules.LENGTH_CHECK_AGAIN_SECONDS,
             passage.short_id,
         )
         return True
@@ -4960,7 +4573,8 @@ class RecognitionEngine:
         """Return whether a window lies within the identified song (with the tolerances)."""
         if (
             passage.song_start_at is not None
-            and window_end - SAMPLE_SECONDS < passage.song_start_at - SONG_START_TOLERANCE_SECONDS
+            and window_end - rules.SAMPLE_SECONDS
+            < passage.song_start_at - rules.SONG_START_TOLERANCE_SECONDS
         ):
             return False
         return (
@@ -4972,14 +4586,14 @@ class RecognitionEngine:
     def _learn_limit(passage: Passage) -> int:
         """Seconds of a passage to learn at most: longer when the end guard knows the end."""
         if passage.track_end_at is not None and passage.song_start_exact:
-            return MAX_LEARN_SECONDS_KNOWN_END
-        return MAX_LEARN_SECONDS_PER_PASSAGE
+            return rules.MAX_LEARN_SECONDS_KNOWN_END
+        return rules.MAX_LEARN_SECONDS_PER_PASSAGE
 
     def _learn_guard(self, passage: Passage) -> int:
         """Seconds before the expected end at which learning stops."""
         if self.soft_boundaries and not _measured(passage.metadata):
-            return UNCERTAIN_END_GUARD_SECONDS
-        return TRACK_END_GUARD_SECONDS
+            return rules.UNCERTAIN_END_GUARD_SECONDS
+        return rules.TRACK_END_GUARD_SECONDS
 
     # ---------------------------------------------------------------- learning
 
@@ -5015,7 +4629,7 @@ class RecognitionEngine:
         """
         track_id = passage.track_id
         if (
-            not SKIP_LEARNED_PARTS
+            not rules.SKIP_LEARNED_PARTS
             or track_id is None
             or not passage.identified_locally
             or not passage.song_start_exact
@@ -5025,14 +4639,14 @@ class RecognitionEngine:
             return False
         if passage.coverage is None or passage.coverage[0] != track_id:
             coverage = await self._run_blocking(
-                self._db.play_coverage, track_id, passage.id, float(LEARN_INTERVAL_SECONDS)
+                self._db.play_coverage, track_id, passage.id, float(rules.LEARN_INTERVAL_SECONDS)
             )
             if not self._is_current(passage) or passage.track_id != track_id:
                 return False
             passage.coverage = (track_id, coverage)
-        start = max(0.0, window_end - SAMPLE_SECONDS)
-        bucket = round((start - passage.song_start_at) / LEARN_INTERVAL_SECONDS)
-        if passage.coverage[1].get(bucket, 0) < MAX_PLAYS_PER_TRACK:
+        start = max(0.0, window_end - rules.SAMPLE_SECONDS)
+        bucket = round((start - passage.song_start_at) / rules.LEARN_INTERVAL_SECONDS)
+        if passage.coverage[1].get(bucket, 0) < rules.MAX_PLAYS_PER_TRACK:
             return False
         passage.skipped_windows += 1
         if passage.skipped_windows == 1:
@@ -5040,7 +4654,7 @@ class RecognitionEngine:
                 "Passage %s: not learning the parts of %s that %d earlier plays already cover",
                 passage.short_id,
                 describe(passage.metadata),
-                MAX_PLAYS_PER_TRACK,
+                rules.MAX_PLAYS_PER_TRACK,
             )
         return True
 
@@ -5057,7 +4671,7 @@ class RecognitionEngine:
             passage.evidence,
             query,
             local.rows,
-            window_end - SAMPLE_SECONDS,
+            window_end - rules.SAMPLE_SECONDS,
             True,  # noqa: FBT003 - a new lookup
             False,  # noqa: FBT003 - not dense
         )
@@ -5071,12 +4685,12 @@ class RecognitionEngine:
             passage.track_id,
             starts,
             passage.continuation_start,
-            CONTINUATION_TOLERANCE_SECONDS,
+            rules.CONTINUATION_TOLERANCE_SECONDS,
         )
         if not self._is_current(passage) or passage.track_id is None:
             return
         if passage.continuation_start is not None:
-            if support >= CONTINUATION_CONFIRM_VOTES:
+            if support >= rules.CONTINUATION_CONFIRM_VOTES:
                 position = SongPosition(passage.continuation_start, support, 0, 0)
                 self.logger.info(
                     "Position of %s confirmed as the continuation of the play before the gap "
@@ -5085,7 +4699,7 @@ class RecognitionEngine:
                     support,
                     passage.short_id,
                 )
-            elif support > 0 or passage.evidence.lookups < CONTINUATION_PATIENCE_LOOKUPS:
+            elif support > 0 or passage.evidence.lookups < rules.CONTINUATION_PATIENCE_LOOKUPS:
                 position = None  # wait: a loop elsewhere in the song must not win this early
         if position is None or (not position.decisive and position.lookups):
             if passage.position_lookups_left == 0:
@@ -5093,7 +4707,7 @@ class RecognitionEngine:
                 self.logger.info(
                     "Position of %s still undecided after %d lookups%s (passage %s)",
                     describe(metadata),
-                    LATER_POSITION_LOOKUPS,
+                    rules.LATER_POSITION_LOOKUPS,
                     ""
                     if position is None
                     else f" (best {position.votes} votes, runner-up {position.rival_votes})",
@@ -5130,11 +4744,11 @@ class RecognitionEngine:
             passage.position_checks_left > 0
             and not passage.song_start_exact
             and passage.doubted_start is None  # an end check is planned already
-            and passage.seconds >= passage.identified_at + POSITION_CHECK_DELAY_SECONDS
+            and passage.seconds >= passage.identified_at + rules.POSITION_CHECK_DELAY_SECONDS
         )
         return (
             (passage.duration_checks_left > 0 or position_due)
-            and window_end >= AUDD_FIRST_ATTEMPT_SECONDS
+            and window_end >= rules.AUDD_FIRST_ATTEMPT_SECONDS
             and self._is_current(passage)
             and self._audd_wait_reason(passage) is None
         )
@@ -5191,11 +4805,11 @@ class RecognitionEngine:
         if not self._is_current(passage) or passage.track_id != old_id:
             return
         if hit is None:
-            if passage.end_check_attempts < END_CHECK_ATTEMPTS:
+            if passage.end_check_attempts < rules.END_CHECK_ATTEMPTS:
                 # again once AudD may be asked: 30 s apart, not the slower cadence of attempts
                 passage.end_check_at = window_end
                 passage.next_audd_at = min(
-                    passage.next_audd_at, passage.seconds + AUDD_MIN_INTERVAL_SECONDS
+                    passage.next_audd_at, passage.seconds + rules.AUDD_MIN_INTERVAL_SECONDS
                 )
             return
         if _same_song(hit, old_metadata):
@@ -5302,13 +4916,13 @@ class RecognitionEngine:
     def _local_end_check_due(self, passage: Passage, window_end: float) -> bool:
         implied = passage.implied_end_at
         return (
-            LOCAL_END_CHECK
+            rules.LOCAL_END_CHECK
             and implied is not None
             and passage.doubted_start is not None
             and not passage.song_start_exact
-            and implied + LOCAL_END_CHECK_FROM_SECONDS
+            and implied + rules.LOCAL_END_CHECK_FROM_SECONDS
             <= window_end
-            <= implied + LOCAL_END_CHECK_UNTIL_SECONDS
+            <= implied + rules.LOCAL_END_CHECK_UNTIL_SECONDS
             and self._is_current(passage)
         )
 
@@ -5325,24 +4939,28 @@ class RecognitionEngine:
         if (
             candidate is not None
             and candidate.track_id != old_id
-            and candidate.best_votes >= STRONG_VOTES
-            and candidate.ratio >= STRONG_RATIO
-            and (candidate.moments is None or candidate.moments >= STRONG_MIN_MOMENTS)
+            and candidate.best_votes >= rules.STRONG_VOTES
+            and candidate.ratio >= rules.STRONG_RATIO
+            and (candidate.moments is None or candidate.moments >= rules.STRONG_MIN_MOMENTS)
         ):
             found = await self._run_blocking(evidence_best, evidence, candidate.track_id, 0, None)
             return found, metadata
         coherence: Coherence | None = None
         for track_id in await self._run_blocking(
-            other_tracks, local.rows, old_id, LOCAL_END_CHECK_CANDIDATES
+            other_tracks, local.rows, old_id, rules.LOCAL_END_CHECK_CANDIDATES
         ):
             found = await self._run_blocking(
-                evidence_best, evidence, track_id, COHERENT_ORDINARY_VOTES, COHERENT_LARGE_VOTES
+                evidence_best,
+                evidence,
+                track_id,
+                rules.COHERENT_ORDINARY_VOTES,
+                rules.COHERENT_LARGE_VOTES,
             )
             if found is not None and (coherence is None or found.votes > coherence.votes):
                 coherence = found
-        if coherence is None or coherence.votes < COHERENT_VOTES:
+        if coherence is None or coherence.votes < rules.COHERENT_VOTES:
             return None, None
-        if coherence.lookups < COHERENT_LOOKUPS:
+        if coherence.lookups < rules.COHERENT_LOOKUPS:
             return None, None
         return coherence, await self._run_blocking(self._db.track_metadata, coherence.track_id)
 
@@ -5370,7 +4988,7 @@ class RecognitionEngine:
             evidence,
             query,
             local.rows,
-            window_end - SAMPLE_SECONDS,
+            window_end - rules.SAMPLE_SECONDS,
             True,  # noqa: FBT003 - a new lookup
             self._divisor(window_end) < DENSITY_DIVISOR,
         )
@@ -5388,7 +5006,7 @@ class RecognitionEngine:
         if (
             new_start is None
             or not 0 < new_start < window_end
-            or abs(new_start - implied) > NEEDLE_DROP_END_TOLERANCE_SECONDS
+            or abs(new_start - implied) > rules.NEEDLE_DROP_END_TOLERANCE_SECONDS
         ):
             self.logger.info(
                 "Local end check: %s plays here, but from %s, not near the end AudD's first "
@@ -5436,7 +5054,7 @@ class RecognitionEngine:
         ):
             return False
         start = window_end - timecode * self._passage_factor(passage)
-        if abs(start - doubted) > POSITION_AGREEMENT_SECONDS:
+        if abs(start - doubted) > rules.POSITION_AGREEMENT_SECONDS:
             return False
         # Two answers from one catalogue entry also agree when it is another edit (In The Air
         # Tonight 2026-11-20: AudD's 7:18 edit for the 5:13 single): the start sets the position
@@ -5490,7 +5108,7 @@ class RecognitionEngine:
         factor = self._passage_factor(passage)
         timecode = hit_timecode(hit)
         start = None if timecode is None else window_end - timecode * factor
-        if start is None or start < -LOCAL_START_PRIOR_SECONDS:
+        if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:
             self.logger.info(
                 "AudD now names it %s, but not at a plausible position either: keeping %s "
                 "(passage %s)",
@@ -5532,13 +5150,13 @@ class RecognitionEngine:
     def _title_check_unanswered(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """No answer is no confirmation: keep the doubt and ask again later (a few times)."""
         passage.title_checks_unanswered += 1
-        if passage.title_checks_unanswered < MAX_UNANSWERED_TITLE_CHECKS:
+        if passage.title_checks_unanswered < rules.MAX_UNANSWERED_TITLE_CHECKS:
             passage.title_checks_left = 1
         self.logger.info(
             "No answer about the title %s (%d/%d): still in doubt, not learned yet (passage %s)",
             describe(metadata),
             passage.title_checks_unanswered,
-            MAX_UNANSWERED_TITLE_CHECKS,
+            rules.MAX_UNANSWERED_TITLE_CHECKS,
             passage.short_id,
         )
 
@@ -5571,7 +5189,7 @@ class RecognitionEngine:
             # The track is known already: retry soon, not at the slow cadence of later attempts
             # to identify an unknown passage (the stream-wide minimum interval still applies).
             passage.next_audd_at = min(
-                passage.next_audd_at, passage.seconds + AUDD_FAST_INTERVAL_SECONDS
+                passage.next_audd_at, passage.seconds + rules.AUDD_FAST_INTERVAL_SECONDS
             )
             return
         if not self._is_current(passage) or passage.metadata is None:
@@ -5619,7 +5237,11 @@ class RecognitionEngine:
         local = passage.uncertain_local_start
         raw = None if timecode is None else window_end - timecode * self._passage_factor(passage)
         hit_start: float | None
-        if raw is not None and local is not None and abs(raw - local) <= POSITION_AGREEMENT_SECONDS:
+        if (
+            raw is not None
+            and local is not None
+            and abs(raw - local) <= rules.POSITION_AGREEMENT_SECONDS
+        ):
             # two independent witnesses put the song start at the same moment: a needle drop
             hit_start, exact = raw, True
             self.logger.info(
@@ -5656,12 +5278,12 @@ class RecognitionEngine:
     def _storable(self, passage: Passage, hashes: Fingerprints) -> bool:
         """Return False (and log) for a window too dense to be real music."""
         landmarks = sum(len(positions) for positions in hashes.values())
-        if landmarks <= MAX_LANDMARKS_PER_REFERENCE:
+        if landmarks <= rules.MAX_LANDMARKS_PER_REFERENCE:
             return True
         self.logger.warning(
             "Not learning a window with %d landmarks (max %d; abnormal input?) (passage %s)",
             landmarks,
-            MAX_LANDMARKS_PER_REFERENCE,
+            rules.MAX_LANDMARKS_PER_REFERENCE,
             passage.short_id,
         )
         return False
@@ -5690,7 +5312,7 @@ class RecognitionEngine:
             self._db.add_references,
             passage.track_id,
             passage.id,
-            [(max(0.0, end - SAMPLE_SECONDS), hashes) for end, hashes in windows],
+            [(max(0.0, end - rules.SAMPLE_SECONDS), hashes) for end, hashes in windows],
             [holes.get(end) for end, _ in windows],
         )
         stored = [(ref, count) for ref, count in results if ref]
@@ -5704,7 +5326,7 @@ class RecognitionEngine:
                 stored[0][0],
                 stored[-1][0],
                 sum(count for _, count in stored),
-                max(0.0, windows[0][0] - SAMPLE_SECONDS),
+                max(0.0, windows[0][0] - rules.SAMPLE_SECONDS),
                 windows[-1][0],
             )
         await self._prune(passage)
@@ -5723,7 +5345,7 @@ class RecognitionEngine:
         if self._hole_cache is not None and self._hole_cache[0] is pcm:
             return self._hole_cache[1]
         stats: tuple[int, float] = await self._run_blocking(
-            stream_holes, pcm, self.fmt, AUDD_HOLE_MIN_SECONDS
+            stream_holes, pcm, self.fmt, rules.AUDD_HOLE_MIN_SECONDS
         )
         self._hole_cache = (pcm, stats)
         return stats
@@ -5736,7 +5358,7 @@ class RecognitionEngine:
         if not self._storable(passage, hashes):
             return
         if passage.title_doubted:
-            if len(passage.early_windows) < MAX_EARLY_WINDOWS:
+            if len(passage.early_windows) < rules.MAX_EARLY_WINDOWS:
                 passage.early_windows.append((window_end, hashes))
                 if holes is not None:
                     passage.early_holes[window_end] = holes
@@ -5745,7 +5367,7 @@ class RecognitionEngine:
             self._db.add_reference,
             passage.track_id,
             passage.id,
-            max(0.0, window_end - SAMPLE_SECONDS),
+            max(0.0, window_end - rules.SAMPLE_SECONDS),
             hashes,
             holes,
         )
@@ -5756,7 +5378,7 @@ class RecognitionEngine:
                 passage.short_id,
                 reference_id,
                 count,
-                window_end - SAMPLE_SECONDS,
+                window_end - rules.SAMPLE_SECONDS,
             )
             await self._prune(passage)
 
@@ -5768,14 +5390,14 @@ class RecognitionEngine:
             self._db.prune_track,
             passage.track_id,
             passage.id,
-            MAX_PLAYS_PER_TRACK,
-            float(LEARN_INTERVAL_SECONDS),
-            MIN_UNIQUE_COVERAGE_SECONDS,
+            rules.MAX_PLAYS_PER_TRACK,
+            float(rules.LEARN_INTERVAL_SECONDS),
+            rules.MIN_UNIQUE_COVERAGE_SECONDS,
         )
         if removed:
             self.logger.info(
                 "Removed %d references of older plays of %s (keeping %d plays per part of it)",
                 removed,
                 describe(passage.metadata),
-                MAX_PLAYS_PER_TRACK,
+                rules.MAX_PLAYS_PER_TRACK,
             )

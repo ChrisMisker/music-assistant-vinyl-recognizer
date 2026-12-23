@@ -1,5 +1,5 @@
 """
-Switch single engine rules off in a replay, without changing engine.py (ablation per rule).
+Switch single engine rules off in a replay, without changing the engine (ablation per rule).
 
     uv run python scripts/replay_recording.py <folder> --off local-end-check [--off ...]
     uv run python scripts/replay_recording.py <folder> --off list

@@ -46,6 +46,7 @@ from replay_recording import (  # noqa: E402
 )
 
 from vinyl_recognizer import engine as eng  # noqa: E402
+from vinyl_recognizer.engine import rules  # noqa: E402
 from vinyl_recognizer.fingerprints import (  # noqa: E402
     DENSITY_DIVISOR,
     PANAKO_FRAME_SECONDS,
@@ -165,8 +166,8 @@ def trace_of(  # noqa: C901 - one pass over the lookups
         for ref, track, pid, offset, fp, pos in rows:
             per_ref.setdefault(ref, (track, []))[1].append((fp, pos))
             for q in query.get(fp, ()):
-                shift = offset + (pos - q) * PANAKO_FRAME_SECONDS - (end - eng.SAMPLE_SECONDS)
-                b = round(shift / eng.COHERENCE_BIN_SECONDS)
+                shift = offset + (pos - q) * PANAKO_FRAME_SECONDS - (end - rules.SAMPLE_SECONDS)
+                b = round(shift / rules.COHERENCE_BIN_SECONDS)
                 key = (track, pid)
                 bins.setdefault(key, {}).setdefault(b, {}).setdefault(fp, set()).add(number)
                 touched[key].add(b)
@@ -177,11 +178,15 @@ def trace_of(  # noqa: C901 - one pass over the lookups
                 singles[track] = (votes, ratio)
         for key, centers in touched.items():
             near = {
-                c + d for c in centers for d in range(-eng.COHERENCE_BINS, eng.COHERENCE_BINS + 1)
+                c + d
+                for c in centers
+                for d in range(-rules.COHERENCE_BINS, rules.COHERENCE_BINS + 1)
             }
             for center in near:
                 merged: dict[str, set[int]] = {}
-                for index in range(center - eng.COHERENCE_BINS, center + eng.COHERENCE_BINS + 1):
+                for index in range(
+                    center - rules.COHERENCE_BINS, center + rules.COHERENCE_BINS + 1
+                ):
                     for fp, seen in bins[key].get(index, {}).items():
                         merged.setdefault(fp, set()).update(seen)
                 if len(merged) < MIN_CLUSTER:
@@ -253,22 +258,23 @@ def accept(trace: Trace, rule: Rule, keep: Any) -> tuple[int, str, float, int] |
         clusters = [(t, c) for (t, _p), cs in trace.clusters[i].items() if keep(t) for c in cs]
         if singles:
             track, (votes, ratio) = max(singles.items(), key=lambda kv: kv[1])
-            if votes >= rule.strong and ratio >= eng.STRONG_RATIO:
+            if votes >= rule.strong and ratio >= rules.STRONG_RATIO:
                 return track, "strong", end, votes
-            if votes >= eng.CONFIRM_VOTES and ratio >= eng.CONFIRM_RATIO:
+            if votes >= rules.CONFIRM_VOTES and ratio >= rules.CONFIRM_RATIO:
                 count = count + 1 if pending == track else 1
                 pending = track
-                if count >= eng.CONFIRMATIONS_REQUIRED:
+                if count >= rules.CONFIRMATIONS_REQUIRED:
                     top = max((c for t, c in clusters if t == track), default=(0, 0, 0))
-                    if top[0] >= rule.confirm_cluster and top[2] >= eng.CONFIRMATIONS_REQUIRED:
+                    if top[0] >= rule.confirm_cluster and top[2] >= rules.CONFIRMATIONS_REQUIRED:
                         return track, "confirmed", end, top[0]
-                    count = eng.CONFIRMATIONS_REQUIRED - 1
+                    count = rules.CONFIRMATIONS_REQUIRED - 1
             else:
                 pending, count = None, 0
         else:
             pending, count = None, 0
         floor = max(
-            rule.minimum, eng.COHERENT_VOTES_BASE + lookups / eng.COHERENT_LOOKUPS_PER_EXTRA_VOTE
+            rule.minimum,
+            rules.COHERENT_VOTES_BASE + lookups / rules.COHERENT_LOOKUPS_PER_EXTRA_VOTE,
         )
         if rule.early_minimum and end <= rule.early_until:
             floor = max(floor, rule.early_minimum)

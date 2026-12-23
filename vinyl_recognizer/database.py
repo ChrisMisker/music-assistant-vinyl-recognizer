@@ -963,7 +963,7 @@ class FingerprintDatabase:
         (dBFS) the end was measured at, None when the end did not depend on it; the new length
         is compared with the latest earlier one measured at about the same threshold.
         tail_tolerance: the tolerance when either length did not depend on a threshold (it ended
-        at the next song's exact start, see OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS in engine.py).
+        at the next song's exact start, see OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS in engine/rules.py).
         """
 
         def change(metadata: dict[str, Any]) -> float | None:

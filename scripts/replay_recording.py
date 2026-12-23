@@ -332,11 +332,11 @@ def _check_prediction(
 
 
 def override_engine_constant(assignment: str) -> None:
-    """Apply NAME=VALUE to an existing upper-case engine constant (for experiments)."""
-    from vinyl_recognizer import engine  # noqa: PLC0415
+    """Apply NAME=VALUE to an existing upper-case engine threshold (for experiments)."""
+    from vinyl_recognizer.engine import rules  # noqa: PLC0415
 
     name, _, value = assignment.partition("=")
-    constants = vars(engine)
+    constants = vars(rules)
     if not name.isupper() or name not in constants or not value:
         sys.exit(f"--set {assignment}: not an engine constant (NAME=VALUE)")
     current = constants[name]
@@ -474,9 +474,9 @@ def main() -> None:
         override_engine_constant(assignment)
     _switch_off(args.off)
     if args.density_divisor:
-        from vinyl_recognizer import engine  # noqa: PLC0415
+        from vinyl_recognizer.engine import core  # noqa: PLC0415
 
-        vars(engine)["DENSITY_DIVISOR"] = args.density_divisor  # the engine's own name for it
+        vars(core)["DENSITY_DIVISOR"] = args.density_divisor  # the engine's own name for it
     files = sorted(
         path for path in args.folder.glob("*_[0-9][0-9].*") if path.suffix in SEGMENT_SUFFIXES
     )

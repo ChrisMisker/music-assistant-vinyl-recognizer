@@ -6,7 +6,7 @@ Replay every real recording offline and compare the outcome with the previous ru
     uv run python scripts/regression.py --jobs 1         # gentler on the laptop (default 6)
     uv run python scripts/regression.py --baseline debug-recordings/regression/<run>.json
 
-Run it after a change to the recognition itself (engine.py, fingerprints.py, matching in
+Run it after a change to the recognition itself (the engine package, fingerprints.py, matching in
 database.py), not after docs, settings or provider glue. Each recording folder under
 debug-recordings/ is replayed with scripts/replay_recording.py (perfect AudD from each session's
 own log when there is one, the live defaults: postpone AudD, fast start 30 s), starting from the

@@ -21,6 +21,7 @@ from vinyl_recognizer.engine import (
     GapSettings,
     MatchConfirmer,
     TimelineEvidence,
+    rules,
 )
 from vinyl_recognizer.fingerprints import QueryMatch
 from vinyl_recognizer.history import PlayRecord, PlayUpdate
@@ -155,9 +156,9 @@ def test_dense_votes_alone_do_not_make_a_time_consistent_match() -> None:
     best = evidence.best()
     assert best is not None
     assert (best.votes, best.ordinary_votes) == (7, 3)
-    assert evidence.best(min_ordinary=eng.COHERENT_ORDINARY_VOTES) is None
+    assert evidence.best(min_ordinary=rules.COHERENT_ORDINARY_VOTES) is None
     enough = [_ordinary(n) for n in range(1, 5)] + [_dense_only(n) for n in range(3)]
-    accepted = _evidence_of(enough, dense=True).best(min_ordinary=eng.COHERENT_ORDINARY_VOTES)
+    accepted = _evidence_of(enough, dense=True).best(min_ordinary=rules.COHERENT_ORDINARY_VOTES)
     assert accepted is not None
     assert accepted.ordinary_votes == 4
 
@@ -165,9 +166,11 @@ def test_dense_votes_alone_do_not_make_a_time_consistent_match() -> None:
 def test_a_large_dense_cluster_needs_no_ordinary_votes() -> None:
     """A genuine replay of a densely learned start: 11 votes, none ordinary, is accepted."""
     evidence = _evidence_of([_dense_only(n) for n in range(11)], dense=True)
-    rule = {"min_ordinary": eng.COHERENT_ORDINARY_VOTES, "large": eng.COHERENT_LARGE_VOTES}
+    rule = {"min_ordinary": rules.COHERENT_ORDINARY_VOTES, "large": rules.COHERENT_LARGE_VOTES}
     assert evidence.best(**rule) is not None
-    small = _evidence_of([_dense_only(n) for n in range(eng.COHERENT_LARGE_VOTES - 1)], dense=True)
+    small = _evidence_of(
+        [_dense_only(n) for n in range(rules.COHERENT_LARGE_VOTES - 1)], dense=True
+    )
     assert small.best(**rule) is None
 
 
@@ -454,8 +457,8 @@ async def test_h_different_track_is_not_a_false_local_hit(
 async def test_audd_cadence_and_cap_for_unknown_passage(
     make_harness: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(eng, "AUDD_MAX_ATTEMPTS_PER_PASSAGE", 6)
-    monkeypatch.setattr(eng, "AUDD_SPEED_STEP_PERCENT", 0.0)  # exact sample codes
+    monkeypatch.setattr(rules, "AUDD_MAX_ATTEMPTS_PER_PASSAGE", 6)
+    monkeypatch.setattr(rules, "AUDD_SPEED_STEP_PERCENT", 0.0)  # exact sample codes
     h = make_harness(audd_known=set())
     await h.play(9, 900)
     # 24, 54, 84 (30 s apart), then every 90 s to spare AudD requests, capped per passage
@@ -529,7 +532,7 @@ async def test_declined_metadata_stops_recognition(make_harness: Any) -> None:
 
 
 async def test_learning_stops_after_cap(make_harness: Any, monkeypatch: Any) -> None:
-    monkeypatch.setattr(eng, "MAX_LEARN_SECONDS_PER_PASSAGE", 40)
+    monkeypatch.setattr(rules, "MAX_LEARN_SECONDS_PER_PASSAGE", 40)
     h = make_harness()
     await h.play(1, 120)
     # early lookup windows (ending 12, 18, 24 s) + learns at 30, 36 s; none after 40 s
@@ -538,7 +541,7 @@ async def test_learning_stops_after_cap(make_harness: Any, monkeypatch: Any) -> 
 
 async def test_a_known_end_lifts_the_learning_cap(make_harness: Any, monkeypatch: Any) -> None:
     """A long track with an exact start and a known length is learned until its end guard."""
-    monkeypatch.setattr(eng, "MAX_LEARN_SECONDS_PER_PASSAGE", 40)
+    monkeypatch.setattr(rules, "MAX_LEARN_SECONDS_PER_PASSAGE", 40)
     h = make_harness(durations={1: 100})
     await h.play(1, 120)
     seconds = {second for song, second in learned(h)[1]}
@@ -608,7 +611,7 @@ async def test_local_hit_also_stores_early_windows(make_harness: Any) -> None:
 
 
 async def test_early_windows_are_capped(make_harness: Any, monkeypatch: Any) -> None:
-    monkeypatch.setattr(eng, "MAX_EARLY_WINDOWS", 3)
+    monkeypatch.setattr(rules, "MAX_EARLY_WINDOWS", 3)
     h = make_harness(audd_script=[None, None])  # hit at 84 s after 13 lookups
     await h.play(1, 85)
     # 3 kept early windows + the AudD window itself
@@ -679,7 +682,7 @@ async def test_audd_hit_on_a_known_track_shows_the_stored_metadata(make_harness:
 async def test_abnormally_dense_windows_are_not_stored(
     make_harness: Any, monkeypatch: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(eng, "MAX_LANDMARKS_PER_REFERENCE", 5)  # the fake windows hold ~12
+    monkeypatch.setattr(rules, "MAX_LANDMARKS_PER_REFERENCE", 5)  # the fake windows hold ~12
     caplog.set_level(logging.WARNING)
     h = make_harness()
     await h.play(1, 60)
@@ -864,7 +867,7 @@ async def test_audd_is_postponed_only_for_a_promising_candidate(make_harness: An
     assert await h.engine._postpone_audd(passage)
     assert await h.engine._postpone_audd(passage)
     assert not await h.engine._postpone_audd(passage)  # at most MAX_AUDD_POSTPONES per passage
-    assert passage.audd_postponed == eng.MAX_AUDD_POSTPONES
+    assert passage.audd_postponed == rules.MAX_AUDD_POSTPONES
 
 
 async def test_audd_waits_for_the_ordinary_votes_of_a_cluster(make_harness: Any) -> None:
@@ -935,7 +938,7 @@ async def test_gapless_next_track_is_not_learned_under_the_previous_one(
     songs = {track: {song for song, _ in seconds} for track, seconds in learned(h).items()}
     assert songs == {1: {1}, 2: {2}}
     # learning of song 1 stopped TRACK_END_GUARD_SECONDS before its end
-    assert max(second for _, second in learned(h)[1]) < 60 - eng.TRACK_END_GUARD_SECONDS
+    assert max(second for _, second in learned(h)[1]) < 60 - rules.TRACK_END_GUARD_SECONDS
     assert len(messages(caplog, "Track boundary (no gap)")) == 2  # after song 1 and song 2
     assert messages(caplog, "Expected end of Artist 1 - Song 1 at 60s")
     # both plays are in the history (2026-12-17: one closed by a soft boundary was missing)
@@ -1255,14 +1258,14 @@ async def test_a_long_digital_silence_is_a_gap(make_harness: Any) -> None:
     """The source stopped sending audio: after the dropout limit the passage closes."""
     h = make_harness()
     await h.play(1, 30)  # identified at 24 s
-    await h.quiet(int(eng.RECONNECT_MAX_SECONDS) + 1, level=0)
+    await h.quiet(int(rules.RECONNECT_MAX_SECONDS) + 1, level=0)
     assert h.engine.passage is None
 
 
 async def test_digital_silence_closes_an_unidentified_passage_sooner(make_harness: Any) -> None:
     h = make_harness(audd_known=set())
     await h.play(1, 30)
-    await h.quiet(int(eng.DROPOUT_MAX_SECONDS) + 1, level=0)
+    await h.quiet(int(rules.DROPOUT_MAX_SECONDS) + 1, level=0)
     assert h.engine.passage is None
 
 
@@ -1329,7 +1332,7 @@ async def test_a_long_silence_withdraws_the_shown_track(make_harness: Any) -> No
     await h.play(1, 40)
     await h.quiet(GAP)
     assert h.cleared == 0  # a short gap between tracks keeps the title
-    await h.quiet(int(eng.WITHDRAW_AFTER_SILENCE_SECONDS))
+    await h.quiet(int(rules.WITHDRAW_AFTER_SILENCE_SECONDS))
     assert h.cleared == 1
     await h.quiet(60)
     assert h.cleared == 1  # withdrawn once
@@ -1876,7 +1879,7 @@ async def test_audd_sends_a_sample_with_holes_when_no_window_is_clean(
     caplog.set_level(logging.INFO)
     h = make_harness()
     await play_with_holes(h, 1, 40, holes=set(range(2, 40, 2)))
-    assert len(messages(caplog, "waiting for a clean window")) == eng.AUDD_MAX_HOLE_SKIPS
+    assert len(messages(caplog, "waiting for a clean window")) == rules.AUDD_MAX_HOLE_SKIPS
     assert messages(caplog, "no cleaner window, sending it anyway")
     assert len(h.audd_calls) == 1
     assert h.published[-1]["title"] == "Song 1"
@@ -1932,8 +1935,8 @@ async def test_a_big_cluster_needs_only_one_lookup(
 ) -> None:
     """Regression (Ink, 2026-11-22): 58 time-consistent votes waited a lookup for a low ratio."""
     caplog.set_level(logging.INFO)
-    monkeypatch.setattr(eng, "STRONG_VOTES", 1000)  # the single-window rule never fires here
-    monkeypatch.setattr(eng, "COHERENT_SINGLE_LOOKUP_VOTES", single)
+    monkeypatch.setattr(rules, "STRONG_VOTES", 1000)  # the single-window rule never fires here
+    monkeypatch.setattr(rules, "COHERENT_SINGLE_LOOKUP_VOTES", single)
     h = make_harness()
     await h.play(1, 60)
     await h.quiet(GAP)
@@ -1997,7 +2000,7 @@ async def test_plays_without_a_stored_song_start_keep_learning(make_harness: Any
 async def test_learning_known_parts_can_be_switched_back_on(
     make_harness: Any, monkeypatch: Any
 ) -> None:
-    monkeypatch.setattr(eng, "SKIP_LEARNED_PARTS", False)
+    monkeypatch.setattr(rules, "SKIP_LEARNED_PARTS", False)
     h = make_harness(durations={1: 120})
     _, _, third = await _three_plays(h)
     assert [p for _, p in h.references()].count(third) > 0
@@ -2007,8 +2010,8 @@ async def test_learning_known_parts_can_be_switched_back_on(
 
 
 def _early_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(eng, "EARLY_LOOKUP_FIRST_SECONDS", 4.0)
-    monkeypatch.setattr(eng, "EARLY_LOOKUP_INTERVAL_SECONDS", 4.0)
+    monkeypatch.setattr(rules, "EARLY_LOOKUP_FIRST_SECONDS", 4.0)
+    monkeypatch.setattr(rules, "EARLY_LOOKUP_INTERVAL_SECONDS", 4.0)
 
 
 async def test_early_lookups_recognize_a_known_track_before_12_seconds(
@@ -2058,7 +2061,7 @@ def test_early_lookups_are_on_by_default() -> None:
     from pathlib import Path  # noqa: PLC0415
 
     # read the shipped values from the source: the harness switches them off for the other tests
-    tree = ast.parse(Path(eng.__file__).read_text(encoding="utf-8"))
+    tree = ast.parse(Path(rules.__file__).read_text(encoding="utf-8"))
     shipped = {
         target.id: ast.literal_eval(node.value)
         for node in tree.body
@@ -2077,7 +2080,7 @@ def test_early_lookups_are_on_by_default() -> None:
 async def test_early_lookups_can_be_switched_off(
     make_harness: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(eng, "EARLY_LOOKUP_FIRST_SECONDS", float(eng.SAMPLE_SECONDS))
+    monkeypatch.setattr(rules, "EARLY_LOOKUP_FIRST_SECONDS", float(rules.SAMPLE_SECONDS))
     h = make_harness()
     await h.play(1, 11)
     assert h.windows == []
@@ -2085,7 +2088,7 @@ async def test_early_lookups_can_be_switched_off(
 
 def test_a_strong_window_needs_votes_from_several_moments(monkeypatch: pytest.MonkeyPatch) -> None:
     """7 votes from one 46 ms moment were one accidental resemblance (2026-11-27, Jim Croce)."""
-    monkeypatch.setattr(eng, "STRONG_MIN_MOMENTS", 2)
+    monkeypatch.setattr(rules, "STRONG_MIN_MOMENTS", 2)
     one_moment = QueryMatch(1, 1, "p" * 32, 7, 0, 7, 1.0, moments=1)
     assert MatchConfirmer().consider(one_moment) is Decision.PENDING  # still a candidate
     spread = QueryMatch(1, 1, "p" * 32, 7, 0, 7, 1.0, moments=4)
@@ -2104,7 +2107,7 @@ async def test_a_needle_drop_into_a_known_track_without_a_stored_start_asks_audd
     from vinyl_recognizer.database import SONG_STARTS  # noqa: PLC0415
 
     caplog.set_level(logging.INFO)
-    monkeypatch.setattr(eng, "POSITION_CHECK_DELAY_SECONDS", 24.0)
+    monkeypatch.setattr(rules, "POSITION_CHECK_DELAY_SECONDS", 24.0)
     first = make_harness(durations=LONG)
     await first.play(1, 200)  # learned from the start via AudD
     first.engine.close()
@@ -2130,7 +2133,7 @@ async def test_the_position_is_asked_once_then_stored_for_later_plays(
 ) -> None:
     from vinyl_recognizer.database import SONG_STARTS  # noqa: PLC0415
 
-    monkeypatch.setattr(eng, "POSITION_CHECK_DELAY_SECONDS", 24.0)
+    monkeypatch.setattr(rules, "POSITION_CHECK_DELAY_SECONDS", 24.0)
     first = make_harness(durations=LONG)
     await first.play(1, 200)
     first.engine.close()

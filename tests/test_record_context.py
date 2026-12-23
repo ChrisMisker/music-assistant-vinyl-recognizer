@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-import vinyl_recognizer.engine as eng
 from tests.conftest import Harness, metadata_for
 from vinyl_recognizer.collection import (
     CollectionStore,
@@ -21,7 +20,8 @@ from vinyl_recognizer.collection import (
     similar_title,
 )
 from vinyl_recognizer.database import FingerprintDatabase
-from vinyl_recognizer.engine import PREDICTED, same_audio_votes
+from vinyl_recognizer.engine import rules, same_audio_votes
+from vinyl_recognizer.engine.rules import PREDICTED
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -367,7 +367,7 @@ async def test_without_an_answer_a_second_play_alike_follows_the_record(
     make_harness: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No recognition answer: the same place, length and music twice follows Discogs' name."""
-    monkeypatch.setattr(eng, "UNCONFIRMED_DENSITY_DIVISOR", 1)  # one fake hash per second
+    monkeypatch.setattr(rules, "UNCONFIRMED_DENSITY_DIVISOR", 1)  # one fake hash per second
     caplog.set_level(logging.INFO)
     records = FakeRecords(RECORD)
     h = make_harness(audd_known={1}, durations={1: 60.0}, records=records)
@@ -394,7 +394,7 @@ async def test_without_an_answer_a_second_play_alike_follows_the_record(
 async def test_a_second_play_of_another_length_is_not_followed(
     make_harness: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(eng, "UNCONFIRMED_DENSITY_DIVISOR", 1)
+    monkeypatch.setattr(rules, "UNCONFIRMED_DENSITY_DIVISOR", 1)
     records = FakeRecords(RECORD)
     h = make_harness(audd_known={1}, durations={1: 60.0}, records=records)
     await h.play(1, 60)
@@ -413,7 +413,7 @@ async def test_a_second_play_of_another_length_is_not_followed(
 async def test_a_second_play_of_other_music_is_not_followed(
     make_harness: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(eng, "UNCONFIRMED_DENSITY_DIVISOR", 1)
+    monkeypatch.setattr(rules, "UNCONFIRMED_DENSITY_DIVISOR", 1)
     records = FakeRecords(RECORD)
     h = make_harness(audd_known={1}, durations={1: 60.0}, records=records)
     await h.play(1, 60)

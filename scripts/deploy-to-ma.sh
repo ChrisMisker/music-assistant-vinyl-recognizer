@@ -96,7 +96,7 @@ log "Compile + import check in the MA runtime"
 remote "$DOCKER exec -i '$MA_CONTAINER' '$CONTAINER_PY' -" <<PY
 import importlib, pathlib, py_compile, sys
 dest = pathlib.Path("$PROVIDER_DEST")
-for path in sorted(dest.glob("*.py")):
+for path in sorted(dest.rglob("*.py")):  # the engine package too
     py_compile.compile(str(path), doraise=True)
 mod = importlib.import_module("music_assistant.providers.$PACKAGE.provider")
 print(f"provider v{mod.VERSION} compiles and imports OK on Python {sys.version.split()[0]}")

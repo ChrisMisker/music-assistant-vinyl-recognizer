@@ -184,9 +184,9 @@ def run_case(
         db_path = tmp / "db.sqlite3"
         db_copies.restore(case.folder / f"{case.session}_db.sqlite3", db_path)
         if divisor:
-            from vinyl_recognizer import engine  # noqa: PLC0415
+            from vinyl_recognizer.engine import core  # noqa: PLC0415
 
-            vars(engine)["DENSITY_DIVISOR"] = divisor
+            vars(core)["DENSITY_DIVISOR"] = divisor
             _thin(db_path, divisor)
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)

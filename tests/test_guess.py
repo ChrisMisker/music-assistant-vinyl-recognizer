@@ -10,7 +10,7 @@ from tests.conftest import metadata_for
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.discogs import DiscogsError, DiscogsRelease, DiscogsTrack, SearchHit
-from vinyl_recognizer.engine import PREDICTED
+from vinyl_recognizer.engine.rules import PREDICTED
 from vinyl_recognizer.guess import (
     GUESS_MIN_SEARCH_INTERVAL_SECONDS,
     GUESS_SEQUENCE_GAP_SECONDS,

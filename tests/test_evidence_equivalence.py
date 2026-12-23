@@ -6,9 +6,8 @@ import random
 
 import pytest
 
-from vinyl_recognizer import engine as eng
 from vinyl_recognizer.database import MatchRow
-from vinyl_recognizer.engine import TimelineEvidence
+from vinyl_recognizer.engine import TimelineEvidence, rules
 from vinyl_recognizer.fingerprints import DENSITY_DIVISOR, density_subset
 
 
@@ -30,14 +29,14 @@ def _reference_clusters(
                     + (row.position - query_position) * evidence.frame_seconds
                     - start
                 )
-                shift_bin = round(shift / eng.COHERENCE_BIN_SECONDS)
+                shift_bin = round(shift / rules.COHERENCE_BIN_SECONDS)
                 play = bins.setdefault((row.track_id, row.passage_id), {})
                 play.setdefault(shift_bin, {}).setdefault(row.fingerprint_hash, set()).add(lookups)
     result: dict[tuple[int, str], dict[int, tuple[int, int, int, int]]] = {}
     for key, play in bins.items():
         for center in play:
             hashes: dict[str, set[int]] = {}
-            for index in range(center - eng.COHERENCE_BINS, center + eng.COHERENCE_BINS + 1):
+            for index in range(center - rules.COHERENCE_BINS, center + rules.COHERENCE_BINS + 1):
                 for fp_hash, seen in play.get(index, {}).items():
                     hashes.setdefault(fp_hash, set()).update(seen)
             result.setdefault(key, {})[center] = (
@@ -118,7 +117,7 @@ def test_incremental_best_equals_a_full_recount(seed: int) -> None:
                 lookups,
                 ordinary,
             )
-            assert got.shift_seconds == center * eng.COHERENCE_BIN_SECONDS
+            assert got.shift_seconds == center * rules.COHERENCE_BIN_SECONDS
             assert got.latest_votes == clusters[track, passage][center][2]
 
 

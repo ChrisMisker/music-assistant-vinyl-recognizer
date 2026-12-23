@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import importlib
 import importlib.util
 import io
 import logging
+import pkgutil
 import wave
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -25,7 +27,7 @@ import pytest
 from vinyl_recognizer import engine as eng
 from vinyl_recognizer import speed_calibration as calibration_module
 from vinyl_recognizer.database import FingerprintDatabase
-from vinyl_recognizer.engine import GapSettings, RecognitionEngine
+from vinyl_recognizer.engine import GapSettings, RecognitionEngine, rules
 from vinyl_recognizer.fingerprints import Fingerprints, PcmFormat
 from vinyl_recognizer.noise_floor import NoiseFloor
 from vinyl_recognizer.speed_calibration import SpeedCalibration
@@ -64,15 +66,22 @@ WINDOW_SIZED_WORK = (
 @pytest.fixture(autouse=True)
 def _window_work_stays_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail a test when the engine runs window-sized work on the event loop."""
+    modules = [
+        importlib.import_module(f"{eng.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(eng.__path__)
+    ]
     for name in WINDOW_SIZED_WORK:
-        original = getattr(eng, name)
+        users = [module for module in modules if hasattr(module, name)]
+        assert users, f"{name} is no longer used by the engine: remove it from WINDOW_SIZED_WORK"
+        original = getattr(users[0], name)
 
         def guarded(*args: Any, _original: Any = original, _name: str = name) -> Any:
             assert OFFLOADED.get(), f"{_name} ran on the event loop: use run_blocking"
             return _original(*args)
 
         guarded.__name__ = name
-        monkeypatch.setattr(eng, name, guarded)
+        for module in users:  # every engine module that calls it by its own binding
+            monkeypatch.setattr(module, name, guarded)
 
 
 @pytest.fixture(autouse=True)
@@ -84,7 +93,7 @@ def _no_pause_between_sweep_requests(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _first_lookup_at_12_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
     """Most tests time their steps from the first full window: early lookups (0.11) stay off."""
-    monkeypatch.setattr(eng, "EARLY_LOOKUP_FIRST_SECONDS", float(eng.SAMPLE_SECONDS))
+    monkeypatch.setattr(rules, "EARLY_LOOKUP_FIRST_SECONDS", float(rules.SAMPLE_SECONDS))
 
 
 def music(song: int, second: int) -> bytes:

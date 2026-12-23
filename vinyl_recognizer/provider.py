@@ -1,7 +1,7 @@
 """
 Music Assistant glue for Vinyl Recognizer.
 
-The recognition logic lives in engine.py (MA-independent). This module only maps MA's
+The recognition logic lives in the engine package (MA-independent). This module only maps MA's
 AudioAnalysisProvider lifecycle onto one RecognitionEngine per live analysis session and
 uses public MA APIs: MediaType.AUDIO_SOURCE, _run_offloaded and report_stream_metadata.
 """
@@ -41,7 +41,8 @@ from .collection import (
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
-from .engine import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER, GapSettings, RecognitionEngine
+from .engine import GapSettings, RecognitionEngine
+from .engine.rules import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
 from .guess import DiscogsFinder, MusicBrainzFinder, RecordGuesser
 from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
