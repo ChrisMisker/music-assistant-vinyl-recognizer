@@ -1269,7 +1269,7 @@ class Passage:
     length_trusted: bool = False  # the expected end comes from the record or a measured length
     length_checks: int = 0
     past_length: bool = False  # identified when already past its known length: check it
-    next_heard: str | None = None  # the next song's key, heard once by a length check
+    next_heard: dict[str, Any] | None = None  # the next song, heard once by a length check
     end_evidence: TimelineEvidence | None = None  # lookups after the implied end (local check)
     audd_hole_skips: int = 0  # AudD samples skipped in a row for stream holes
     identified_locally: bool = False  # by the stored plays, not by AudD
@@ -1363,6 +1363,15 @@ def _song_length(metadata: dict[str, Any], hit: dict[str, Any] | None = None) ->
 def _text(value: Any) -> str | None:
     """Return a non-empty string value, else None."""
     return value if isinstance(value, str) and value else None
+
+
+def _same_song(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Return whether two answers name the same song (the service varies the edition suffix)."""
+    if track_key(a) == track_key(b):
+        return True
+    return same_artist(str(a.get("artist") or ""), str(b.get("artist") or "")) and similar_title(
+        str(a.get("title") or ""), str(b.get("title") or "")
+    )
 
 
 def _measured(metadata: dict[str, Any] | None) -> bool:
@@ -2018,10 +2027,12 @@ class RecognitionEngine:
         )
         if new_start is None or not 0 < new_start < window_end:
             new_start = window_end - SAMPLE_SECONDS
-        if passage.next_heard != track_key(hit):
+        if passage.next_heard is None or not _same_song(passage.next_heard, hit):
             # one answer is not enough for a boundary without a gap (applause on a live record
-            # sounds like another track: Live In Paris 2026-12-22): the same name twice
-            passage.next_heard = track_key(hit)
+            # sounds like another track: Live In Paris 2026-12-22): the same song twice, under
+            # any of its names (Shazam alternates "I'm Your Man (Live)" and "... (Live in Paris,
+            # 1988)": Live In Paris 2026-12-23, compared exactly the check never ended)
+            passage.next_heard = hit
             passage.track_end_at = (
                 passage.seconds + LENGTH_CHECK_TAIL_SECONDS - TRACK_END_GUARD_SECONDS
             )

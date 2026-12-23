@@ -1683,6 +1683,23 @@ async def test_another_edits_timecode_is_kept_distrusted_after_the_end_check(
     assert "song_starts" not in (h.db.track_metadata(1) or {})
 
 
+async def test_the_next_song_counts_twice_under_two_of_its_names(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Live In Paris 2026-12-23: Shazam alternated two names of the next song; the check ended never."""
+    caplog.set_level(logging.INFO)
+    h = make_harness()
+    wrong = {**metadata_for(1), "audd_timecode": "07:00", "duration_seconds": 60}  # past its length
+    first = {**metadata_for(2), "title": "Song 2 (Live)", "audd_timecode": "00:50"}
+    second = {**metadata_for(2), "title": "Song 2 (Live in Paris, 1988)", "audd_timecode": "01:20"}
+    h.audd_script = [wrong, first, second]
+    await h.play(2, 120)
+    assert messages(caplog, "already playing longer than its known duration")
+    assert messages(caplog, "names Artist 2 - Song 2 (Live) once")
+    assert messages(caplog, "Artist 1 - Song 1 ended there")
+    assert h.published[-1]["title"].startswith("Song 2")
+
+
 async def test_two_agreeing_timecodes_of_another_edit_are_shown_until_the_end_check(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
