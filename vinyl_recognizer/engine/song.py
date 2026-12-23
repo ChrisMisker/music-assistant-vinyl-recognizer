@@ -6,10 +6,16 @@ Ladder (recognize, every lookup of an unidentified passage):
    cluster across lookups (TimelineEvidence, judge_timeline).
 2. a predicted track confirmed by the service (the Record part asks, check_prediction).
 3. the service (recognize_with_audd via Service.try_audd), postponed one lookup while a local
-   candidate is close (postpones_service). An answer that contradicts the record's prediction
-   (not on the side playing) is held until a second answer agrees (Record.holds_back).
+   candidate is close (postpones_service). An answer that contradicts what is expected is held
+   until a second answer names the same song (holds_back): the song before a quiet moment going
+   on (expect_same_song, until its expected end), or the record's prediction (an answer not on
+   the side playing, Record.contradicts).
 identify then makes it the passage's song: timing from the Timeline part, the report from the
 Play part, the record from the Record part.
+
+Expected: after a quiet moment (a gap of at most REJOIN_MAX_SILENCE_SECONDS) with at least
+EXPECT_SAME_SONG_MIN_LEFT_SECONDS of the song left, the song before it stays shown while the new
+passage is not identified (keeps_expected_shown) and one contradicting answer is held.
 
 Doubt: a name that came with an implausible position is checked once more (check_title); no
 answer keeps the doubt and asks again a few times (_title_check_unanswered); until it is
@@ -40,6 +46,7 @@ if TYPE_CHECKING:
     from ..database import LocalLookup
     from .core import RecognitionEngine
     from .passage import Passage
+    from .play import HeardPlay
 
 
 class Decision(StrEnum):
@@ -116,7 +123,8 @@ class SongPart(Part):
     """
     Song part: identifying the passage's song (see the module docstring).
 
-    Rule switches: postpone-service, title-check, title-unanswered.
+    Rule switches: postpone-service, title-check, title-unanswered, expected-needs-two,
+    expected-stays-shown.
     """
 
     def __init__(
@@ -297,9 +305,90 @@ class SongPart(Part):
             await self.speed.learn_speed(passage.audd_hit_speed_percent)
         if hit is None or not self.is_current(passage):
             return None
-        if await self.record.holds_back(passage, hit) or not self.is_current(passage):
-            return None  # one answer against the record's prediction: it stays shown
+        if await self.holds_back(passage, hit) or not self.is_current(passage):
+            return None  # one answer against what is expected: it stays shown
         return hit
+
+    def expect_same_song(self, passage: Passage) -> None:
+        """
+        Expect the song before a quiet moment to go on in passage (opened after a gap).
+
+        Only after at most REJOIN_MAX_SILENCE_SECONDS of silence and with at least
+        EXPECT_SAME_SONG_MIN_LEFT_SECONDS of its length left (every quiet moment in the recordings
+        had >= 35 s left; so had 6-7 % of the real ends, another edit's length: hence only one
+        answer is held, two answers or local evidence decide). Not when the record predicts a
+        track for the passage: the prediction is the expectation then.
+        """
+        heard = self.play.last_heard
+        if (
+            passage.prediction is not None
+            or heard is None
+            or heard.ends_at is None
+            or passage.opened_at - self.segment.last_close_at > rules.REJOIN_MAX_SILENCE_SECONDS
+            or heard.ends_at - passage.opened_at < rules.EXPECT_SAME_SONG_MIN_LEFT_SECONDS
+        ):
+            return
+        passage.expected = heard
+        self.logger.info(
+            "Passage %s: expecting %s to go on after a quiet moment (%.0fs of it left)",
+            passage.short_id,
+            describe(heard.metadata),
+            heard.ends_at - passage.opened_at,
+        )
+
+    def expects(self, passage: Passage) -> HeardPlay | None:
+        """Return the song expected to go on in passage, until its expected end."""
+        heard = passage.expected
+        if heard is None or heard.ends_at is None or self.engine.stream_seconds >= heard.ends_at:
+            return None
+        return heard
+
+    def contradicts_expected(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """Return whether a service answer names another song than the one expected to go on."""
+        heard = self.expects(passage)
+        if heard is None or same_song(hit, heard.metadata):
+            return False
+        self.logger.info(
+            "%s names %s while %s was expected to go on after a quiet moment: one answer does "
+            "not replace it; asking again (passage %s)",
+            self.service.service_name,
+            describe(hit),
+            describe(heard.metadata),
+            passage.short_id,
+        )
+        return True
+
+    def keeps_expected_shown(self, passage: Passage) -> bool:
+        """Return whether the song before the quiet moment stays shown (it is still expected)."""
+        heard = self.expects(passage)
+        return heard is not None and self.play.shown_passage_id == heard.passage_id
+
+    async def holds_back(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """
+        Return True when one service answer is not enough to name the passage: it contradicts.
+
+        It contradicts the song expected to go on after a quiet moment (contradicts_expected), or
+        the record's prediction (Record.contradicts: not on the side playing). A second answer
+        naming the same song is taken. A wrong answer from one sample is not rare (2026-12-23: a
+        bossa cover of Watermelon Sugar for Richard Kerr's Somewhere In The Night, a song no
+        service knows; Careless Whisper, B4, while side A of Live In Paris played).
+        """
+        held = passage.contradiction
+        if held is not None and same_song(hit, held):
+            self.logger.info(
+                "%s names %s a second time: taken (passage %s)",
+                self.service.service_name,
+                describe(hit),
+                passage.short_id,
+            )
+            return False
+        if not (
+            self.contradicts_expected(passage, hit) or await self.record.contradicts(passage, hit)
+        ):
+            return False
+        if self.is_current(passage):
+            passage.contradiction = hit
+        return True
 
     async def _judge_local(self, passage: Passage, local: LocalLookup) -> bool:
         """Apply the acceptance rules; return True if the passage got identified."""
@@ -520,6 +609,8 @@ class SongPart(Part):
         """Stop showing an earlier passage's track once this passage is clearly something else."""
         if self.play.shown_passage_id is None or self.play.shown_passage_id == passage.id:
             return
+        if self.keeps_expected_shown(passage):
+            return  # the song before the quiet moment is expected to go on
         self.play.withdraw_shown_track(f"passage {passage.short_id} is not identified yet")
 
     def title_check_due(self, passage: Passage) -> bool:

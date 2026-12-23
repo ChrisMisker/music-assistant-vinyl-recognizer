@@ -10,7 +10,8 @@ that answers:
 1. the same song going on across a soft boundary (join_after_soft_boundary).
 2. the same song after a quiet moment, at the same song position (continues_play,
    _join_last_entry).
-note_closed remembers the closed play that the next passage is judged against.
+note_closed remembers the closed play that the next passage is judged against (last_heard: the
+song Song expects to go on after a quiet moment).
 """
 
 from __future__ import annotations
@@ -55,6 +56,16 @@ class ClosedPlay:
     closed_at: float  # passage seconds at the soft boundary
 
 
+@dataclass(frozen=True)
+class HeardPlay:
+    """The identified play that closed at the last gap: a part after a quiet moment may go on with it."""
+
+    passage_id: str
+    track_id: int
+    metadata: dict[str, Any]
+    ends_at: float | None  # stream seconds of its expected end (None: no length known)
+
+
 class PlayPart(Part):
     """
     Play part: Now Playing and the Played page (see the module docstring).
@@ -81,6 +92,9 @@ class PlayPart(Part):
         # the last play: (track id, stream seconds its first part opened, song start exact?);
         # a part after a quiet moment is judged against it (_continues_play)
         self.last_chain: tuple[int, float, bool] | None = None
+        # the last identified play closed at a gap, with its expected end: Song expects it to go
+        # on after a quiet moment (Song.expect_same_song)
+        self.last_heard: HeardPlay | None = None
         self.shown_passage_id: str | None = None  # passage whose track MA shows
         self.publish_to_ma = publish
         self.last_report: dict[str, Any] | None = None
@@ -207,7 +221,16 @@ class PlayPart(Part):
         if not at_gap:
             self.last_doubted = None
             self.last_chain = None
+            self.last_heard = None
             return
+        if passage.track_id is not None and passage.metadata is not None:
+            # an unidentified part (a quiet stretch) keeps the play before it, as last_play
+            self.last_heard = HeardPlay(
+                passage.id,
+                passage.track_id,
+                passage.metadata,
+                None if passage.track_end_at is None else passage.opened_at + passage.track_end_at,
+            )
         self.last_doubted = (
             (passage.track_id, passage.opened_at + passage.doubted_start)
             if passage.track_id is not None

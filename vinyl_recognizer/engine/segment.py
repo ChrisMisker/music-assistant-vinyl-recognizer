@@ -127,7 +127,7 @@ class SegmentPart(Part):
     """
     Segment part: opening and closing passages (see the module docstring).
 
-    Rule switches: soft-boundary, length-check, end-check, local-end-check, past-record-length.
+    Rule switches: soft-boundary, length-check, end-check, local-end-check.
     """
 
     def __init__(
@@ -150,7 +150,7 @@ class SegmentPart(Part):
         self.timed = timed
 
     def resume(self, level: float) -> None:
-        """Open a passage after a real gap; show the track the record predicts, if any."""
+        """Open a passage after a real gap: the record's predicted track, or the same song going on."""
         resumed = self.open_passage(f"audio resumed at {level:.1f} dBFS")
         resumed.after_gap = True
         resumed.opens_side = (
@@ -165,6 +165,7 @@ class SegmentPart(Part):
                 resumed.intro_seconds,
             )
         self.record.apply_waiting_prediction(resumed)
+        self.song.expect_same_song(resumed)
 
     def gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
         """Update the gap detector, treating a short run of digital zeros as a dropout."""

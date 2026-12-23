@@ -18,7 +18,7 @@ from .song import MatchConfirmer
 if TYPE_CHECKING:
     from ..collection import CollectionTrack
     from ..fingerprints import Fingerprints
-    from .play import ClosedPlay
+    from .play import ClosedPlay, HeardPlay
 
 
 @dataclass(eq=False)
@@ -57,6 +57,11 @@ class Passage:
     # gap's length is measured from it, not from this part's own local position
     play_song_start_at: float | None = None
     identified_locally: bool = False  # by the stored plays, not by AudD
+    # the song expected to go on after a quiet moment (until its expected end)
+    expected: HeardPlay | None = None
+    # a service answer against the expectation or the prediction, held until a second answer
+    # names the same song
+    contradiction: dict[str, Any] | None = None
     # -- Timeline: song start, length, expected end --
     # passage time at which the identified song started (may be negative) and should end
     song_start_at: float | None = None
@@ -84,8 +89,6 @@ class Passage:
     verify_sample: tuple[float, bytes] | None = None
     prediction_checked: bool = False  # the service was asked once about the prediction
     prediction_checks: int = 0  # how often (no answer: ask again, Shazam is free)
-    # a service answer against the prediction, held until a second answer names the same song
-    contradiction: dict[str, Any] | None = None
     # -- Play: what Music Assistant shows, the play history --
     # a part of an earlier play (the same song after a quiet moment): that play's passage id,
     # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)

@@ -39,7 +39,7 @@ from ..recognition import NoMatch
 from . import rules
 from .base import Part
 from .evidence import same_audio_votes
-from .names import describe, same_song
+from .names import describe
 from .service import ServiceFailed
 from .timeline import LENGTH_RECORD, TrackLength, length_measured, positive_number
 
@@ -80,7 +80,7 @@ class RecordPart(Part):
     Record part: record, side, track and prediction (see the module docstring).
 
     Rule switches: check-prediction, record-context-at-gap, side-end, compare-last-play, neighbour-confirm,
-    misnamed-before.
+    misnamed-before, contradiction-needs-two, past-record-length.
     """
 
     def __init__(
@@ -269,33 +269,19 @@ class RecordPart(Part):
             shown["artwork"] = track.cover_url
         return shown
 
-    async def holds_back(self, passage: Passage, hit: dict[str, Any]) -> bool:
+    async def contradicts(self, passage: Passage, hit: dict[str, Any]) -> bool:
         """
-        Return True when one service answer is not enough to replace the passage's prediction.
+        Return whether a service answer contradicts the passage's prediction.
 
         An answer that names a song not on the side being played (not on the record, or on
-        another side) contradicts the record: it needs a second answer naming the same song.
-        Until then the prediction stays shown and the service is asked again (check_prediction).
-        A wrong answer from one sample is not rare (2026-12-23: a bossa cover of Watermelon
-        Sugar for Richard Kerr's Somewhere In The Night, a song no service knows; Careless
-        Whisper, B4, while side A of Live In Paris played). The predicted track itself, or
-        another track of its side (a skipped track), is taken at once, as before; so is any
-        answer while the record was only guessed.
+        another side) contradicts the record: Song.holds_back then waits for a second answer
+        naming the same song, while the prediction stays shown and the service is asked again
+        (check_prediction). The predicted track itself, or another track of its side (a skipped
+        track), does not; nor does any answer while the record was only guessed.
         """
         predicted, records = passage.prediction, self.collection
         if predicted is None or records is None or predicted.guessed:
             return False  # a guessed record may be the wrong one: the answer may be right
-        held = passage.contradiction
-        if held is not None and same_song(hit, held):
-            self.logger.info(
-                "RECORD CONTEXT: %s names %s a second time: not %s %s (passage %s)",
-                self.service.service_name,
-                describe(hit),
-                predicted.position,
-                predicted.title,
-                passage.short_id,
-            )
-            return False
         # found on the record as attach_record finds it: by name, else by a similar title
         title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
         found = [
@@ -311,7 +297,6 @@ class RecordPart(Part):
             return True  # moved on: the answer is for nothing now
         if any(track.side == predicted.side for track in found):
             return False  # the predicted track, or another track of the side playing
-        passage.contradiction = hit
         self.logger.info(
             "RECORD CONTEXT: %s names %s, which is not on side %s of %s: one answer does not "
             "replace the predicted %s %s; asking again (passage %s)",
