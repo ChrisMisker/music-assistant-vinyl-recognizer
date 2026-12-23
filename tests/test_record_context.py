@@ -1009,3 +1009,39 @@ async def test_a_length_from_apple_keeps_the_records_names(
     engine = h.engine
     engine.play.reshow(engine.passage, {**engine.passage.metadata, "album": "Some Compilation"})
     assert h.published[-1]["album"] == "The Record"
+
+
+async def test_a_new_session_carries_on_the_record_in_context(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Live In Paris, 2026-11-19: the source's next session minutes later plays the same record."""
+    await _linked_to_record_7(make_harness)
+    caplog.set_level(logging.INFO)
+    records = FakeRecords([*RECORD, *DEFINITIVE])
+    records.plays = {7: 1, 8: 3}
+    first = make_harness(audd_known={3}, durations={3: 30.0}, records=records)
+    await first.play(3, 30)  # A3: only on record 7, which is now in context
+    await first.quiet(GAP)
+    handover = first.engine.close()
+    second = make_harness(audd_known=set(), records=records, handover=handover, now=first.now + 90)
+    await second.play(2, 20, start=20)  # a needle drop into song 2: on record 7 and on Definitive
+    assert any("of the previous session is in context" in r.getMessage() for r in caplog.records)
+    assert second.published[-1]["album"] == "The Record"  # not Definitive, played most
+
+
+async def test_a_new_session_long_after_the_previous_one_has_no_record_in_context(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _linked_to_record_7(make_harness)
+    caplog.set_level(logging.INFO)
+    records = FakeRecords([*RECORD, *DEFINITIVE])
+    records.plays = {7: 1, 8: 3}
+    first = make_harness(audd_known={3}, durations={3: 30.0}, records=records)
+    await first.play(3, 30)
+    await first.quiet(GAP)
+    handover = first.engine.close()
+    later = first.now + rules.RECORD_HANDOVER_MAX_SECONDS + 60
+    second = make_harness(audd_known=set(), records=records, handover=handover, now=later)
+    await second.play(2, 20, start=20)
+    assert not any("of the previous session" in r.getMessage() for r in caplog.records)
+    assert second.published[-1]["album"] == "Definitive"

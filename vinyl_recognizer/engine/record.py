@@ -11,7 +11,8 @@ Only with a collection (Discogs or own records).
    (_confirm_by_neighbour) > the side ended after it (_confirm_at_side_end).
 4. drop the prediction: it runs past its record length (past_record_length), another song is
    identified (Song; an answer naming a song not on the side playing needs a second agreeing
-   answer first: holds_back), the side ended (at_side_end).
+   answer first: contradicts, Song.holds_back), the side ended (at_side_end).
+6. a new session of the same source carries on the record in context (hand_over, take_over).
 5. correct names afterwards: a misnamed track before a recognized one (_misnamed_before), a
    second play compared with the last (_compare_with_last_play).
 """
@@ -47,6 +48,14 @@ if TYPE_CHECKING:
     from ..collection import CollectionTrack, RecordSource
     from .core import RecognitionEngine
     from .passage import Passage
+
+
+@dataclass(frozen=True)
+class RecordHandover:
+    """The record in context at the end of a session, for the next session of the source."""
+
+    release_id: int
+    side_tracks: tuple[CollectionTrack, ...]  # what the last passage could be (play order)
 
 
 @dataclass(frozen=True)
@@ -106,6 +115,30 @@ class RecordPart(Part):
         self.awaiting_neighbour: AwaitingNeighbour | None = None
         self.last_track_checked: AwaitingNeighbour | None = None  # checked at the shorter silence
         self.recent_plays: deque[RecentPlay] = deque(maxlen=rules.RECENT_PLAYS_LOOKED_BACK)
+
+    def hand_over(self) -> RecordHandover | None:
+        """Return the record in context for the next session of the same source, if any."""
+        if self.record_release is None:
+            return None
+        return RecordHandover(self.record_release, self.previous_record_tracks)
+
+    def take_over(self, handed: RecordHandover, silent_for: float) -> None:
+        """
+        Carry on the record of the source's previous session, silent_for seconds later.
+
+        As within a session: the record stays in context (RECORD_HANDOVER_MAX_SECONDS at most),
+        the play order only while the side has not ended (RECORD_SIDE_END_SILENCE_SECONDS).
+        """
+        if silent_for > rules.RECORD_HANDOVER_MAX_SECONDS:
+            return
+        self.record_release = handed.release_id
+        if silent_for < rules.RECORD_SIDE_END_SILENCE_SECONDS:
+            self.previous_record_tracks = handed.side_tracks
+        self.logger.info(
+            "RECORD CONTEXT: record %s of the previous session is in context (%.0fs ago)",
+            handed.release_id,
+            silent_for,
+        )
 
     def _side_ended(self) -> bool:
         """Return whether the silence so far is long enough to end the side."""

@@ -27,7 +27,7 @@ import pytest
 from vinyl_recognizer import engine as eng
 from vinyl_recognizer import speed_calibration as calibration_module
 from vinyl_recognizer.database import FingerprintDatabase
-from vinyl_recognizer.engine import GapSettings, RecognitionEngine, rules
+from vinyl_recognizer.engine import GapSettings, Handover, RecognitionEngine, rules
 from vinyl_recognizer.fingerprints import Fingerprints, PcmFormat
 from vinyl_recognizer.noise_floor import NoiseFloor
 from vinyl_recognizer.speed_calibration import SpeedCalibration
@@ -170,6 +170,7 @@ class Harness:
     apple_ids: dict[int, str] = field(default_factory=dict)
     catalogue: dict[str, float | None] | None = None
     catalogue_calls: list[str] = field(default_factory=list)
+    handover: Handover | None = None  # from the source's previous session (engine.close())
     engine: RecognitionEngine = field(init=False)
 
     def build(self, logger: logging.Logger) -> Harness:
@@ -198,6 +199,7 @@ class Harness:
             play_log=self.plays.append,
             check_predictions=self.check_predictions,
             catalogue_length=self._catalogue_length if self.catalogue is not None else None,
+            handover=self.handover,
         )
         return self
 

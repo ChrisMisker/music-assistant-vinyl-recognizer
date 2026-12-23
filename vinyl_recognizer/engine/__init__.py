@@ -15,7 +15,7 @@ Modules (each opens with the question its part answers):
 The names below are the engine's public face, used by the provider, the scripts and the tests.
 """
 
-from .core import RecognitionEngine
+from .core import Handover, RecognitionEngine
 from .evidence import TimelineEvidence, coherent_votes_required, same_audio_votes
 from .passage import Passage
 from .segment import GapDetector, GapEvent, GapSettings
@@ -26,6 +26,7 @@ __all__ = [
     "GapDetector",
     "GapEvent",
     "GapSettings",
+    "Handover",
     "MatchConfirmer",
     "Passage",
     "RecognitionEngine",

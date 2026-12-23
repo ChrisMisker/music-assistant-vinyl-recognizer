@@ -34,6 +34,7 @@ import tempfile
 import time
 import wave
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from pathlib import Path
@@ -47,7 +48,7 @@ import db_copies
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.discogs import DiscogsRelease, DiscogsTrack, parse_duration, side_of
-from vinyl_recognizer.engine import GapSettings, RecognitionEngine
+from vinyl_recognizer.engine import GapSettings, Handover, RecognitionEngine
 from vinyl_recognizer.fingerprints import PcmFormat, fingerprint_window
 from vinyl_recognizer.noise_floor import MIN_RUNS, NoiseFloor
 
@@ -250,7 +251,9 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     *,
     collection: Path | None = None,
     service: Any = None,
-) -> None:
+    previous: tuple[Handover, datetime] | None = None,
+) -> tuple[Handover, datetime]:
+    """Replay one recording session; return what it hands the next one over, and its end."""
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
     if collection is not None:
         store = await asyncio.to_thread(load_collection, db, collection)
@@ -263,6 +266,8 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     fmt = PcmFormat(rate, channels, 2, "s16le")
     start = datetime.strptime(files[0].name[:15], "%Y%m%d-%H%M%S")  # noqa: DTZ007
     clock.now = start
+    if (handover := _handover_at(previous, start)) is not None:
+        options = {**options, "handover": handover}
 
     async def fingerprint(pcm: bytes, divisor: int) -> dict[str, list[int]]:
         return await asyncio.to_thread(fingerprint_window, pcm, fmt, divisor)
@@ -293,15 +298,32 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
             for task in (engine.task, engine.side_task):
                 if task is not None and not task.done():
                     await task
-    # bookkeeping of the last closed passage (e.g. a record-context check) finishes, as live
+    await _drain(engine)
+    handover = engine.close()
+    if service is not None:
+        await service.close()  # its HTTP session belongs to this event loop
+    return handover, clock.now
+
+
+async def _drain(engine: RecognitionEngine) -> None:
+    """Let the bookkeeping of the last closed passage (e.g. a record-context check) finish."""
     while engine.background:
         await asyncio.gather(*list(engine.background), return_exceptions=True)
         # a task that just finished leaves the set in a done callback: give the loop a turn, or
         # this spins forever when gather is already done (2026-12-10: a regression hung 45 min)
         await asyncio.sleep(0)
-    engine.close()
-    if service is not None:
-        await service.close()  # its HTTP session belongs to this event loop
+
+
+def _handover_at(previous: tuple[Handover, datetime] | None, start: datetime) -> Handover | None:
+    """
+    Return the previous session's handover as the provider would give it at start, or None.
+
+    The previous session of the folder ended some seconds before this one began; the engine
+    measures that age on its own wall clock, so the handover's end moves to now - that gap.
+    """
+    if previous is None or (gap := (start - previous[1]).total_seconds()) < 0:
+        return None
+    return replace(previous[0], ended_wall=time.time() - gap)
 
 
 def _shazam_options(options: dict[str, Any], service: Any) -> dict[str, Any]:
@@ -490,6 +512,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     began = time.monotonic()
     service = _service(args)
+    previous: tuple[Handover, datetime] | None = None
     with tempfile.TemporaryDirectory() as tmp:
         for started, group in groupby(files, key=lambda p: p.name[:15]):
             group_files = list(group)
@@ -513,7 +536,7 @@ def main() -> None:
                     )
             oracle = _oracle(args.oracle, args.folder, started)
             options = _engine_options(args, noise_floor, service)
-            asyncio.run(
+            previous = asyncio.run(
                 _replay(
                     group_files,
                     FingerprintDatabase(db_path),
@@ -522,6 +545,7 @@ def main() -> None:
                     options,
                     collection=args.collection,
                     service=service,
+                    previous=previous,
                 )
             )
     lines = stream.lines

@@ -186,6 +186,11 @@ SERVICE_LENGTH_SHORTER_FRACTION = 0.15
 # between two tracks of one side 160 of 896 live silences were 12 s or longer (I Write The Songs:
 # 14 s before C5, so C5 was not predicted); a recording splits at 30 s, a side change.
 RECORD_SIDE_END_SILENCE_SECONDS = 30.0
+# A new session of the same source (a player switch restarts the analysis session; so does the
+# source going idle and back) carries on the record in context when the previous session ended at
+# most this long ago (Live In Paris, 2026-11-19: side A played again 3.5 min after the previous
+# session ended; within one session the record stays in context through any silence).
+RECORD_HANDOVER_MAX_SECONDS = 600.0
 # ... but after the last track of a side (as the record says) this much silence already confirms
 # it: the turntable may be stopped soon after it (12 s, the side end until 2026-12-10)
 RECORD_LAST_TRACK_SILENCE_SECONDS = 12.0

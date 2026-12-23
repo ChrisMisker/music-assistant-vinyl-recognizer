@@ -41,7 +41,7 @@ from .collection import (
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
-from .engine import GapSettings, RecognitionEngine
+from .engine import GapSettings, Handover, RecognitionEngine
 from .engine.rules import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
 from .guess import DiscogsFinder, MusicBrainzFinder, RecordGuesser
@@ -195,6 +195,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._calibration_lock = asyncio.Lock()
         self._noise_floor_lock = asyncio.Lock()
         self._calibration_keys: dict[str, str] = {}  # session id -> calibration key
+        # calibration key (the source) -> what its last session left for the next (Handover)
+        self._handovers: dict[str, Handover] = {}
         self._recorders: dict[str, tuple[InputRecorder, asyncio.Lock]] = {}
         self._session_logs: dict[str, SessionLog] = {}
         # sessions whose recording was split at a long silence, and their PCM format
@@ -899,6 +901,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             catalogue_length=self._shazam.apple_length
             if self._use_shazam() and self._shazam is not None
             else None,
+            handover=self._handovers.pop(calibration_key, None),
         )
         self._source_names[session_id] = await self._source_name(streamdetails)
         watch_only = await asyncio.to_thread((self._storage_dir() / WATCH_ONLY_FLAG).exists)
@@ -1332,9 +1335,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     async def cancel(self, session_id: str) -> None:
         """End a live session and drop its in-memory state (the DB is untouched)."""
         self._placeholders.pop(session_id, None)
-        self._calibration_keys.pop(session_id, None)
+        key = self._calibration_keys.pop(session_id, None)
         if (engine := self._engines.pop(session_id, None)) is not None:
-            engine.close()
+            handover = engine.close()
+            if key is not None:
+                self._handovers[key] = handover  # a player switch starts a new session
             self.logger.info("Analysis ended: session=%s", session_id)
         self._source_names.pop(session_id, None)
         if not self._engines:

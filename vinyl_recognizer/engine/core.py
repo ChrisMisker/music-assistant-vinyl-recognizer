@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ..fingerprints import PANAKO_FRAME_SECONDS, Fingerprints, PcmFormat, pcm_dbfs
@@ -51,6 +52,24 @@ if TYPE_CHECKING:
     from ..noise_floor import NoiseFloor
     from ..recognition import NoMatch
     from .passage import Passage
+    from .play import PlayHandover
+    from .record import RecordHandover
+
+
+@dataclass(frozen=True)
+class Handover:
+    """
+    What a session's engine leaves for the next session of the same source.
+
+    A player switch restarts Music Assistant's analysis session, mid-song (Lover's Cross,
+    2026-12-21); a source going idle and back starts a new one between sides (Live In Paris,
+    2026-11-19). Each part hands over its own state and takes it back (hand_over, take_over).
+    """
+
+    ended_wall: float  # wall clock when the session ended
+    silent_for: float  # seconds of silence before it ended (0: inside a passage)
+    record: RecordHandover | None
+    play: PlayHandover
 
 
 class _ServiceNamed(logging.LoggerAdapter):  # type: ignore[type-arg]
@@ -118,9 +137,13 @@ class RecognitionEngine:
         play_log: Callable[[PlayRecord | PlayUpdate], None] | None = None,
         check_predictions: bool = False,
         catalogue_length: Callable[[str], Awaitable[float | None]] | None = None,
+        handover: Handover | None = None,
     ) -> None:
         """
         Create the engine; the stream starts inside a passage.
+
+        With handover (from the source's previous session, Handover) the record in context and
+        the last play are carried on.
 
         With speed_calibration the AudD speed is learned (see speed_calibration.py) and
         audd_speed_percent is ignored; without it audd_speed_percent is the fixed correction.
@@ -179,9 +202,16 @@ class RecognitionEngine:
             save_calibration=save_calibration,
         )
         self.passage: Passage | None = None
+        silent_for = None
+        if handover is not None:
+            age = max(0.0, clock() - handover.ended_wall)
+            silent_for = handover.silent_for + age
+            if handover.record is not None:
+                self.record.take_over(handover.record, silent_for)
+            self.play.take_over(handover.play, age)
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
-        self.segment.open_passage("stream started").opens_side = True
+        self.segment.start_stream(silent_for)
 
     def feed(self, chunk: bytes) -> None:
         """Process one PCM chunk. Never blocks; heavy work runs in a task."""
@@ -220,17 +250,20 @@ class RecognitionEngine:
         self.passage.append(chunk, chunk_seconds)
         self._schedule(self.passage)
 
-    def close(self) -> None:
-        """Stop the stream and cancel in-flight work."""
+    def close(self) -> Handover:
+        """Stop the stream and cancel in-flight work; return what the next session carries on."""
+        silent_for = self.segment.end_stream()
         if self.passage is not None:
             self.play.log_play(self.passage)
             self.record.merge_into_record_name(self.passage)
+            self.play.note_closed(self.passage, at_gap=True)  # as if a gap closed it now
         self.timeline.commit_pending_length()
         self.stopped = True
         self.passage = None
         for task in (self.task, self.side_task):
             if task is not None and not task.done():
                 task.cancel()
+        return Handover(self.clock(), silent_for, self.record.hand_over(), self.play.hand_over())
 
     def records_changed(self) -> None:
         """

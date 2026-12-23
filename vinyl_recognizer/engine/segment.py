@@ -149,9 +149,23 @@ class SegmentPart(Part):
         self.dropout_seconds = 0.0  # digital zeros so far (a dropout, until it is long enough)
         self.timed = timed
 
-    def resume(self, level: float) -> None:
+    def start_stream(self, silent_for: float | None) -> None:
+        """
+        Open the stream's first passage; the stream starts inside it.
+
+        silent_for: how long ago the source's previous session ended (and was silent before
+        that), if it handed over. Within REJOIN_MAX_SILENCE_SECONDS the passage opens as after a
+        quiet moment (a player switch mid-song); otherwise it opens a side, as any stream start.
+        """
+        if silent_for is None or silent_for > rules.REJOIN_MAX_SILENCE_SECONDS:
+            self.open_passage("stream started").opens_side = True
+            return
+        self.last_close_at = self.engine.stream_seconds - silent_for
+        self.resume(reason=f"stream started {silent_for:.0f}s after the source's previous session")
+
+    def resume(self, level: float = 0.0, *, reason: str | None = None) -> None:
         """Open a passage after a real gap: the record's predicted track, or the same song going on."""
-        resumed = self.open_passage(f"audio resumed at {level:.1f} dBFS")
+        resumed = self.open_passage(reason or f"audio resumed at {level:.1f} dBFS")
         resumed.after_gap = True
         resumed.opens_side = (
             resumed.opened_at - self.last_close_at
@@ -166,6 +180,12 @@ class SegmentPart(Part):
             )
         self.record.apply_waiting_prediction(resumed)
         self.song.expect_same_song(resumed)
+
+    def end_stream(self) -> float:
+        """Note the stream's end; return how long it was silent before (0 inside a passage)."""
+        if self.engine.passage is not None:
+            self.last_close_at = self.engine.stream_seconds
+        return self.engine.stream_seconds - self.last_close_at
 
     def gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
         """Update the gap detector, treating a short run of digital zeros as a dropout."""
