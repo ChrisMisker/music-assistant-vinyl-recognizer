@@ -469,7 +469,7 @@ class SongPart(Part):
             passage.prediction = None
             passage.contradicted = predicted
             passage.verify_sample = None
-            passage.track_end_at = None  # the predicted track's end, not this one's
+            self.timeline.forget_end(passage)  # the predicted track's end, not this one's
             self.logger.info(
                 "RECORD CONTEXT: %s %s - %s was predicted; %s identified %s (passage %s)",
                 predicted.position,
@@ -502,7 +502,7 @@ class SongPart(Part):
         if via == "local" and duration is None:
             self.timeline.ask_length(passage, metadata)
         self.timeline.set_track_timing(passage, song_start_at, duration)
-        passage.song_start_exact = song_start_exact and song_start_at is not None
+        self.timeline.set_start_exact(passage, song_start_exact and song_start_at is not None)
         if (
             via == "local"
             and not passage.song_start_exact
@@ -589,7 +589,7 @@ class SongPart(Part):
             moved,
             passage.short_id,
         )
-        passage.track_end_at = None
+        self.timeline.forget_end(passage)
         passage.settled = False
         passage.learning_capped = False
         self.identify(

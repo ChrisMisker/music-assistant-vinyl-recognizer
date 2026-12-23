@@ -324,7 +324,7 @@ class SegmentPart(Part):
         predicted, passage.prediction = passage.prediction, None
         passage.record_tracks = ()
         passage.verify_sample = None
-        passage.track_end_at = None
+        self.timeline.forget_end(passage)
         passage.next_audd_at = min(passage.next_audd_at, passage.seconds)
         self.logger.info(
             "RECORD CONTEXT: predicted %s %s - %s is still playing after %.0fs, longer than on "
@@ -359,7 +359,7 @@ class SegmentPart(Part):
         if self.service.audd_wait_reason(passage) is not None:
             return True  # busy, spacing or backoff: try again on a later chunk
         passage.length_checks += 1
-        passage.track_end_at += rules.LENGTH_CHECK_AGAIN_SECONDS
+        self.timeline.postpone_end(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
         self.engine.start(self._check_length_end(passage, bytes(passage.pcm), passage.seconds))
         return True
 
@@ -400,11 +400,7 @@ class SegmentPart(Part):
                 and start + timecode * self.speed.passage_factor(passage) <= known_end + 3
             ):
                 # the sample still held this song's own last seconds (a gapless crossfade)
-                passage.track_end_at = (
-                    passage.seconds
-                    + rules.LENGTH_CHECK_TAIL_SECONDS
-                    - rules.TRACK_END_GUARD_SECONDS
-                )
+                self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_TAIL_SECONDS)
                 self.logger.info(
                     "%s heard at %.0fs, within its length: its tail; asking again in %.0fs "
                     "(passage %s)",
@@ -423,7 +419,7 @@ class SegmentPart(Part):
             # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
             # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
             passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
-            passage.track_end_at = None
+            self.timeline.forget_end(passage)
             passage.learning_capped = False  # learn the rest of the longer edit
             return
         timecode = hit_timecode(hit)
@@ -436,9 +432,7 @@ class SegmentPart(Part):
             # any of its names (Shazam alternates "I'm Your Man (Live)" and "... (Live in Paris,
             # 1988)": Live In Paris 2026-12-23, compared exactly the check never ended)
             passage.next_heard = hit
-            passage.track_end_at = (
-                passage.seconds + rules.LENGTH_CHECK_TAIL_SECONDS - rules.TRACK_END_GUARD_SECONDS
-            )
+            self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_TAIL_SECONDS)
             self.logger.info(
                 "%s names %s once: asking again in %.0fs before ending %s (passage %s)",
                 self.service.service_name,
@@ -459,7 +453,7 @@ class SegmentPart(Part):
             describe(old_metadata),
             passage.short_id,
         )
-        passage.track_end_at = new_start
+        self.timeline.end_at(passage, new_start)
         await self._open_next_song(
             passage,
             new_id,
@@ -560,9 +554,7 @@ class SegmentPart(Part):
                 passage.short_id,
             )
             if passage.start_agreed:  # timed by two answers of another edit: back to start 0
-                passage.start_agreed = False
-                passage.track_end_at = None
-                self.timeline.set_track_timing(passage, 0.0, song_length(old_metadata))
+                self.timeline.distrust_agreed_start(passage, old_metadata)
                 self.play.publish(self.play.report(passage, old_metadata))
             return
         # another song at the implied end: close the needle-drop play there
@@ -609,8 +601,8 @@ class SegmentPart(Part):
         if doubted is None:
             return
         # the first timecode was right: this play started there
-        passage.song_start_at, passage.song_start_exact = doubted, True
-        passage.track_end_at = new_start
+        self.timeline.start_known(passage, doubted)
+        self.timeline.end_at(passage, new_start)
         await self.memory.settle(passage)
         if not self.is_current(passage):
             return

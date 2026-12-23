@@ -177,7 +177,7 @@ class TimelinePart(Part):
             -passage.doubted_start,
             passage.short_id,
         )
-        passage.song_start_at, passage.song_start_exact = passage.doubted_start, True
+        self.start_known(passage, passage.doubted_start)
         passage.end_check_at = None
         self.in_background(self.memory.settle(passage))
 
@@ -462,6 +462,37 @@ class TimelinePart(Part):
             self.logger.info("Track %d: observed length %.0fs adopted", track_id, adopted)
         else:
             self.logger.info("Track %d: observed length %.0fs noted", track_id, seconds)
+
+    def end_at(self, passage: Passage, seconds: float) -> None:
+        """Let the play end at seconds (passage time): the gapless guard ends it there."""
+        passage.track_end_at = seconds
+
+    def forget_end(self, passage: Passage) -> None:
+        """Drop the expected end: no end guard until a new length sets one."""
+        passage.track_end_at = None
+
+    def check_end_again_in(self, passage: Passage, seconds: float) -> None:
+        """Move the expected end so the end guard asks again after seconds."""
+        passage.track_end_at = passage.seconds + seconds - rules.TRACK_END_GUARD_SECONDS
+
+    def postpone_end(self, passage: Passage, seconds: float) -> None:
+        """Move the expected end seconds later (a check of the end is under way)."""
+        assert passage.track_end_at is not None  # checked by the caller
+        passage.track_end_at += seconds
+
+    def start_known(self, passage: Passage, song_start_at: float) -> None:
+        """Trust a song start (passage time) as exact: a needle drop confirmed."""
+        passage.song_start_at, passage.song_start_exact = song_start_at, True
+
+    def set_start_exact(self, passage: Passage, exact: bool) -> None:  # noqa: FBT001 - a fact
+        """Mark whether the passage's song start is exact (an identification decided it)."""
+        passage.song_start_exact = exact
+
+    def distrust_agreed_start(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """Back to song start 0: the two answers that agreed came from another edit."""
+        passage.start_agreed = False
+        passage.track_end_at = None
+        self.set_track_timing(passage, 0.0, song_length(metadata))
 
     def set_track_timing(
         self, passage: Passage, song_start_at: float | None, length: TrackLength | None

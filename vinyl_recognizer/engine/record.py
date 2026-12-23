@@ -504,7 +504,7 @@ class RecordPart(Part):
         report[rules.PREDICTED] = True
         report["elapsed_seconds"] = max(0.0, passage.seconds - song_start)
         if played is not None:
-            passage.track_end_at = song_start + played
+            self.timeline.end_at(passage, song_start + played)
             report["playback_duration_seconds"] = played
         if not self.play.show(passage, report):
             return
