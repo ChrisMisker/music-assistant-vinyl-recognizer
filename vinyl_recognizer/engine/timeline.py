@@ -308,6 +308,17 @@ class TimelinePart(Part):
             None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
         )
 
+    def turntable_seconds(self, passage: Passage, length: TrackLength) -> float:
+        """
+        Return a song length in this turntable's seconds.
+
+        The service's length is in the recording's time (the passage factor converts it); a
+        length measured here, or the record's own (see _played_length), is turntable time already.
+        """
+        if length.turntable_time:
+            return length.seconds
+        return length.seconds * self.speed.passage_factor(passage)
+
     def _plan_end_check(
         self,
         passage: Passage,
@@ -319,7 +330,7 @@ class TimelinePart(Part):
         """Ask AudD again just after the end its own timecode implies (a needle drop?)."""
         if duration is None:
             return
-        implied_end = start + duration.seconds * self.speed.passage_factor(passage)
+        implied_end = start + self.turntable_seconds(passage, duration)
         if implied_end <= window_end:
             return  # by AudD's timecode the song has ended already: it cannot be right
         passage.doubted_start = start
@@ -545,10 +556,7 @@ class TimelinePart(Part):
             )
             return
         duration = length.seconds
-        # the service's length is in the recording's time; a length measured here, or the
-        # record's own (see _played_length), is already turntable time
-        factor = 1.0 if length.turntable_time else self.speed.passage_factor(passage)
-        end_at = song_start_at + duration * factor
+        end_at = song_start_at + self.turntable_seconds(passage, length)
         passage.length_trusted = length.turntable_time
         if passage.seconds > end_at + rules.TRACK_END_GUARD_SECONDS:
             # The track already played longer than its duration says (another version or edit).
