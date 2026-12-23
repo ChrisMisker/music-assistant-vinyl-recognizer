@@ -148,6 +148,24 @@
     </div>
   </form>
 </dialog>
+<dialog id="connect">
+  <form method="dialog">
+    <strong>Connect Discogs</strong>
+    <div class="meta">With your Discogs collection the provider knows which records you have: it shows the next
+      track at once and names tracks no service knows.</div>
+    <div>1. Make a personal access token on Discogs: log in, open
+      <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">Settings → Developers</a>
+      and choose <em>Generate new token</em>.</div>
+    <div>2. Paste it here:</div>
+    <input type="password" name="token" placeholder="Discogs personal access token" required maxlength="200"
+      autocomplete="off" spellcheck="false">
+    <div class="meta" id="connect-note"></div>
+    <div class="buttons">
+      <button class="small" value="cancel" formnovalidate>Cancel</button>
+      <button class="small" value="ok" id="connect-ok">Connect</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="record" class="wide">
   <form method="dialog">
     <strong id="record-heading">Add a record</strong>
@@ -801,6 +819,40 @@ function recordDialog(existing) {
   dialog.showModal();
 }
 
+function connectDialog() {
+  const dialog = document.getElementById("connect");
+  const form = dialog.querySelector("form");
+  const token = form.elements.namedItem("token");
+  const note = document.getElementById("connect-note");
+  const ok = document.getElementById("connect-ok");
+  token.value = "";
+  note.textContent = "";
+  ok.disabled = false;
+  // Enter connects (the form's default button would be Cancel, the first one)
+  token.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); ok.click(); } };
+  // checked with Discogs and saved before the dialog closes, so a wrong token can be corrected
+  form.onsubmit = async (event) => {
+    if (event.submitter && event.submitter.value !== "ok") return;
+    event.preventDefault();
+    ok.disabled = true;
+    note.textContent = "Checking the token with Discogs…";
+    try {
+      const done = await postJson("api/discogs/connect", { token: token.value });
+      token.value = "";
+      form.onsubmit = null;
+      dialog.close();
+      window.alert(`Connected to Discogs as ${done.username}. Music Assistant now restarts Vinyl Recognizer, ` +
+        "which then reads your collection. This page stops working: open it again from the Music Assistant " +
+        "menu in a moment.");
+    } catch (err) {
+      note.textContent = err.message;
+      ok.disabled = false;
+    }
+  };
+  dialog.showModal();
+  token.focus();
+}
+
 function tracklistText(full) {
   return full.tracks.map((t) => [t.position,
     t.artist && t.artist !== full.artist ? `${t.artist} - ${t.title}` : t.title,
@@ -835,12 +887,11 @@ async function showRecords() {
       } }, "Refresh from Discogs");
     toolbar.append(refresh);
   }
-  if (canEdit && !data.discogs && data.settings_url) {
-    // the page opens in a tab of its own on the server's address, where MA's settings live. Same tab on purpose:
-    // MA serves this page sandboxed, and a new tab would inherit the sandbox (no origin, no storage), where MA's
-    // app cannot start: the button seemed to do nothing (0.2.4)
-    toolbar.append(el("a", { class: "button small", href: data.settings_url,
-      title: "Add a Discogs personal access token in the provider's settings" }, "Connect Discogs"));
+  if (canEdit && !data.discogs && data.can_connect) {
+    // the token is entered here, not in MA's settings: a link there opened a sandboxed tab where MA's app cannot
+    // start, or MA's login on its own address (0.2.4)
+    toolbar.append(el("button", { class: "small", onclick: connectDialog,
+      title: "Connect your Discogs collection with a personal access token" }, "Connect Discogs"));
   }
   if (canEdit) toolbar.append(el("button", { class: "small", onclick: () => recordDialog(null) }, "Add a record"));
   main.append(toolbar);
@@ -850,7 +901,7 @@ async function showRecords() {
   if (!data.records.length) {
     main.append(el("p", { class: "empty" }, data.discogs
       ? "No records yet. Add records to your Discogs collection (then Refresh), or add one here."
-      : "Add a Discogs personal access token in the provider's settings to see your Discogs collection here, " +
+      : "Connect Discogs to see your Discogs collection here, " +
         "or add your own records with “Add a record”. A record's tracklist lets the provider show the next " +
         "track at once and name tracks no service knows."));
     if (data.discogs) footer();

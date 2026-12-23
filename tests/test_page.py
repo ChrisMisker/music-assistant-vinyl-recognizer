@@ -382,24 +382,58 @@ async def test_a_name_that_is_learned_already_can_be_merged(db_path: Path) -> No
     assert (await _post(api, f"api/tracks/{right}/merge", {"into": right})).status == 400
 
 
-async def test_without_discogs_my_records_links_to_the_settings(db_path: Path) -> None:
+async def test_without_discogs_my_records_connects_discogs_on_the_page(db_path: Path) -> None:
     db = FingerprintDatabase(db_path)
-    api = PageApi(
-        db,
-        HistoryStore(db),
-        CollectionStore(db),
-        None,
-        asyncio.to_thread,
-        list,
-        settings_url="/#/settings/editprovider/vinyl--x",
-    )
+    saved: list[str] = []
+    answers: list[Exception | None] = []
+
+    async def connect(token: str) -> str:
+        if answers and (error := answers.pop(0)) is not None:
+            raise error
+        saved.append(token)
+        return "vinylfan"
+
+    def page_api(connector: Any) -> PageApi:
+        return PageApi(
+            db,
+            HistoryStore(db),
+            CollectionStore(db),
+            None,
+            asyncio.to_thread,
+            list,
+            connect_discogs=connector,
+        )
+
+    assert (await _get(page_api(None), "api/records"))["can_connect"] is False
+    api = page_api(connect)
     data = await _get(api, "api/records")
-    assert (data["discogs"], data["settings_url"]) == (False, "/#/settings/editprovider/vinyl--x")
-    # MA serves the page sandboxed: a new tab would inherit the sandbox and MA's app could not start there
-    page = await api.handle("GET", "", {}, b"", can_edit=True)
-    assert page.html is not None
-    button = page.html[page.html.index("data.settings_url,") : page.html.index('"Connect Discogs"')]
-    assert "_blank" not in button
+    assert (data["discogs"], data["can_connect"]) == (False, True)
+
+    token = "a" * 40
+    answer = await _post(api, "api/discogs/connect", {"token": f"  {token}\n"})
+    assert (answer.status, answer.payload) == (200, {"username": "vinylfan"})
+    assert saved == [token]
+    # the token is never echoed, also not in an error
+    for bad in ["", "two words", "x" * 201]:
+        answer = await _post(api, "api/discogs/connect", {"token": bad})
+        assert (answer.status, answer.payload) == (
+            400,
+            {"error": "Paste the whole token: one word, no spaces."},
+        )
+    answers.extend(
+        [DiscogsError("HTTP 401", 401), DiscogsError("network"), ValueError("not saved")]
+    )
+    statuses = [
+        (await _post(api, "api/discogs/connect", {"token": token})).status for _ in range(3)
+    ]
+    assert statuses == [400, 502, 400]
+    assert saved == [token]
+    # only a user who may change the provider's settings
+    refused = await api.handle(
+        "POST", "api/discogs/connect", {}, json.dumps({"token": token}).encode(), can_edit=False
+    )
+    assert refused.status == 403
+    assert saved == [token]
 
 
 async def test_a_played_record_track_shows_the_record_cover_as_it_is_now(db_path: Path) -> None:
