@@ -36,6 +36,11 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
     ),
     "end-needle-drop": ("_end_needle_drop", None, "no retried end check after a needle drop"),
     "soft-boundary": ("_end_at_track_end", None, "no track boundary at the expected end (no gap)"),
+    "length-check": (
+        "_check_past_length",
+        False,
+        "a song identified past its known length is not asked about (no end guard, as in 0.2)",
+    ),
     # song
     "postpone-service": ("_postpone_audd", False, "never wait one lookup for a local candidate"),
     "clean-sample-wait": ("_wait_for_clean_sample", False, "send a sample with stream holes"),
@@ -45,6 +50,11 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
     "compare-last-play": ("_compare_with_last_play", None, "no comparison with the last play"),
     "misnamed-before": ("_misnamed_before", False, "no renaming of a doubted passage"),
     # timeline
+    "agreeing-start": (
+        "_agreeing_start",
+        False,
+        "two agreeing service timecodes do not place a needle drop",
+    ),
     "duration-check": ("_duration_check_due", False, "no service request for a missing length"),
     "speed-check": ("_speed_check_due", False, "no speed check by the service (AudD)"),
     "end-check": ("_end_check_due", False, "no service end check"),

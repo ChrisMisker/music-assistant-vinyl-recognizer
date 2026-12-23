@@ -110,6 +110,15 @@ MAX_LEARN_SECONDS_KNOWN_END = 1800
 # start before the song did (a passage that began on the previous track) are not stored either;
 # that check allows SONG_START_TOLERANCE_SECONDS for the timecode's 1 s resolution.
 TRACK_END_GUARD_SECONDS = 5
+# A song identified when it already plays longer than its catalogue length (0.3, 2026-12-23): the
+# length may be another edit's, or the name wrong (Live In Paris 2026-12-22: "Careless Whisper"
+# locked in on side A). The service is asked whether it still plays, again this much later while
+# it gives no answer, at most this often; the next song needs its name twice (applause on a live
+# record sounds like another track); a confirmed same song learns on without an end guard.
+LENGTH_CHECK_AGAIN_SECONDS = 30.0
+LENGTH_CHECK_ATTEMPTS = 20
+LENGTH_CHECK_TAIL_SECONDS = 8.0  # the sample still held the song's own end: ask again this soon
+PREDICTION_CHECKS = 4  # a predicted track is asked about again after no answer, this often
 SONG_START_TOLERANCE_SECONDS = 2
 # Self-correction on gapless/live records (2026-11-19): AudD's length is often another edit (on a
 # live LP 10-30 s too long). Once the session has had a soft boundary, learning stops this far
@@ -1229,7 +1238,12 @@ class Passage:
     merge_into: int | None = None
     implied_end_at: float | None = None
     end_check_at: float | None = None
+    start_agreed: bool = False  # timed by two agreeing service answers (shown, not stored)
     end_check_attempts: int = 0
+    length_trusted: bool = False  # the expected end comes from the record or a measured length
+    length_checks: int = 0
+    past_length: bool = False  # identified when already past its known length: check it
+    next_heard: str | None = None  # the next song's key, heard once by a length check
     end_evidence: TimelineEvidence | None = None  # lookups after the implied end (local check)
     audd_hole_skips: int = 0  # AudD samples skipped in a row for stream holes
     identified_locally: bool = False  # by the stored plays, not by AudD
@@ -1250,6 +1264,7 @@ class Passage:
     # a predicted passage's sample for the recognition service, sent only if its length misfits
     verify_sample: tuple[float, bytes] | None = None
     prediction_checked: bool = False  # the service was asked once about the prediction
+    prediction_checks: int = 0  # how often (no answer: ask again, Shazam is free)
     # for the play history (history.py): when it began, how it was recognized, what MA showed
     started_wall: float = 0.0
     via: str | None = None
@@ -1839,6 +1854,8 @@ class RecognitionEngine:
         passage is recognized as any unknown one (AudD allowed).
         """
         if passage.prediction is None or passage.identified:
+            if self._length_check_first(passage):
+                return
             self._end_at_track_end(passage)
             return
         assert passage.track_end_at is not None  # checked by _past_track_end
@@ -1858,6 +1875,147 @@ class RecognitionEngine:
             passage.seconds,
             passage.short_id,
         )
+
+    def _length_check_first(self, passage: Passage) -> bool:
+        """
+        Return True when the soft boundary waits for a check of a song past its known length.
+
+        Only a song identified when it already played longer than its catalogue length is checked
+        (_check_past_length): its length is another edit's, or its name is wrong. An ordinary soft
+        boundary is not asked about (measured 2026-12-22: no gain, more calls).
+        """
+        if (
+            not passage.past_length
+            or passage.length_trusted
+            or passage.track_end_at is None
+            or self._audd is None
+            or passage.length_checks >= LENGTH_CHECK_ATTEMPTS
+            or not passage.window_ready
+        ):
+            return False
+        if not self._slot_free(passage):
+            return True  # wait for the running step; the check starts on a later chunk
+        passage.next_audd_at = 0.0  # a check, not an identification: not the passage's cadence
+        if self._audd_wait_reason(passage) is not None:
+            return True  # busy, spacing or backoff: try again on a later chunk
+        passage.length_checks += 1
+        passage.track_end_at += LENGTH_CHECK_AGAIN_SECONDS
+        self._start(self._check_length_end(passage, bytes(passage.pcm), passage.seconds))
+        return True
+
+    async def _check_length_end(  # noqa: PLR0911 - one return per outcome
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
+        """Ask the service whether the song past its known length has ended."""
+        old_id, old_metadata = passage.track_id, passage.metadata
+        if old_id is None or old_metadata is None:
+            return
+        self.logger.info(
+            "Asking %s whether %s has ended: it plays past its known length (passage %s, check %d)",
+            self.service_name,
+            describe(old_metadata),
+            passage.short_id,
+            passage.length_checks,
+        )
+        hit = await self._try_audd(passage, pcm, window_end, holes_checked=True)
+        if not self._is_current(passage) or passage.track_id != old_id:
+            return
+        if hit is None:
+            self.logger.info(
+                "No answer about %s: still checking (passage %s)",
+                describe(old_metadata),
+                passage.short_id,
+            )
+            return
+        if track_key(hit) == track_key(old_metadata) or similar_title(
+            str(hit.get("title") or ""), str(old_metadata.get("title") or "")
+        ):
+            passage.next_heard = None
+            timecode = hit_timecode(hit)
+            start = passage.song_start_at
+            end = passage.track_end_at
+            known_end = (end or 0.0) - LENGTH_CHECK_AGAIN_SECONDS
+            if (
+                timecode is not None
+                and start is not None
+                and end is not None
+                and start + timecode * self._passage_factor(passage) <= known_end + 3
+            ):
+                # the sample still held this song's own last seconds (a gapless crossfade)
+                passage.track_end_at = (
+                    passage.seconds + LENGTH_CHECK_TAIL_SECONDS - TRACK_END_GUARD_SECONDS
+                )
+                self.logger.info(
+                    "%s heard at %.0fs, within its length: its tail; asking again in %.0fs "
+                    "(passage %s)",
+                    describe(old_metadata),
+                    timecode,
+                    LENGTH_CHECK_TAIL_SECONDS,
+                    passage.short_id,
+                )
+                return
+            self.logger.info(
+                "%s still plays: its catalogue length was another edit's; no boundary there "
+                "(passage %s)",
+                describe(old_metadata),
+                passage.short_id,
+            )
+            # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
+            # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
+            passage.length_checks = LENGTH_CHECK_ATTEMPTS
+            passage.track_end_at = None
+            passage.learning_capped = False  # learn the rest of the longer edit
+            return
+        timecode = hit_timecode(hit)
+        new_start = (
+            None if timecode is None else window_end - timecode * self._passage_factor(passage)
+        )
+        if new_start is None or not 0 < new_start < window_end:
+            new_start = window_end - SAMPLE_SECONDS
+        if passage.next_heard != track_key(hit):
+            # one answer is not enough for a boundary without a gap (applause on a live record
+            # sounds like another track: Live In Paris 2026-12-22): the same name twice
+            passage.next_heard = track_key(hit)
+            passage.track_end_at = (
+                passage.seconds + LENGTH_CHECK_TAIL_SECONDS - TRACK_END_GUARD_SECONDS
+            )
+            self.logger.info(
+                "%s names %s once: asking again in %.0fs before ending %s (passage %s)",
+                self.service_name,
+                describe(hit),
+                LENGTH_CHECK_TAIL_SECONDS,
+                describe(old_metadata),
+                passage.short_id,
+            )
+            return
+        new_id = await self._run_blocking(self._db.upsert_track, hit)
+        metadata = await self._run_blocking(self._db.track_metadata, new_id) or hit
+        if not self._is_current(passage) or passage.track_id != old_id or new_id == old_id:
+            return
+        self.logger.info(
+            "%s names %s from %.0fs: %s ended there (passage %s)",
+            self.service_name,
+            describe(metadata),
+            new_start,
+            describe(old_metadata),
+            passage.short_id,
+        )
+        passage.track_end_at = new_start
+        closed_at = passage.seconds
+        self._end_at_track_end(passage)
+        following = self.passage
+        if following is None:
+            return
+        self._identify(
+            following,
+            new_id,
+            metadata,
+            via=f"{self.service_name} (length check)",
+            song_start_at=new_start - closed_at,
+            song_start_exact=timecode is not None,
+            duration=_track_length(metadata, hit),
+        )
+        await self._settle(following)
 
     def _end_at_track_end(self, passage: Passage) -> None:
         """Soft boundary: the track should have ended, but no gap came (a gapless record)."""
@@ -2036,7 +2194,7 @@ class RecognitionEngine:
         """
         if (
             not self.check_predictions
-            or passage.prediction_checked
+            or passage.prediction_checks >= PREDICTION_CHECKS
             or self._audd_wait_reason(passage) is not None
         ):
             self.logger.debug(
@@ -2046,6 +2204,7 @@ class RecognitionEngine:
         if await self._postpone_audd(passage):
             return
         passage.prediction_checked = True
+        passage.prediction_checks += 1
         predicted = passage.prediction
         assert predicted is not None  # checked by the caller
         self.logger.info(
@@ -4694,8 +4853,11 @@ class RecognitionEngine:
         # (a Discogs length, scaled=False, is the record's own: see _played_length)
         factor = self._passage_factor(passage) if scaled and not measured else 1.0
         end_at = song_start_at + duration * factor
+        passage.length_trusted = measured or not scaled
         if passage.seconds > end_at + TRACK_END_GUARD_SECONDS:
             # The track already played longer than its duration says (another version or edit).
+            if self._check_past_length(passage, duration):
+                return
             self.logger.info(
                 "%s is already playing longer than its known duration (%.0fs): "
                 "no end guard for passage %s",
@@ -4713,6 +4875,30 @@ class RecognitionEngine:
             duration,
             passage.short_id,
         )
+
+    def _check_past_length(self, passage: Passage, duration: float) -> bool:
+        """
+        Return True when a song identified past its known length will be asked about.
+
+        Its length is another edit's, or its name is wrong (Live In Paris 2026-12-22: "Careless
+        Whisper" on side A locked in and named side A's songs for minutes): instead of learning on
+        without an end guard, the service is asked whether it still plays (_length_check_first).
+        """
+        if self._audd is None:
+            return False
+        passage.past_length, passage.length_trusted = True, False
+        passage.track_end_at = (
+            passage.seconds + LENGTH_CHECK_AGAIN_SECONDS - TRACK_END_GUARD_SECONDS
+        )
+        self.logger.info(
+            "%s is already playing longer than its known duration (%.0fs): asking "
+            "every %.0fs whether it still plays (passage %s)",
+            describe(passage.metadata),
+            duration,
+            LENGTH_CHECK_AGAIN_SECONDS,
+            passage.short_id,
+        )
+        return True
 
     def _within_song(self, passage: Passage, window_end: float) -> bool:
         """Return whether a window lies within the identified song (with the tolerances)."""
@@ -4961,6 +5147,11 @@ class RecognitionEngine:
                 describe(old_metadata),
                 passage.short_id,
             )
+            if passage.start_agreed:  # timed by two answers of another edit: back to start 0
+                passage.start_agreed = False
+                passage.track_end_at = None
+                self._set_track_timing(passage, 0.0, _track_length(old_metadata))
+                self._publish(self._report(passage, old_metadata))
             return
         await self._end_needle_drop(passage, hit, window_end)
 
@@ -5158,6 +5349,42 @@ class RecognitionEngine:
         )
         return True
 
+    def _agreeing_start(self, passage: Passage, hit: dict[str, Any], window_end: float) -> bool:
+        """
+        Trust the doubted song start when a second answer puts the song start at the same moment.
+
+        A needle drop gives a start far before the passage; one timecode is distrusted (another
+        edit?), two that agree are most likely a needle drop (0.3, 2026-12-23: Olivia Dean, Bing &
+        Bowie: positions were left at 0 although the title check heard the same start).
+        """
+        doubted, timecode = passage.doubted_start, hit_timecode(hit)
+        if (
+            doubted is None
+            or timecode is None
+            or passage.song_start_exact
+            or passage.metadata is None
+        ):
+            return False
+        start = window_end - timecode * self._passage_factor(passage)
+        if abs(start - doubted) > POSITION_AGREEMENT_SECONDS:
+            return False
+        # Two answers from one catalogue entry also agree when it is another edit (In The Air
+        # Tonight 2026-11-20: AudD's 7:18 edit for the 5:13 single): the start sets the position
+        # shown, but is stored only once a gap (_confirm_needle_drop) or an end check
+        # (_close_needle_drop) confirms it; those, not an end guard, end the play.
+        self.logger.info(
+            "Two answers put the start of %s %.0fs before this passage: showing it as a needle "
+            "drop until the end check (passage %s)",
+            describe(passage.metadata),
+            -doubted,
+            passage.short_id,
+        )
+        passage.track_end_at = None
+        self._set_track_timing(passage, doubted, _track_length(passage.metadata))
+        passage.track_end_at = None  # no end guard: the end checks and a gap decide, as before
+        passage.start_agreed = True
+        return True
+
     async def _check_title(  # noqa: PLR0911 - every outcome returns early
         self, passage: Passage, pcm: bytes, window_end: float
     ) -> None:
@@ -5185,7 +5412,10 @@ class RecognitionEngine:
             self.logger.info(
                 "AudD confirms %s (passage %s)", describe(old_metadata), passage.short_id
             )
+            agreed = self._agreeing_start(passage, hit, window_end)
             await self._end_title_doubt(passage)
+            if agreed and self._is_current(passage) and passage.metadata is not None:
+                self._publish(self._report(passage, passage.metadata))
             return
         factor = self._passage_factor(passage)
         timecode = hit_timecode(hit)

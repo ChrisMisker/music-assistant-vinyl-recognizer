@@ -972,13 +972,15 @@ async def test_a_longer_version_than_the_duration_is_relearned_without_a_guard(
 ) -> None:
     caplog.set_level(logging.INFO)
     h = make_harness(durations={1: 40})  # AudD knows a shorter edit than the record plays
-    await h.play(1, 100)
+    await h.play(1, 130)
     assert len(messages(caplog, "Track boundary (no gap)")) == 1
     assert messages(caplog, "already playing longer than its known duration")
+    # EXPERIMENT (candidates 1h/1i): asked once whether it still plays, then no more checks
+    assert len(messages(caplog, "still plays: its catalogue length was another edit's")) == 1
     assert [m["title"] for m in h.published] == ["Song 1", "Song 1"]
     assert set(learned(h)) == {1}
     # the second passage keeps learning to the end of the record's (longer) version
-    assert max(second for _, second in learned(h)[1]) >= 80
+    assert max(second for _, second in learned(h)[1]) >= 110
 
 
 async def test_a_local_hit_uses_the_stored_duration(
@@ -1572,6 +1574,8 @@ async def test_a_needle_drop_ending_without_a_gap_is_caught_at_audds_implied_end
     await h.play(3, 60)  # the next song follows without a gap
     assert messages(caplog, "probably another edit's timecode")
     assert messages(caplog, "If it was a needle drop, Artist 1 - Song 1 ends at 100s")
+    # EXPERIMENT (candidate 3): the title check heard the same start: shown, not yet stored
+    assert messages(caplog, "Two answers put the start of Artist 1 - Song 1 100s before")
     assert messages(caplog, "AudD names Artist 3 - Song 3 from 100s")
     assert messages(caplog, "Track boundary (no gap): Artist 1 - Song 1")
     assert h.published[-1]["title"] == "Song 3"
@@ -1674,6 +1678,26 @@ async def test_another_edits_timecode_is_kept_distrusted_after_the_end_check(
     await h.play(1, 160)
     assert messages(caplog, "If it was a needle drop, Artist 1 - Song 1 ends at 100s")
     assert messages(caplog, "AudD still names Artist 1 - Song 1")
+    assert messages(caplog, "Track boundary (no gap)") == []
+    assert h.published[-1]["title"] == "Song 1"
+    assert "song_starts" not in (h.db.track_metadata(1) or {})
+
+
+async def test_two_agreeing_timecodes_of_another_edit_are_shown_until_the_end_check(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """EXPERIMENT (candidate 3): In The Air Tonight, the title check repeats the other edit's start."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(2, 30)
+    await h.quiet(GAP)
+    wrong = {**metadata_for(1), "audd_timecode": "02:04", "duration_seconds": 200}
+    again = {**wrong, "audd_timecode": "02:34"}  # the title check, 30 s later: the same start
+    h.audd_script = [wrong, again]
+    await h.play(1, 160)
+    assert messages(caplog, "Two answers put the start of Artist 1 - Song 1 100s before")
+    assert messages(caplog, "AudD still names Artist 1 - Song 1")
+    assert messages(caplog, "Expected end of Artist 1 - Song 1 at 200s (song started at 0s")
     assert messages(caplog, "Track boundary (no gap)") == []
     assert h.published[-1]["title"] == "Song 1"
     assert "song_starts" not in (h.db.track_metadata(1) or {})
