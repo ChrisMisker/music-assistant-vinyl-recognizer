@@ -10,14 +10,14 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from ..fingerprints import Fingerprints
 from . import rules
 from .evidence import TimelineEvidence
-from .play import ClosedPlay
 from .song import MatchConfirmer
 
 if TYPE_CHECKING:
     from ..collection import CollectionTrack
+    from ..fingerprints import Fingerprints
+    from .play import ClosedPlay
 
 
 @dataclass(eq=False)

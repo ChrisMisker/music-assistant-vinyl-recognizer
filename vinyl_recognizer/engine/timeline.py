@@ -8,10 +8,19 @@ a local match implies.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
-from ..database import DURATION_SOURCE, SONG_STARTS
-from .evidence import Coherence
+from ..database import DURATION_SOURCE, LENGTH_CHECKED, SONG_STARTS
+from ..recognition import hit_timecode
+from . import rules
+from .base import Part
+from .evidence import Coherence, SongPosition, evidence_add, evidence_position
+from .names import describe, same_recording
+
+if TYPE_CHECKING:
+    from ..fingerprints import Fingerprints
+    from .passage import Passage
+
 
 # Where a track length came from (TrackLength.source): the record's own length (Discogs, own
 # records), one measured twice at real gaps on this turntable, or the recognition service's /
@@ -82,3 +91,643 @@ def length_measured(metadata: dict[str, Any] | None) -> bool:
 def positive_number(value: Any) -> TypeGuard[float]:
     """Return whether value is a usable positive number (a duration)."""
     return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
+
+
+class TimelinePart(Part):
+    """
+    Timeline: where in the song are we, how long is it, when does it end?.
+
+    The song start (service timecode, local shift, distrusted far starts, two agreeing
+    answers, decided later, confirmed by the gap) and the length (one owner: _song_length;
+    service, Apple catalogue, measured at gaps). _set_track_timing turns both into the
+    expected end. Rule switches: agreeing-start, decide-position, start-by-gap, duration-
+    check, catalogue-length, observe-length.
+    """
+
+    def confirm_start_by_gap(self, passage: Passage, level: float, chunk_seconds: float) -> bool:
+        """
+        Trust a distrusted song start after all when a real gap comes where it implied the end.
+
+        Two kinds of distrusted start, far before a passage that began after a gap: the service's
+        timecode (doubted_start; Tom Odell 2026-11-24: 97 s implied, the gap at 93 s) and a weak
+        local position (uncertain_local_start; 2026-12-05: 10 of 31 fitted their gap). The
+        service's is judged first. Return True when the local one was trusted: its play length
+        is then not observed at this gap (as since 2026-12-05).
+        """
+        if passage.track_id is None or passage.song_start_exact or level <= rules.DROPOUT_DBFS:
+            return False
+        song_end = passage.seconds - (self.engine.gap.silence_seconds - chunk_seconds)
+        if (
+            passage.doubted_start is not None
+            and passage.implied_end_at is not None
+            and abs(song_end - passage.implied_end_at) <= rules.NEEDLE_DROP_END_TOLERANCE_SECONDS
+        ):
+            self._trust_doubted_start(passage, song_end)
+            return False
+        local = passage.uncertain_local_start
+        if local is None or passage.song_start_at is None or passage.track_end_at is None:
+            return False
+        implied_end = local + passage.track_end_at - passage.song_start_at
+        if not (
+            -rules.LOCAL_START_END_EARLY_SECONDS
+            <= song_end - implied_end
+            <= rules.LOCAL_START_END_LATE_SECONDS
+        ):
+            return False
+        self.logger.info(
+            "The gap at %.0fs fits the end the local position implied (%.0fs): %s started %.0fs "
+            "before passage %s after all",
+            song_end,
+            implied_end,
+            describe(passage.metadata),
+            -local,
+            passage.short_id,
+        )
+        passage.song_start_at, passage.song_start_exact = local, True
+        self.in_background(self.memory.settle(passage))
+        return True
+
+    def _trust_doubted_start(self, passage: Passage, song_end: float) -> None:
+        """Trust the service's distrusted timecode: the gap came where it said (a needle drop)."""
+        assert passage.doubted_start is not None  # checked by the caller
+        assert passage.implied_end_at is not None  # checked by the caller
+        self.logger.info(
+            "The gap at %.0fs fits the end AudD's timecode implied (%.0fs): %s was a needle drop "
+            "(song started %.0fs before passage %s)",
+            song_end,
+            passage.implied_end_at,
+            describe(passage.metadata),
+            -passage.doubted_start,
+            passage.short_id,
+        )
+        passage.song_start_at, passage.song_start_exact = passage.doubted_start, True
+        passage.end_check_at = None
+        self.in_background(self.memory.settle(passage))
+
+    async def ran_past_length(
+        self,
+        passage: Passage,
+        track_id: int,
+        metadata: dict[str, Any],
+        timecode: float,
+        hit: dict[str, Any],
+    ) -> dict[str, Any]:
+        """
+        Replace the stored AudD length when this hit's song position is already past it.
+
+        Another edit's length (Barry White Sheet Music A1, 2026-12-05: 294 s stored, the LP plays
+        7 min) gave every later play a false track boundary until two real ends were observed.
+        Returns the track's metadata as stored now.
+        """
+        stored_value, longer_value = metadata.get("duration_seconds"), hit.get("duration_seconds")
+        if (
+            length_measured(metadata)
+            or not positive_number(stored_value)
+            or not positive_number(longer_value)
+        ):
+            return metadata
+        stored, longer = float(stored_value), float(longer_value)  # int or float
+        if timecode <= stored + rules.SONG_START_TOLERANCE_SECONDS or longer <= timecode:
+            return metadata
+        if not await self.run_blocking(self.db.distrust_duration, track_id, longer):
+            return metadata
+        self.logger.info(
+            "%s is at %.0fs of the song, past its stored length (%.0fs): stored AudD's %.0fs "
+            "instead (passage %s)",
+            describe(metadata),
+            timecode,
+            stored,
+            longer,
+            passage.short_id,
+        )
+        return await self.run_blocking(self.db.track_metadata, track_id) or metadata
+
+    def _continuation_start(
+        self,
+        passage: Passage,
+        track_id: int | None,
+        max_resume: float = rules.CONTINUATION_MAX_RESUME_SECONDS,
+    ) -> float | None:
+        """Return the song start if this passage (after a gap) continues the same song, or None."""
+        if (
+            not passage.after_gap
+            or self.engine.last_play is None
+            or self.engine.last_play[0] != track_id
+        ):
+            return None
+        if passage.opened_at - self.engine.last_close_at > max_resume:
+            return None  # a longer silence: the needle was lifted, not a quiet moment
+        start = self.engine.last_play[1] - passage.opened_at
+        return start if start < 0 else None
+
+    def audd_song_start(  # noqa: PLR0913 - the length is optional and keyword-only
+        self,
+        passage: Passage,
+        track_id: int | None,
+        metadata: dict[str, Any],
+        window_end: float,
+        timecode: float | None,
+        *,
+        duration: TrackLength | None = None,
+    ) -> tuple[float | None, bool]:
+        """
+        Return (song start, exact?) from an AudD timecode, distrusting another edit's timecode.
+
+        AudD often matches another edit of the recording (In The Air Tonight: a 7:18 upload for
+        a 5:13 single, 2026-11-20); its timecode then puts the song start minutes before a
+        passage that began after a real gap, which ended the passage mid-song and, stored as
+        exact, misled every later local hit. Like a weak local position (LOCAL_START_PRIOR_*):
+        assume the song started with the passage, not exact; deciding the position later from
+        positioned plays can still correct it. Not when the gap split this same song (a quiet
+        moment, Hard Day 2026-11-19): the play before the gap then puts the song start at the
+        same moment, within CONTINUATION_TOLERANCE_SECONDS.
+        """
+        if timecode is None:
+            return None, False
+        start = window_end - timecode * self.speed.passage_factor(passage)
+        if passage.after_gap and start < -rules.LOCAL_START_PRIOR_SECONDS:
+            found = self.play.continues_play(passage, track_id, start)
+            # trusted after a play without an exact start too (Sense, 2026-12-20: Shazam placed
+            # the third part right, 26 s before where the first part's assumed start put it)
+            if found is not None and (found.trusted or not found.play_exact):
+                self.play.log_continues(passage, metadata, start, found)
+                return start, True
+            self.logger.info(
+                "AudD places %s %.0fs before this passage began, which began after a gap: "
+                "probably another edit's timecode; assuming the song started with it (passage %s)",
+                describe(metadata),
+                -start,
+                passage.short_id,
+            )
+            passage.title_checks_left = rules.MAX_TITLE_CHECKS_PER_PASSAGE
+            passage.title_doubted = True
+            self._plan_end_check(passage, metadata, start, duration, window_end)
+            return 0.0, False
+        return start, True
+
+    def _plan_end_check(
+        self,
+        passage: Passage,
+        metadata: dict[str, Any],
+        start: float,
+        duration: TrackLength | None,
+        window_end: float,
+    ) -> None:
+        """Ask AudD again just after the end its own timecode implies (a needle drop?)."""
+        if duration is None:
+            return
+        implied_end = start + duration.seconds * self.speed.passage_factor(passage)
+        if implied_end <= window_end:
+            return  # by AudD's timecode the song has ended already: it cannot be right
+        passage.doubted_start = start
+        passage.implied_end_at = implied_end
+        passage.end_check_at = implied_end + rules.END_CHECK_DELAY_SECONDS
+        self.logger.info(
+            "If it was a needle drop, %s ends at %.0fs: asking AudD again at %.0fs (passage %s)",
+            describe(metadata),
+            implied_end,
+            passage.end_check_at,
+            passage.short_id,
+        )
+
+    def local_song_start(
+        self, passage: Passage, metadata: dict[str, Any], coherence: Coherence | None
+    ) -> tuple[float | None, bool]:
+        """Return (song start, exact?) for a local match, distrusting weak far positions."""
+        start, exact = local_song_start(metadata, coherence)
+        track_id = coherence.track_id if coherence is not None else None
+        continuation = self._continuation_start(passage, track_id)
+        found = self.play.continues_play(passage, track_id, start)
+        if found is not None and (found.trusted or (exact and not found.play_exact)):
+            assert start is not None  # _continues_play needs it
+            self.play.log_continues(passage, metadata, start, found)
+            # exact with evidence of its own, or by agreeing with a play whose start was exact (an
+            # assumed start stays assumed: Sense, 2026-12-18 18:18)
+            return start, exact or found.as_doubted or (found.agrees and found.play_exact)
+        if (
+            start is not None
+            and coherence is not None
+            and passage.after_gap
+            and start < -rules.LOCAL_START_PRIOR_SECONDS
+            and coherence.votes < rules.RELIABLE_POSITION_VOTES
+        ):
+            if continuation is not None:
+                # the gap split this song (a quiet moment): it goes on, whatever a loop says
+                passage.continuation_start = continuation
+                self.logger.info(
+                    "Position of %s uncertain (song start %.0fs from %d votes) in a passage that "
+                    "began after a gap; it probably continues the play before the gap (song start "
+                    "%.0fs): to be confirmed (passage %s)",
+                    describe(metadata),
+                    start,
+                    coherence.votes,
+                    continuation,
+                    passage.short_id,
+                )
+                return continuation, False
+            self.logger.info(
+                "Position of %s uncertain (song start %.0fs from %d votes) in a passage that "
+                "began after a gap: assuming the song started with it (passage %s)",
+                describe(metadata),
+                start,
+                coherence.votes,
+                passage.short_id,
+            )
+            passage.uncertain_local_start = start
+            return 0.0, False
+        return start, exact
+
+    def ask_length(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """Find the length of a locally recognized track: Apple's catalogue first, else the service."""
+        apple_id = metadata.get("apple_music_id")
+        if self.engine.catalogue_length is not None and isinstance(apple_id, str) and apple_id:
+            self.in_background(self._learn_catalogue_length(passage, apple_id))
+        elif self.engine.audd is not None and not metadata.get(LENGTH_CHECKED):
+            # once per track: the service named it but knew no length
+            passage.duration_checks_left = rules.MAX_DURATION_CHECKS_PER_PASSAGE
+
+    async def _learn_catalogue_length(self, passage: Passage, apple_id: str) -> None:
+        """Store a locally recognized track's length from Apple's catalogue; else ask the service."""
+        if self.engine.catalogue_length is None:
+            return
+        length = await self.engine.catalogue_length(apple_id)
+        metadata = passage.metadata
+        track_id = passage.track_id
+        if not self.is_current(passage) or metadata is None or track_id is None:
+            return
+        if not positive_number(length):
+            self.logger.info(
+                "Apple's catalogue has no length for %s (Apple id %s)", describe(metadata), apple_id
+            )
+            if self.engine.audd is not None and not metadata.get(LENGTH_CHECKED):
+                passage.duration_checks_left = rules.MAX_DURATION_CHECKS_PER_PASSAGE
+            return
+        # an earlier "the service has no length" mark came from the wrong storefront: lift it
+        stored = await self.run_blocking(self.db.set_catalogue_length, track_id, float(length))
+        if not stored or not self.is_current(passage) or passage.metadata is not metadata:
+            return
+        metadata["duration_seconds"] = float(
+            length
+        )  # same object: a record lookup in flight stays valid
+        metadata.pop(LENGTH_CHECKED, None)
+        passage.duration_checks_left = 0
+        self.logger.info(
+            "Learned the length of %s from Apple's catalogue: %.0fs (passage %s)",
+            describe(metadata),
+            length,
+            passage.short_id,
+        )
+        if passage.track_end_at is None and passage.song_start_at is not None:
+            self.set_track_timing(passage, passage.song_start_at, song_length(metadata))
+            self.play.reshow(passage, metadata)
+
+    def commit_pending_length(self) -> None:
+        """Record the length measured at the last gap (it was a real end, not a quiet moment)."""
+        if self.engine.pending_length is not None:
+            track_id, seconds, threshold = self.engine.pending_length
+            self.engine.pending_length = None
+            self.in_background(self.observe_length(track_id, seconds, threshold))
+
+    async def observe_length(
+        self, track_id: int, played_seconds: float, threshold: float | None = None
+    ) -> None:
+        """
+        Record a length measured on this record, in turntable seconds as measured.
+
+        threshold: the silence threshold of the gap that ended it (None: the next song's exact
+        start ended it); only lengths measured at about the same threshold are compared.
+
+        Not scaled by the AudD speed correction (until 2026-11-20 it was divided by it, so one
+        track measured at -3 % and at -2 % gave lengths ~1 % apart that were never adopted).
+        """
+        seconds = played_seconds
+        if seconds <= rules.SAMPLE_SECONDS:
+            return
+        try:
+            adopted = await self.run_blocking(
+                self.db.record_observed_duration,
+                track_id,
+                seconds,
+                rules.OBSERVED_LENGTH_TOLERANCE_SECONDS,
+                threshold,
+                rules.OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS,
+            )
+        except Exception:
+            self.logger.exception("Could not record an observed length (track %d)", track_id)
+            return
+        if adopted is not None:
+            self.logger.info("Track %d: observed length %.0fs adopted", track_id, adopted)
+        else:
+            self.logger.info("Track %d: observed length %.0fs noted", track_id, seconds)
+
+    def set_track_timing(
+        self, passage: Passage, song_start_at: float | None, length: TrackLength | None
+    ) -> None:
+        """
+        Remember where the song started and should end in passage time (the gapless guard).
+
+        A local match's time shift is relative to the reference passage, which is assumed to
+        start with the song (true for records with gaps; a few seconds off otherwise).
+        """
+        if song_start_at is None:
+            return
+        passage.song_start_at = song_start_at
+        if length is None:
+            self.logger.debug(
+                "No track duration known: no end guard (passage %s)", passage.short_id
+            )
+            return
+        duration = length.seconds
+        # the service's length is in the recording's time; a length measured here, or the
+        # record's own (see _played_length), is already turntable time
+        factor = 1.0 if length.turntable_time else self.speed.passage_factor(passage)
+        end_at = song_start_at + duration * factor
+        passage.length_trusted = length.turntable_time
+        if passage.seconds > end_at + rules.TRACK_END_GUARD_SECONDS:
+            # The track already played longer than its duration says (another version or edit).
+            if self._check_past_length(passage, duration):
+                return
+            self.logger.info(
+                "%s is already playing longer than its known duration (%.0fs): "
+                "no end guard for passage %s",
+                describe(passage.metadata),
+                duration,
+                passage.short_id,
+            )
+            return
+        passage.track_end_at = end_at
+        self.logger.info(
+            "Expected end of %s at %.0fs (song started at %.0fs, duration %.0fs) (passage %s)",
+            describe(passage.metadata),
+            end_at,
+            song_start_at,
+            duration,
+            passage.short_id,
+        )
+
+    def _check_past_length(self, passage: Passage, duration: float) -> bool:
+        """
+        Return True when a song identified past its known length will be asked about.
+
+        Its length is another edit's, or its name is wrong (Live In Paris 2026-12-22: "Careless
+        Whisper" on side A locked in and named side A's songs for minutes): instead of learning on
+        without an end guard, the service is asked whether it still plays (_length_check_first).
+        """
+        if self.engine.audd is None:
+            return False
+        passage.past_length, passage.length_trusted = True, False
+        passage.track_end_at = (
+            passage.seconds + rules.LENGTH_CHECK_AGAIN_SECONDS - rules.TRACK_END_GUARD_SECONDS
+        )
+        self.logger.info(
+            "%s is already playing longer than its known duration (%.0fs): asking "
+            "every %.0fs whether it still plays (passage %s)",
+            describe(passage.metadata),
+            duration,
+            rules.LENGTH_CHECK_AGAIN_SECONDS,
+            passage.short_id,
+        )
+        return True
+
+    async def decide_position(  # noqa: C901 - guarded after each await
+        self, passage: Passage, query: Fingerprints, window_end: float
+    ) -> None:
+        """Add a learned window to the position evidence; adopt the song start once decisive."""
+        passage.position_lookups_left -= 1
+        local = await self.run_blocking(self.db.lookup, query, passage.id)
+        if not self.is_current(passage) or passage.track_id is None:
+            return
+        await self.run_blocking(
+            evidence_add,
+            passage.evidence,
+            query,
+            local.rows,
+            window_end - rules.SAMPLE_SECONDS,
+            True,  # noqa: FBT003 - a new lookup
+            False,  # noqa: FBT003 - not dense
+        )
+        if not self.is_current(passage) or passage.track_id is None:
+            return
+        metadata = passage.metadata or {}
+        starts = metadata.get(SONG_STARTS) or {}
+        position, support = await self.run_blocking(
+            evidence_position,
+            passage.evidence,
+            passage.track_id,
+            starts,
+            passage.continuation_start,
+            rules.CONTINUATION_TOLERANCE_SECONDS,
+        )
+        if not self.is_current(passage) or passage.track_id is None:
+            return
+        if passage.continuation_start is not None:
+            if support >= rules.CONTINUATION_CONFIRM_VOTES:
+                position = SongPosition(passage.continuation_start, support, 0, 0)
+                self.logger.info(
+                    "Position of %s confirmed as the continuation of the play before the gap "
+                    "(%d votes) (passage %s)",
+                    describe(metadata),
+                    support,
+                    passage.short_id,
+                )
+            elif support > 0 or passage.evidence.lookups < rules.CONTINUATION_PATIENCE_LOOKUPS:
+                position = None  # wait: a loop elsewhere in the song must not win this early
+        if position is None or (not position.decisive and position.lookups):
+            if passage.position_lookups_left == 0:
+                passage.evidence.clear()
+                self.logger.info(
+                    "Position of %s still undecided after %d lookups%s (passage %s)",
+                    describe(metadata),
+                    rules.LATER_POSITION_LOOKUPS,
+                    ""
+                    if position is None
+                    else f" (best {position.votes} votes, runner-up {position.rival_votes})",
+                    passage.short_id,
+                )
+            return
+        passage.position_lookups_left = 0
+        passage.evidence.clear()
+        if position.lookups:  # a confirmed continuation was logged above
+            self.logger.info(
+                "Position of %s decided later: song started at %.0fs (%d votes from %d lookups, "
+                "runner-up %d) (passage %s)",
+                describe(metadata),
+                position.start_seconds,
+                position.votes,
+                position.lookups,
+                position.rival_votes,
+                passage.short_id,
+            )
+        passage.track_end_at = None
+        self.set_track_timing(passage, position.start_seconds, song_length(metadata))
+        passage.song_start_exact = True
+        passage.settled = False
+        await self.memory.settle(passage)
+        if not self.is_current(passage):
+            return
+        if not self.play.publish(self.play.report(passage, metadata)):
+            self.logger.info("Music Assistant declined our metadata; recognition stopped")
+            self.engine.stopped = True
+
+    def duration_check_due(self, passage: Passage, window_end: float) -> bool:
+        """Return whether to ask AudD about a local hit now: its length or its position."""
+        position_due = (
+            passage.position_checks_left > 0
+            and not passage.song_start_exact
+            and passage.doubted_start is None  # an end check is planned already
+            and passage.seconds >= passage.identified_at + rules.POSITION_CHECK_DELAY_SECONDS
+        )
+        return (
+            (passage.duration_checks_left > 0 or position_due)
+            and window_end >= rules.AUDD_FIRST_ATTEMPT_SECONDS
+            and self.is_current(passage)
+            and self.service.audd_wait_reason(passage) is None
+        )
+
+    def agreeing_start(self, passage: Passage, hit: dict[str, Any], window_end: float) -> bool:
+        """
+        Trust the doubted song start when a second answer puts the song start at the same moment.
+
+        A needle drop gives a start far before the passage; one timecode is distrusted (another
+        edit?), two that agree are most likely a needle drop (0.3, 2026-12-23: Olivia Dean, Bing &
+        Bowie: positions were left at 0 although the title check heard the same start).
+        """
+        doubted, timecode = passage.doubted_start, hit_timecode(hit)
+        if (
+            doubted is None
+            or timecode is None
+            or passage.song_start_exact
+            or passage.metadata is None
+        ):
+            return False
+        start = window_end - timecode * self.speed.passage_factor(passage)
+        if abs(start - doubted) > rules.POSITION_AGREEMENT_SECONDS:
+            return False
+        # Two answers from one catalogue entry also agree when it is another edit (In The Air
+        # Tonight 2026-11-20: AudD's 7:18 edit for the 5:13 single): the start sets the position
+        # shown, but is stored only once a gap (_confirm_start_by_gap) or an end check
+        # (_close_needle_drop) confirms it; those, not an end guard, end the play.
+        self.logger.info(
+            "Two answers put the start of %s %.0fs before this passage: showing it as a needle "
+            "drop until the end check (passage %s)",
+            describe(passage.metadata),
+            -doubted,
+            passage.short_id,
+        )
+        passage.track_end_at = None
+        self.set_track_timing(passage, doubted, song_length(passage.metadata))
+        passage.track_end_at = None  # no end guard: the end checks and a gap decide, as before
+        passage.start_agreed = True
+        return True
+
+    async def check_duration(  # noqa: C901, PLR0911, PLR0912, PLR0915 - each reason to stop returns early
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
+        """Ask AudD once about a locally recognized track: its length, or where the song started."""
+        if await self.service.wait_for_clean_sample(passage, pcm):
+            return  # the check stays due for a cleaner window
+        for_length = passage.duration_checks_left > 0
+        if for_length:
+            passage.duration_checks_left -= 1
+        else:
+            passage.position_checks_left -= 1
+        self.logger.info(
+            "Asking AudD for the %s of %s (recognized locally) (passage %s)",
+            "length" if for_length else "position",
+            describe(passage.metadata),
+            passage.short_id,
+        )
+        hit = await self.service.try_audd(passage, pcm, window_end, holes_checked=True)
+        if hit is None:
+            # The track is known already: retry soon, not at the slow cadence of later attempts
+            # to identify an unknown passage (the stream-wide minimum interval still applies).
+            passage.next_audd_at = min(
+                passage.next_audd_at, passage.seconds + rules.AUDD_FAST_INTERVAL_SECONDS
+            )
+            return
+        if not self.is_current(passage) or passage.metadata is None:
+            return
+        passage.duration_checks_left = 0  # AudD answered: no further checks this passage
+        passage.position_checks_left = 0
+        duration = hit.get("duration_seconds")
+        if not same_recording(hit, passage.metadata):
+            self.logger.info(
+                "AudD names it %s, not %s: keeping the local recognition, %s not stored "
+                "(passage %s)",
+                describe(hit),
+                describe(passage.metadata),
+                "length" if for_length else "position",
+                passage.short_id,
+            )
+            return
+        track_id = passage.track_id
+        if for_length and not positive_number(duration):
+            self.logger.info(
+                "AudD reports no length for %s; not asked again", describe(passage.metadata)
+            )
+            if track_id is not None:
+                await self.run_blocking(self.db.mark_length_checked, track_id)
+            return
+        if track_id is None:
+            return
+        if for_length:
+            await self.run_blocking(self.db.upsert_track, hit)  # fills only empty fields
+        else:
+            # asked once per track: an answer that cannot be used (another edit) is not asked again
+            await self.run_blocking(self.db.mark_position_checked, track_id)
+        metadata = await self.run_blocking(self.db.track_metadata, track_id)
+        if metadata is None or not self.is_current(passage):
+            return
+        passage.metadata = metadata
+        if for_length:
+            self.logger.info(
+                "Learned the length of %s via AudD: %.0fs (passage %s)",
+                describe(metadata),
+                duration,
+                passage.short_id,
+            )
+        timecode = hit_timecode(hit)
+        local = passage.uncertain_local_start
+        raw = (
+            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
+        )
+        hit_start: float | None
+        if (
+            raw is not None
+            and local is not None
+            and abs(raw - local) <= rules.POSITION_AGREEMENT_SECONDS
+        ):
+            # two independent witnesses put the song start at the same moment: a needle drop
+            hit_start, exact = raw, True
+            self.logger.info(
+                "AudD and the local evidence agree: %s started %.0fs before this passage "
+                "(passage %s)",
+                describe(metadata),
+                -raw,
+                passage.short_id,
+            )
+        else:
+            hit_start, exact = self.audd_song_start(
+                passage,
+                track_id,
+                metadata,
+                window_end,
+                timecode,
+                duration=song_length(metadata, hit),
+            )
+        if not for_length:
+            passage.title_checks_left = 0  # recognized locally: the title is not in doubt
+            passage.title_doubted = False
+        # a position answer that is not trusted is probably another edit: keep the stored length
+        length_hit = hit if for_length or exact else None
+        song_start_at = hit_start if exact else passage.song_start_at
+        passage.track_end_at = None
+        self.set_track_timing(passage, song_start_at, song_length(metadata, length_hit))
+        if exact:
+            passage.song_start_exact = True
+            passage.position_lookups_left = 0
+            passage.settled = False
+            await self.memory.settle(passage)
+        self.play.reshow(
+            passage, metadata
+        )  # the record's names stay (a length hit is the service's)

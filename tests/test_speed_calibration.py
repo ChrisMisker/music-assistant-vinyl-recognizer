@@ -196,7 +196,7 @@ async def test_a_sweep_hit_is_kept_when_the_track_ends_while_measuring(make_harn
     """The passage ends during the edge requests: the speed found is still learned (tentative)."""
     h = make_harness(audd_window=(-2.0, -1.0), speed_calibration=SpeedCalibration())
     engine = h.engine
-    original = engine._sweep_request
+    original = engine.speed.sweep_request
     calls = 0
 
     async def ending(*args: Any) -> Any:
@@ -206,7 +206,7 @@ async def test_a_sweep_hit_is_kept_when_the_track_ends_while_measuring(make_harn
             return False
         return await original(*args)
 
-    engine._sweep_request = ending
+    engine.speed.sweep_request = ending
     await h.play(1, 30)
     assert engine.calibration.state == TENTATIVE
     assert engine.calibration.estimate == -1.0

@@ -6,10 +6,32 @@ The gap detector (silence closes a passage, music opens one).
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING, Any
 
-from ..noise_floor import NoiseFloor
+from ..fingerprints import DENSITY_DIVISOR, Fingerprints
+from ..history import OUTCOME_NOT_CONFIRMED
+from ..recognition import hit_timecode
+from . import rules
+from .base import Part
+from .evidence import (
+    Coherence,
+    TimelineEvidence,
+    evidence_add,
+    evidence_best,
+    evidence_release,
+    other_tracks,
+)
+from .names import describe, same_song
+from .passage import Passage
+from .play import ClosedPlay
+from .timeline import TrackLength, local_song_start, song_length
+
+if TYPE_CHECKING:
+    from ..database import LocalLookup
+    from ..noise_floor import NoiseFloor
 
 
 @dataclass(frozen=True)
@@ -76,3 +98,706 @@ class GapDetector:
             # In-between level while playing: a quiet moment, not silence.
             self.silence_seconds = 0.0
         return None
+
+
+class SegmentPart(Part):
+    """
+    Segment: where does a piece of music start and end?.
+
+    Opens and closes passages: at a confirmed gap, at a soft boundary (expected end reached
+    without a gap), or where a check hears the next song (end check of a needle drop, local
+    end check, length check of a song past its known length). Rule switches: soft-boundary,
+    length-check, end-check, local-end-check, past-record-length.
+    """
+
+    def resume(self, level: float) -> None:
+        """Open a passage after a real gap; show the track the record predicts, if any."""
+        resumed = self.open_passage(f"audio resumed at {level:.1f} dBFS")
+        resumed.after_gap = True
+        resumed.opens_side = (
+            resumed.opened_at - self.engine.last_close_at
+            >= rules.RECORD_SIDE_END_SILENCE_SECONDS + self.engine.gap.settings.min_gap_seconds
+        )
+        resumed.intro_seconds = self.engine.gap.intro_seconds
+        if resumed.intro_seconds:
+            self.logger.info(
+                "Passage %s: %.0fs of quiet audio before it (a quiet intro?)",
+                resumed.short_id,
+                resumed.intro_seconds,
+            )
+        if (prediction := self.engine.next_prediction) is not None:
+            self.engine.next_prediction = None
+            self.record.apply_prediction(resumed, prediction)
+
+    def open_passage(self, reason: str) -> Passage:
+        """Open a new passage at the current stream time and make it the engine's open passage."""
+        passage = Passage(
+            window_bytes=self.engine.window_bytes,
+            evidence=TimelineEvidence(self.engine.frame_seconds, self.engine.timed),
+            opened_at=self.engine.stream_seconds,
+            next_local_at=min(rules.EARLY_LOOKUP_FIRST_SECONDS, float(rules.SAMPLE_SECONDS)),
+            next_audd_at=self.engine.first_attempt_seconds,
+            record_epoch=self.engine.record_epoch,
+            started_wall=self.engine.clock(),
+        )
+        self.engine.passage = passage
+        self.logger.info(
+            "Passage %s started (%s); first lookup after %gs of fresh audio",
+            passage.short_id,
+            reason,
+            passage.next_local_at,
+        )
+        return passage
+
+    def _release(self, passage: Passage) -> None:
+        """Free a closed passage's heavy state in a worker thread, not on the event loop."""
+        evidence, windows = passage.evidence, passage.early_windows
+        passage.evidence = TimelineEvidence(self.engine.frame_seconds, self.engine.timed)
+        passage.early_windows = []
+        self.in_background(self._free(evidence, windows))
+        if passage.end_evidence is not None:
+            end_evidence, passage.end_evidence = passage.end_evidence, None
+            self.in_background(self._free(end_evidence, []))
+
+    async def _free(
+        self, evidence: TimelineEvidence, windows: list[tuple[float, Fingerprints]]
+    ) -> None:
+        await self.run_blocking(evidence_release, evidence, windows)
+
+    def close_passage(self, level: float, chunk_seconds: float = 0.0) -> None:
+        """Close the open passage at a confirmed gap: settle what it heard, then forget it."""
+        passage = self.engine.passage
+        self.engine.passage = None  # in-flight tasks for it now discard their results
+        if passage is None:
+            return
+        self.engine.record_epoch += 1
+        self.engine.next_prediction = None
+        if (
+            waiting := self.engine.awaiting_neighbour
+        ) is not None and waiting.passage is not passage:
+            self.engine.awaiting_neighbour = None
+            self.play.play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
+            self.logger.info(
+                "RECORD CONTEXT: %s %s not confirmed: the next passage was not recognized as the "
+                "track after it; nothing learned (passage %s)",
+                waiting.track.position,
+                waiting.track.title,
+                waiting.passage.short_id,
+            )
+        self.record.record_context_at_gap(passage, level, chunk_seconds)
+        self.play.log_play(passage)
+        self._release(passage)
+        self.record.merge_into_record_name(passage)
+        self.timeline.commit_pending_length()
+        self.engine.last_close_at = self.engine.stream_seconds
+        start_from_gap = self.timeline.confirm_start_by_gap(passage, level, chunk_seconds)
+        if passage.track_id is not None and passage.song_start_at is not None:
+            self.engine.last_play = (passage.track_id, passage.opened_at + passage.song_start_at)
+        self.engine.last_entry = (
+            None
+            if passage.track_id is None
+            else passage.continues
+            if passage.continues is not None and passage.continues[2] == passage.track_id
+            else (passage.id, passage.started_wall, passage.track_id)
+        )
+        self.engine.last_doubted = (
+            (passage.track_id, passage.opened_at + passage.doubted_start)
+            if passage.track_id is not None
+            and passage.doubted_start is not None
+            and not passage.song_start_exact
+            else None
+        )
+        # a play of several parts keeps where its first part began (a quiet intro is before it);
+        # an unidentified part in between (a quiet stretch) keeps it too, as last_play (Going Home,
+        # 2026-12-16: a 14 s unidentified passage inside the song)
+        chain = self.engine.last_chain
+        self.engine.last_chain = (
+            chain
+            if passage.track_id is None
+            else (passage.track_id, chain[1], passage.song_start_exact)
+            if passage.continues is not None and chain is not None and chain[0] == passage.track_id
+            else (passage.track_id, passage.opened_at, passage.song_start_exact)
+        )
+        self.logger.info(
+            "Track boundary: %.1f dBFS for %.1fs; passage %s closed after %.0fs (%s)",
+            level,
+            self.engine.gap.silence_seconds,
+            passage.short_id,
+            passage.seconds,
+            describe(passage.metadata)
+            if passage.identified
+            else f"predicted {passage.prediction.position} {passage.prediction.title}"
+            if passage.prediction is not None
+            else "unidentified",
+        )
+        play_start = (
+            passage.play_song_start_at
+            if passage.play_song_start_at is not None
+            else passage.song_start_at
+            if passage.song_start_exact
+            else None
+        )
+        if (
+            passage.track_id is not None
+            and play_start is not None
+            and level > rules.DROPOUT_DBFS
+            and not start_from_gap
+        ):
+            # the chunk that confirmed the gap is not part of the passage
+            song_end = passage.seconds - (self.engine.gap.silence_seconds - chunk_seconds)
+            self.timeline.commit_pending_length()
+            self.engine.pending_length = (
+                passage.track_id,
+                song_end - play_start,
+                self.engine.gap.silence_dbfs,
+            )
+        elif (tail_of := self._soft_boundary_tail(passage, level)) is not None:
+            # the previous track went on past its expected end and stopped here
+            previous = tail_of
+            assert previous.song_start_at is not None  # checked by _soft_boundary_tail
+            tail_end = passage.seconds - (self.engine.gap.silence_seconds - chunk_seconds)
+            length = previous.closed_at + tail_end - previous.song_start_at
+            self.logger.info(
+                "Passage %s was the last %.0fs of track %d after the soft boundary: "
+                "its length on this record is about %.0fs",
+                passage.short_id,
+                tail_end,
+                previous.track_id,
+                length,
+            )
+            self.engine.pending_length = (previous.track_id, length, self.engine.gap.silence_dbfs)
+
+    @staticmethod
+    def _soft_boundary_tail(passage: Passage, level: float) -> ClosedPlay | None:
+        """
+        Return the play this passage most likely finished, or None.
+
+        AudD's length is often another edit's: a soft boundary then cuts a track early (Magic,
+        2026-11-22/23: AudD 258 s, the record ~278 s) and its last seconds become a short passage
+        that nothing identifies, closed by the real gap at the end of the track. That gap gives
+        the track's length on this record. Not when the tail looks like another track: a
+        candidate for a different track, or longer than SOFT_TAIL_MAX_SECONDS.
+        """
+        previous = passage.follows
+        if (
+            previous is None
+            or passage.identified
+            or previous.song_start_at is None
+            or not previous.song_start_exact
+            or level <= rules.DROPOUT_DBFS
+            or passage.seconds > rules.SOFT_TAIL_MAX_SECONDS
+        ):
+            return None
+        other = passage.evidence.best()
+        if (
+            other is not None
+            and other.track_id != previous.track_id
+            and other.votes >= rules.POSTPONE_MIN_VOTES
+        ):
+            return None
+        return previous
+
+    @staticmethod
+    def past_track_end(passage: Passage) -> bool:
+        """Return whether the passage ran past its expected end plus the end guard."""
+        return (
+            passage.track_end_at is not None
+            and passage.seconds >= passage.track_end_at + rules.TRACK_END_GUARD_SECONDS
+        )
+
+    def at_track_end(self, passage: Passage) -> None:
+        """
+        Close an identified passage at its track's end (soft boundary); not a predicted one.
+
+        A predicted passage's end comes from the record's nominal length, which can be wrong
+        (2026-12-10): a soft boundary there would predict, and learn, the next track inside this
+        one. It plays on instead; well past that length the prediction is dropped and the
+        passage is recognized as any unknown one (AudD allowed).
+        """
+        if passage.prediction is None or passage.identified:
+            if self._length_check_first(passage):
+                return
+            self._end_at_track_end(passage)
+            return
+        assert passage.track_end_at is not None  # checked by _past_track_end
+        if passage.seconds < passage.track_end_at + rules.RECORD_LENGTH_TOLERANCE_SECONDS:
+            return
+        predicted, passage.prediction = passage.prediction, None
+        passage.record_tracks = ()
+        passage.verify_sample = None
+        passage.track_end_at = None
+        passage.next_audd_at = min(passage.next_audd_at, passage.seconds)
+        self.logger.info(
+            "RECORD CONTEXT: predicted %s %s - %s is still playing after %.0fs, longer than on "
+            "the record: prediction dropped, recognizing it (passage %s)",
+            predicted.position,
+            predicted.artist,
+            predicted.title,
+            passage.seconds,
+            passage.short_id,
+        )
+
+    def _length_check_first(self, passage: Passage) -> bool:
+        """
+        Return True when the soft boundary waits for a check of a song past its known length.
+
+        Only a song identified when it already played longer than its catalogue length is checked
+        (_check_past_length): its length is another edit's, or its name is wrong. An ordinary soft
+        boundary is not asked about (measured 2026-12-22: no gain, more calls).
+        """
+        if (
+            not passage.past_length
+            or passage.length_trusted
+            or passage.track_end_at is None
+            or self.engine.audd is None
+            or passage.length_checks >= rules.LENGTH_CHECK_ATTEMPTS
+            or not passage.window_ready
+        ):
+            return False
+        if not self.engine.slot_free(passage):
+            return True  # wait for the running step; the check starts on a later chunk
+        passage.next_audd_at = 0.0  # a check, not an identification: not the passage's cadence
+        if self.service.audd_wait_reason(passage) is not None:
+            return True  # busy, spacing or backoff: try again on a later chunk
+        passage.length_checks += 1
+        passage.track_end_at += rules.LENGTH_CHECK_AGAIN_SECONDS
+        self.engine.start(self._check_length_end(passage, bytes(passage.pcm), passage.seconds))
+        return True
+
+    async def _check_length_end(  # noqa: PLR0911 - one return per outcome
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
+        """Ask the service whether the song past its known length has ended."""
+        old_id, old_metadata = passage.track_id, passage.metadata
+        if old_id is None or old_metadata is None:
+            return
+        self.logger.info(
+            "Asking %s whether %s has ended: it plays past its known length (passage %s, check %d)",
+            self.engine.service_name,
+            describe(old_metadata),
+            passage.short_id,
+            passage.length_checks,
+        )
+        hit = await self.service.try_audd(passage, pcm, window_end, holes_checked=True)
+        if not self.is_current(passage) or passage.track_id != old_id:
+            return
+        if hit is None:
+            self.logger.info(
+                "No answer about %s: still checking (passage %s)",
+                describe(old_metadata),
+                passage.short_id,
+            )
+            return
+        if same_song(hit, old_metadata):
+            passage.next_heard = None
+            timecode = hit_timecode(hit)
+            start = passage.song_start_at
+            end = passage.track_end_at
+            known_end = (end or 0.0) - rules.LENGTH_CHECK_AGAIN_SECONDS
+            if (
+                timecode is not None
+                and start is not None
+                and end is not None
+                and start + timecode * self.speed.passage_factor(passage) <= known_end + 3
+            ):
+                # the sample still held this song's own last seconds (a gapless crossfade)
+                passage.track_end_at = (
+                    passage.seconds
+                    + rules.LENGTH_CHECK_TAIL_SECONDS
+                    - rules.TRACK_END_GUARD_SECONDS
+                )
+                self.logger.info(
+                    "%s heard at %.0fs, within its length: its tail; asking again in %.0fs "
+                    "(passage %s)",
+                    describe(old_metadata),
+                    timecode,
+                    rules.LENGTH_CHECK_TAIL_SECONDS,
+                    passage.short_id,
+                )
+                return
+            self.logger.info(
+                "%s still plays: its catalogue length was another edit's; no boundary there "
+                "(passage %s)",
+                describe(old_metadata),
+                passage.short_id,
+            )
+            # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
+            # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
+            passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
+            passage.track_end_at = None
+            passage.learning_capped = False  # learn the rest of the longer edit
+            return
+        timecode = hit_timecode(hit)
+        new_start = (
+            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
+        )
+        if new_start is None or not 0 < new_start < window_end:
+            new_start = window_end - rules.SAMPLE_SECONDS
+        if passage.next_heard is None or not same_song(hit, passage.next_heard):
+            # one answer is not enough for a boundary without a gap (applause on a live record
+            # sounds like another track: Live In Paris 2026-12-22): the same song twice, under
+            # any of its names (Shazam alternates "I'm Your Man (Live)" and "... (Live in Paris,
+            # 1988)": Live In Paris 2026-12-23, compared exactly the check never ended)
+            passage.next_heard = hit
+            passage.track_end_at = (
+                passage.seconds + rules.LENGTH_CHECK_TAIL_SECONDS - rules.TRACK_END_GUARD_SECONDS
+            )
+            self.logger.info(
+                "%s names %s once: asking again in %.0fs before ending %s (passage %s)",
+                self.engine.service_name,
+                describe(hit),
+                rules.LENGTH_CHECK_TAIL_SECONDS,
+                describe(old_metadata),
+                passage.short_id,
+            )
+            return
+        new_id = await self.run_blocking(self.db.upsert_track, hit)
+        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
+        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+            return
+        self.logger.info(
+            "%s names %s from %.0fs: %s ended there (passage %s)",
+            self.engine.service_name,
+            describe(metadata),
+            new_start,
+            describe(old_metadata),
+            passage.short_id,
+        )
+        passage.track_end_at = new_start
+        await self._open_next_song(
+            passage,
+            new_id,
+            metadata,
+            new_start,
+            via=f"{self.engine.service_name} (length check)",
+            duration=song_length(metadata, hit),
+            exact=timecode is not None,
+        )
+
+    def _end_at_track_end(self, passage: Passage) -> None:
+        """Soft boundary: the track should have ended, but no gap came (a gapless record)."""
+        self.engine.passage = None  # in-flight tasks for it now discard their results
+        # in the play history too (until 0.2 a play closed here was missing: Grow Old With Me
+        # into Hold Me, 2026-12-17)
+        self.play.log_play(passage)
+        self._release(passage)
+        self.record.merge_into_record_name(passage)
+        # no gap: nothing after it continues a play across a quiet moment, but the same song
+        # going on past a length that was too short does (_join_after_soft_boundary)
+        self.engine.last_entry = (
+            None
+            if passage.track_id is None
+            else passage.continues
+            if passage.continues is not None and passage.continues[2] == passage.track_id
+            else (passage.id, passage.started_wall, passage.track_id)
+        )
+        self.engine.last_doubted = None
+        self.engine.last_chain = None
+        self.logger.info(
+            "Track boundary (no gap): %s should have ended at %.0fs; passage %s closed after %.0fs",
+            describe(passage.metadata),
+            passage.track_end_at,
+            passage.short_id,
+            passage.seconds,
+        )
+        self.engine.soft_boundaries += 1
+        self.engine.record_epoch += 1
+        self.engine.recent_plays.clear()  # no real gap: not looked back across
+        self.engine.next_prediction = None
+        following = self.open_passage("no gap after the expected end of the previous track")
+        if self.engine.collection is not None and (passage.prediction or passage.record_tracks):
+            # the previous track ran its length: what follows it on the record comes next
+            tracks = (passage.prediction,) if passage.prediction else passage.record_tracks
+            self.in_background(
+                self.record.prepare_prediction(
+                    tracks, None, self.engine.record_epoch, passage.short_id
+                )
+            )
+        if passage.track_id is not None:
+            following.follows = ClosedPlay(
+                passage.id,
+                passage.track_id,
+                passage.song_start_at,
+                passage.song_start_exact,
+                passage.seconds,
+            )
+
+    def end_check_due(self, passage: Passage, window_end: float) -> bool:
+        """Return whether the end check of a needle drop is due and the service may be asked."""
+        return (
+            passage.end_check_at is not None
+            and window_end >= passage.end_check_at
+            and self.is_current(passage)
+            and self.service.audd_wait_reason(passage) is None
+        )
+
+    async def check_end_safely(self, passage: Passage, pcm: bytes, window_end: float) -> None:
+        """Run the end check; log, never raise, when it fails."""
+        try:
+            await self.check_end(passage, pcm, window_end)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception("Could not check the end (passage %s)", passage.short_id)
+
+    async def check_end(  # noqa: PLR0911 - one return per outcome
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
+        """
+        Ask AudD whether the song ended where its first, distrusted timecode said.
+
+        Another title that started after the passage began: the first timecode was right (a
+        needle drop). The old play gets that song start, the passage closes at the new song's
+        start (a soft boundary) and the new passage starts identified; its windows learned
+        under the old name move to the new song, as after any soft boundary.
+        """
+        if await self.service.wait_for_clean_sample(passage, pcm):
+            return  # the check stays due for a cleaner window
+        passage.end_check_at = None
+        passage.end_check_attempts += 1
+        old_id, old_metadata, doubted = passage.track_id, passage.metadata, passage.doubted_start
+        if old_id is None or old_metadata is None or doubted is None:
+            return
+        self.logger.info(
+            "Asking AudD whether %s has ended (passage %s)",
+            describe(old_metadata),
+            passage.short_id,
+        )
+        hit = await self.service.try_audd(
+            passage, pcm, window_end, speed=passage.audd_hit_speed_percent, holes_checked=True
+        )
+        if not self.is_current(passage) or passage.track_id != old_id:
+            return
+        if hit is None:
+            if passage.end_check_attempts < rules.END_CHECK_ATTEMPTS:
+                # again once AudD may be asked: 30 s apart, not the slower cadence of attempts
+                passage.end_check_at = window_end
+                passage.next_audd_at = min(
+                    passage.next_audd_at, passage.seconds + rules.AUDD_MIN_INTERVAL_SECONDS
+                )
+            return
+        if same_song(hit, old_metadata):
+            self.logger.info(
+                "AudD still names %s: its first timecode was another edit's (passage %s)",
+                describe(old_metadata),
+                passage.short_id,
+            )
+            if passage.start_agreed:  # timed by two answers of another edit: back to start 0
+                passage.start_agreed = False
+                passage.track_end_at = None
+                self.timeline.set_track_timing(passage, 0.0, song_length(old_metadata))
+                self.play.publish(self.play.report(passage, old_metadata))
+            return
+        # another song at the implied end: close the needle-drop play there
+        timecode = hit_timecode(hit)
+        new_start = (
+            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
+        )
+        if new_start is None or not 0 < new_start < window_end:
+            self.logger.info(
+                "AudD now names %s, but not at a plausible position: keeping %s (passage %s)",
+                describe(hit),
+                describe(old_metadata),
+                passage.short_id,
+            )
+            return
+        new_id = await self.run_blocking(self.db.upsert_track, hit)
+        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
+        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+            return
+        self.logger.info(
+            "AudD names %s from %.0fs: %s was a needle drop and ended there (passage %s)",
+            describe(metadata),
+            new_start,
+            describe(old_metadata),
+            passage.short_id,
+        )
+        await self._close_needle_drop(
+            passage,
+            new_id,
+            metadata,
+            new_start,
+            f"{self.engine.service_name} (end check)",
+            song_length(metadata, hit),
+        )
+
+    async def _close_needle_drop(  # noqa: PLR0913, PLR0917 - one step of two end checks
+        self,
+        passage: Passage,
+        new_id: int,
+        metadata: dict[str, Any],
+        new_start: float,
+        via: str,
+        duration: TrackLength | None,
+    ) -> None:
+        """Close this play at new_start, the next song's start: the doubted timecode was right."""
+        doubted = passage.doubted_start
+        if doubted is None:
+            return
+        # the first timecode was right: this play started there
+        passage.song_start_at, passage.song_start_exact = doubted, True
+        passage.track_end_at = new_start
+        await self.memory.settle(passage)
+        if not self.is_current(passage):
+            return
+        await self._open_next_song(
+            passage, new_id, metadata, new_start, via=via, duration=duration, exact=True
+        )
+
+    async def _open_next_song(  # noqa: PLR0913 - the next song and how it was found
+        self,
+        passage: Passage,
+        new_id: int,
+        metadata: dict[str, Any],
+        new_start: float,
+        *,
+        via: str,
+        duration: TrackLength | None,
+        exact: bool,
+    ) -> None:
+        """
+        Close the play at its track_end_at and open the next passage as the song found there.
+
+        The one step every "is the next song there?" check ends with: the end check of a needle
+        drop (by the service or the stored plays) and the length check of a song past its length.
+        """
+        closed_at = passage.seconds
+        self._end_at_track_end(passage)
+        following = self.engine.passage
+        if following is None:
+            return
+        self.song.identify(
+            following,
+            new_id,
+            metadata,
+            via=via,
+            song_start_at=new_start - closed_at,
+            song_start_exact=exact,
+            duration=duration,
+        )
+        await self.memory.settle(following)
+
+    def local_end_check_due(self, passage: Passage, window_end: float) -> bool:
+        """Return whether the local end check of a needle drop is due (around its implied end)."""
+        implied = passage.implied_end_at
+        return (
+            rules.LOCAL_END_CHECK
+            and implied is not None
+            and passage.doubted_start is not None
+            and not passage.song_start_exact
+            and implied + rules.LOCAL_END_CHECK_FROM_SECONDS
+            <= window_end
+            <= implied + rules.LOCAL_END_CHECK_UNTIL_SECONDS
+            and self.is_current(passage)
+        )
+
+    async def _next_song_evidence(
+        self, evidence: TimelineEvidence, local: LocalLookup, old_id: int
+    ) -> tuple[Coherence | None, dict[str, Any] | None]:
+        """
+        Return the accepted evidence of another track than old_id, with its metadata.
+
+        This track's own plays may hold the next song's start too (a play whose end came late),
+        so the best single reference can be this track itself: the strongest other track counts.
+        """
+        candidate, metadata = local.best, local.metadata
+        if (
+            candidate is not None
+            and candidate.track_id != old_id
+            and candidate.best_votes >= rules.STRONG_VOTES
+            and candidate.ratio >= rules.STRONG_RATIO
+            and (candidate.moments is None or candidate.moments >= rules.STRONG_MIN_MOMENTS)
+        ):
+            found = await self.run_blocking(evidence_best, evidence, candidate.track_id, 0, None)
+            return found, metadata
+        coherence: Coherence | None = None
+        for track_id in await self.run_blocking(
+            other_tracks, local.rows, old_id, rules.LOCAL_END_CHECK_CANDIDATES
+        ):
+            found = await self.run_blocking(
+                evidence_best,
+                evidence,
+                track_id,
+                rules.COHERENT_ORDINARY_VOTES,
+                rules.COHERENT_LARGE_VOTES,
+            )
+            if found is not None and (coherence is None or found.votes > coherence.votes):
+                coherence = found
+        if coherence is None or coherence.votes < rules.COHERENT_VOTES:
+            return None, None
+        if coherence.lookups < rules.COHERENT_LOOKUPS:
+            return None, None
+        return coherence, await self.run_blocking(self.db.track_metadata, coherence.track_id)
+
+    async def check_end_locally(
+        self, passage: Passage, query: Fingerprints, window_end: float
+    ) -> bool:
+        """
+        Look for the next song where a distrusted AudD timecode said this one would end.
+
+        Two independent witnesses agree then: AudD's first timecode plus its length, and the
+        stored plays of the next song (its start in this passage). Return True if the play was
+        closed there; no AudD request is needed.
+        """
+        old_id, old_metadata, implied = passage.track_id, passage.metadata, passage.implied_end_at
+        if old_id is None or old_metadata is None or implied is None:
+            return False
+        if passage.end_evidence is None:
+            passage.end_evidence = TimelineEvidence(self.engine.frame_seconds, self.engine.timed)
+        evidence = passage.end_evidence
+        local = await self.run_blocking(self.db.lookup, query, passage.id)
+        if not self.is_current(passage) or passage.track_id != old_id:
+            return False
+        await self.run_blocking(
+            evidence_add,
+            evidence,
+            query,
+            local.rows,
+            window_end - rules.SAMPLE_SECONDS,
+            True,  # noqa: FBT003 - a new lookup
+            self.song.divisor(window_end) < DENSITY_DIVISOR,
+        )
+        if not self.is_current(passage) or passage.track_id != old_id:
+            return False
+        coherence, metadata = await self._next_song_evidence(evidence, local, old_id)
+        if (
+            not self.is_current(passage)
+            or passage.track_id != old_id
+            or coherence is None
+            or metadata is None
+        ):
+            return False
+        new_start, _ = local_song_start(metadata, coherence)
+        if (
+            new_start is None
+            or not 0 < new_start < window_end
+            or abs(new_start - implied) > rules.NEEDLE_DROP_END_TOLERANCE_SECONDS
+        ):
+            self.logger.info(
+                "Local end check: %s plays here, but from %s, not near the end AudD's first "
+                "timecode implied (%.0fs) (passage %s)",
+                describe(metadata),
+                "?" if new_start is None else f"{new_start:.0f}s",
+                implied,
+                passage.short_id,
+            )
+            return False
+        self.logger.info(
+            "Recognized %s locally from %.0fs (%d votes), where AudD's first timecode said %s "
+            "would end (%.0fs): a needle drop, no AudD needed (passage %s)",
+            describe(metadata),
+            new_start,
+            coherence.votes,
+            describe(old_metadata),
+            implied,
+            passage.short_id,
+        )
+        await self._close_needle_drop(
+            passage,
+            coherence.track_id,
+            metadata,
+            new_start,
+            "local (end check)",
+            song_length(metadata),
+        )
+        return True

@@ -192,10 +192,10 @@ async def test_a_dense_cluster_is_not_identified_until_it_has_ordinary_votes(
     passage = h.engine.passage
     passage.evidence = _evidence_of([_dense_only(n) for n in range(7)], dense=True)
     passage.evidence.lookups = 3
-    assert not await h.engine._judge_timeline(passage)
+    assert not await h.engine.song.judge_timeline(passage)
     for n in range(1, 5):
         passage.evidence.add({_ordinary(n): [0]}, _rows(1, "ref", [(_ordinary(n), 30.0)]), 0.0)
-    assert await h.engine._judge_timeline(passage)
+    assert await h.engine.song.judge_timeline(passage)
 
 
 def test_evidence_at_random_shifts_never_adds_up() -> None:
@@ -777,7 +777,7 @@ async def test_no_samples_kept_when_the_option_is_off(make_harness: Any) -> None
     h = make_harness()
     await h.play(1, 30)
     assert h.samples is None
-    assert h.engine._save_sample is None
+    assert h.engine.save_sample is None
 
 
 async def test_no_match_reason_is_logged(
@@ -853,20 +853,21 @@ async def test_audd_is_postponed_only_for_a_promising_candidate(make_harness: An
     h = make_harness()
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
-    assert not await h.engine._postpone_audd(passage)  # option off
+    assert not await h.engine.song.postpones_service(passage)  # option off
     h.engine.postpone_audd = True
-    assert not await h.engine._postpone_audd(passage)  # no candidate yet
+    assert not await h.engine.song.postpones_service(passage)  # no candidate yet
     passage.confirmer.consider(_candidate(7, 1, 1.0))  # an accidental 1-vote candidate
-    assert not await h.engine._postpone_audd(passage)
+    assert not await h.engine.song.postpones_service(passage)
     passage.confirmer.consider(_candidate(7, 2, 1.0))  # 2 votes: accidental ones reach that
-    assert not await h.engine._postpone_audd(passage)
+    assert not await h.engine.song.postpones_service(passage)
     passage.confirmer.consider(_candidate(7, 3, 1.0))  # 3: rarely paid off live (2026-11-27)
-    assert not await h.engine._postpone_audd(passage)
+    assert not await h.engine.song.postpones_service(passage)
     passage.confirmer = MatchConfirmer()  # (a second credible one would identify the passage)
     passage.confirmer.consider(_candidate(7, 4, 1.0))  # a promising candidate
-    assert await h.engine._postpone_audd(passage)
-    assert await h.engine._postpone_audd(passage)
-    assert not await h.engine._postpone_audd(passage)  # at most MAX_AUDD_POSTPONES per passage
+    assert await h.engine.song.postpones_service(passage)
+    assert await h.engine.song.postpones_service(passage)
+    # at most MAX_AUDD_POSTPONES per passage
+    assert not await h.engine.song.postpones_service(passage)
     assert passage.audd_postponed == rules.MAX_AUDD_POSTPONES
 
 
@@ -877,11 +878,11 @@ async def test_audd_waits_for_the_ordinary_votes_of_a_cluster(make_harness: Any)
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
     passage.evidence = _evidence_of([_dense_only(n) for n in range(5)], dense=True)
-    assert not await h.engine._postpone_audd(passage)  # 5 votes: not enough
+    assert not await h.engine.song.postpones_service(passage)  # 5 votes: not enough
     passage.evidence = _evidence_of([_dense_only(n) for n in range(6)], dense=True)
-    assert await h.engine._postpone_audd(passage)
-    assert await h.engine._postpone_audd(passage)
-    assert not await h.engine._postpone_audd(passage)
+    assert await h.engine.song.postpones_service(passage)
+    assert await h.engine.song.postpones_service(passage)
+    assert not await h.engine.song.postpones_service(passage)
 
 
 async def test_audd_is_not_postponed_when_it_is_not_due(make_harness: Any) -> None:
@@ -891,7 +892,7 @@ async def test_audd_is_not_postponed_when_it_is_not_due(make_harness: Any) -> No
     passage = _due_passage(h)
     passage.seconds = 18.0  # before the first AudD attempt
     passage.confirmer.consider(_candidate(7, 3, 1.0))
-    assert not await h.engine._postpone_audd(passage)
+    assert not await h.engine.song.postpones_service(passage)
     assert passage.audd_postponed == 0
 
 
@@ -901,7 +902,7 @@ async def test_without_token_nothing_is_postponed(make_harness: Any) -> None:
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
     passage.confirmer.consider(_candidate(7, 3, 1.0))
-    assert not await h.engine._postpone_audd(passage)
+    assert not await h.engine.song.postpones_service(passage)
 
 
 # ---------------------------------------------------------------- gapless guard

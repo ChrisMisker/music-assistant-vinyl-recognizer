@@ -47,6 +47,7 @@ from replay_recording import (  # noqa: E402
 
 from vinyl_recognizer import engine as eng  # noqa: E402
 from vinyl_recognizer.engine import rules  # noqa: E402
+from vinyl_recognizer.engine.song import SongPart  # noqa: E402
 from vinyl_recognizer.fingerprints import (  # noqa: E402
     DENSITY_DIVISOR,
     PANAKO_FRAME_SECONDS,
@@ -65,15 +66,28 @@ MIN_CLUSTER = 4  # clusters below this can never be accepted by any rule tested
 WRONG_LIVE = {"9f5618bc", "54925ef2", "0c177af4", "5d0ecf22"}
 
 
+class _CaptureSong(SongPart):
+    """The real Song part, but a lookup only records its window (nothing is identified)."""
+
+    engine: _Capture
+
+    async def recognize(self, passage: Any, pcm: bytes, window_end: float) -> None:
+        """Record the window's fingerprints instead of looking them up."""
+        query = await self.engine.fingerprint(pcm, self.divisor(window_end))
+        self.engine.captured.append(
+            (passage.id, self.engine.fed - passage.seconds, window_end, query)
+        )
+
+
 class _Capture(eng.RecognitionEngine):
-    """The real engine, but a lookup only records its window (nothing is identified)."""
+    """The real engine with a capturing Song part."""
 
     captured: list[tuple[str, float, float, dict[str, list[int]]]]
     fed = 0
 
-    async def _recognize(self, passage: Any, pcm: bytes, window_end: float) -> None:
-        query = await self._fingerprint(pcm, self._divisor(window_end))
-        self.captured.append((passage.id, self.fed - passage.seconds, window_end, query))
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.song = _CaptureSong(self)
 
 
 def windows_of(session: str, files: list[Path]) -> list[dict[str, Any]]:
@@ -94,7 +108,7 @@ def windows_of(session: str, files: list[Path]) -> list[dict[str, Any]]:
             fmt=fmt,
             gap_settings=eng.GapSettings(),
             fingerprint=fp,
-            db=None,  # type: ignore[arg-type]
+            db=None,
             audd=None,
             publish=lambda _m: True,
             spawn=asyncio.get_running_loop().create_task,

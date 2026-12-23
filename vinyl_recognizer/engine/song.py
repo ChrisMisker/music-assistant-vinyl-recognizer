@@ -7,14 +7,23 @@ Accepting a local match (MatchConfirmer) and comparing names (one owner: same_so
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ..collection import same_artist, similar_title
-from ..database import ALIASES, track_key
-from ..fingerprints import QueryMatch
+from ..database import POSITION_CHECKED
+from ..fingerprints import DENSITY_DIVISOR, Fingerprints, QueryMatch
+from ..recognition import hit_timecode
 from . import rules
+from .base import Part
+from .evidence import coherent_votes_required, evidence_add, evidence_best
+from .names import describe, same_song
+from .timeline import TrackLength, song_length
+
+if TYPE_CHECKING:
+    from ..database import LocalLookup
+    from .passage import Passage
 
 
 class Decision(StrEnum):
@@ -87,42 +96,522 @@ class MatchConfirmer:
         return Decision.REJECT
 
 
-def nonempty_text(value: Any) -> str | None:
-    """Return a non-empty string value, else None."""
-    return value if isinstance(value, str) and value else None
-
-
-def same_recording(hit: dict[str, Any], metadata: dict[str, Any]) -> bool:
+class SongPart(Part):
     """
-    Return whether a service answer names this track's recording: its key or one of its aliases.
+    Song: which song is it, and how sure?.
 
-    Stricter than same_song: the key ignores only edition suffixes like "(Remastered)", so a
-    "(Live)" answer for a studio track does not give the studio track its length or position.
+    Local lookups and their acceptance (MatchConfirmer, TimelineEvidence), the service
+    fallback, identification, and doubting a name (title check). Rule switches: postpone-
+    service, title-check, title-unanswered.
     """
-    return track_key(hit) in {track_key(metadata), *metadata.get(ALIASES, [])}
 
+    async def recognize(  # noqa: C901 - one recognition step, guarded after each await
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
+        """Look the window up locally and judge it; ask the service when the local lookup misses."""
+        try:
+            query = await self.engine.fingerprint(pcm, self.divisor(window_end))
+            if not self.is_current(passage):
+                return
+            full = len(pcm) >= self.engine.window_bytes  # an early lookup has less audio
+            window_start = window_end - len(pcm) / self.engine.fmt.bytes_per_second
+            kept = rules.MAX_PREDICTED_WINDOWS if passage.prediction else rules.MAX_EARLY_WINDOWS
+            self.record.keep_verify_sample(passage, pcm, window_end, full=full)
+            if full and len(passage.early_windows) < kept:
+                passage.early_windows.append((window_end, query))
+                passage.early_holes[window_end] = await self.memory.holes(pcm)
+            local = await self.run_blocking(self.db.lookup, query, passage.id)
+            if not self.is_current(passage):
+                return
+            dense = self.divisor(window_end) < DENSITY_DIVISOR
+            await self.run_blocking(
+                evidence_add,
+                passage.evidence,
+                query,
+                local.rows,
+                window_start,
+                True,  # noqa: FBT003 - a new lookup
+                dense,
+            )
+            if not self.is_current(passage):
+                return
+            local = await self._other_phases(passage, pcm, window_end, local)
+            if local is None:
+                return
+            if await self._judge_local(passage, local):
+                await self.memory.store_early_windows(passage)
+                return
+            if not full:
+                return  # AudD and the placeholder wait for the first full window
+            if passage.prediction is not None:
+                await self.record.check_prediction(passage, pcm, query, window_end)
+            elif not await self.postpones_service(passage):
+                await self.recognize_with_audd(passage, pcm, query, window_end)
+            if self.is_current(passage) and not passage.identified:
+                self._clear_stale_track(passage)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.logger.exception("Recognition failed (passage %s)", passage.short_id)
 
-def same_song(hit: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    """
-    Return whether a service answer names this track: the one "same song?" rule of the checks.
+    async def _other_phases(
+        self, passage: Passage, pcm: bytes, window_end: float, local: LocalLookup
+    ) -> LocalLookup | None:
+        """
+        Look up the same window at other sub-frame offsets; return the strongest result.
 
-    The same key or one of the track's aliases (names merged by hand), or the same artist with a
-    similar title: the record rules' spelling tolerance (collection.similar_title, measured on 321
-    tracks in 0.1.1) also covers the service's own variants, e.g. "I'm Your Man (Live)" and
-    "I'm Your Man (Live in Paris, 1988)" (Live In Paris 2026-12-23: compared by key, the length
-    check never heard the next song twice). Used by every check that asks whether an answer names
-    the song (end check, title check, length check, the next song); taking a length, position or
-    speed from an answer needs the same recording (same_recording).
-    """
-    if same_recording(hit, metadata):
+        Panako hashes depend on where the audio falls on the 2048-sample frame grid: half a
+        frame of offset keeps ~1 % of the hashes of identical audio. Two plays of a record land
+        at random offsets, so a lookup is repeated with the window shifted by k/phases of a frame
+        (k = 1..phases-1). All phases count as one lookup for the evidence; references are learned
+        from phase 0 only. Returns None if the passage changed meanwhile.
+        """
+        frame_bytes = self.engine.fmt.channels * self.engine.fmt.sample_width
+        hop_frames = self.engine.frame_seconds * self.engine.fmt.sample_rate
+        best = local
+        for k in range(1, self.engine.lookup_phases):
+            skip = round(hop_frames * k / self.engine.lookup_phases)
+            query = await self.engine.fingerprint(
+                pcm[skip * frame_bytes :], self.divisor(window_end)
+            )
+            if not self.is_current(passage):
+                return None
+            found = await self.run_blocking(self.db.lookup, query, passage.id)
+            if not self.is_current(passage):
+                return None
+            start = (
+                window_end
+                - len(pcm) / self.engine.fmt.bytes_per_second
+                + skip / self.engine.fmt.sample_rate
+            )
+            dense = self.divisor(window_end) < DENSITY_DIVISOR
+            await self.run_blocking(
+                evidence_add,
+                passage.evidence,
+                query,
+                found.rows,
+                start,
+                False,  # noqa: FBT003 - another phase of the same lookup
+                dense,
+            )
+            if not self.is_current(passage):
+                return None
+            if found.best is not None and (
+                best.best is None or found.best.best_votes > best.best.best_votes
+            ):
+                best = found
+        return best
+
+    async def recognize_with_audd(
+        self, passage: Passage, pcm: bytes, query: Fingerprints, window_end: float
+    ) -> None:
+        """Ask AudD (if allowed); on a hit identify the passage and learn its windows."""
+        hit = await self.service.try_audd(passage, pcm, window_end)
+        if passage.identified:
+            if hit is not None:
+                self.logger.info(
+                    "%s answered %s after the passage was recognized locally: kept the local "
+                    "recognition (passage %s)",
+                    self.engine.service_name,
+                    describe(hit),
+                    passage.short_id,
+                )
+            return
+        if hit is None and self.speed.sweep_due(passage):
+            hit = await self.speed.speed_sweep(passage, pcm, window_end)
+        elif hit is not None and passage.audd_hit_speed_percent is not None:
+            await self.speed.learn_speed(passage.audd_hit_speed_percent)
+        if hit is None or not self.is_current(passage):
+            return
+        track_id = await self.run_blocking(self.db.upsert_track, hit)
+        # show what is stored: a known track keeps its first metadata (see upsert_track)
+        metadata = await self.run_blocking(self.db.track_metadata, track_id) or hit
+        if not self.is_current(passage):
+            return
+        answered_by = str(hit.get("service") or self.engine.service_name)
+        self.logger.info(
+            "%s HIT: %s (passage %s, attempt %d)",
+            answered_by,
+            describe(metadata),
+            passage.short_id,
+            passage.audd_attempts,
+        )
+        # Timing comes from this hit: the timecode is where this sample ended in the song.
+        duration = song_length(metadata, hit)
+        timecode = hit_timecode(hit)
+        song_start_at, exact = self.timeline.audd_song_start(
+            passage, track_id, metadata, window_end, timecode, duration=duration
+        )
+        if exact and timecode is not None:
+            metadata = await self.timeline.ran_past_length(
+                passage, track_id, metadata, timecode, hit
+            )
+            if not self.is_current(passage):
+                return
+        self.identify(
+            passage,
+            track_id,
+            metadata,
+            via=answered_by,
+            song_start_at=song_start_at,
+            song_start_exact=exact,
+            duration=duration,
+        )
+        await self.memory.settle(passage)
+        # Learn every lookup window of this passage, including the one AudD identified.
+        if not passage.early_windows or passage.early_windows[-1][0] != window_end:
+            passage.early_windows.append((window_end, query))
+            passage.early_holes[window_end] = await self.memory.holes(pcm)
+        await self.memory.store_early_windows(passage)
+
+    async def _judge_local(self, passage: Passage, local: LocalLookup) -> bool:
+        """Apply the acceptance rules; return True if the passage got identified."""
+        candidate, metadata = local.best, local.metadata
+        decision = Decision.REJECT
+        if candidate is None or metadata is None:
+            passage.confirmer.record_miss()
+            self.logger.debug("LOCAL MISS: no candidate (passage %s)", passage.short_id)
+        else:
+            decision = passage.confirmer.consider(candidate)
+            coherence = await self.run_blocking(
+                evidence_best, passage.evidence, candidate.track_id, 0, None
+            )
+            if (
+                decision is Decision.ACCEPT_CONFIRMED
+                and rules.CONFIRM_COHERENT_VOTES > 0  # 0 switches the rule off (experiments)
+            ) and (
+                coherence is None
+                or coherence.votes < rules.CONFIRM_COHERENT_VOTES
+                or coherence.lookups < rules.CONFIRMATIONS_REQUIRED
+            ):
+                # The windows agree on the track but not on the time shift: not yet one recording.
+                decision = Decision.PENDING
+                passage.confirmer.pending_track_id = candidate.track_id
+                passage.confirmer.pending_count = rules.CONFIRMATIONS_REQUIRED - 1
+            self.logger.info(
+                "LOCAL %s: %s votes=%d moments=%s acc=%d ratio=%.3f shared=%d ref=%d offset=%+d "
+                "ref_passage=%s at=%.0fs -> %s (passage %s)",
+                "HIT" if decision.accepted else "CANDIDATE",
+                describe(metadata),
+                candidate.best_votes,
+                "-" if candidate.moments is None else candidate.moments,
+                coherence.votes if coherence else 0,
+                candidate.ratio,
+                candidate.shared_hashes,
+                candidate.reference_id,
+                candidate.best_offset,
+                candidate.reference_passage_id[:8],
+                passage.seconds,
+                decision.value,
+                passage.short_id,
+            )
+            if decision.accepted:
+                start, exact = self.timeline.local_song_start(passage, metadata, coherence)
+                self.identify(
+                    passage,
+                    candidate.track_id,
+                    metadata,
+                    via="local",
+                    song_start_at=start,
+                    song_start_exact=exact,
+                    duration=song_length(metadata),
+                )
+                await self.memory.settle(passage)
+                return True
+        return await self.judge_timeline(passage)
+
+    async def judge_timeline(self, passage: Passage) -> bool:
+        """Accept the strongest time-consistent cluster once it has enough evidence."""
+        coherence = await self.run_blocking(
+            evidence_best,
+            passage.evidence,
+            None,
+            rules.COHERENT_ORDINARY_VOTES,
+            rules.COHERENT_LARGE_VOTES,
+        )
+        if coherence is None or coherence.votes < coherent_votes_required(passage.evidence.lookups):
+            return False
+        if coherence.lookups < rules.COHERENT_LOOKUPS and not (
+            coherence.votes >= rules.COHERENT_SINGLE_LOOKUP_VOTES
+            and coherence.ordinary_votes >= rules.COHERENT_ORDINARY_VOTES
+        ):
+            return False
+        metadata = await self.run_blocking(self.db.track_metadata, coherence.track_id)
+        if metadata is None or not self.is_current(passage):
+            return False
+        passage.confirmer.reset()
+        self.logger.info(
+            "LOCAL HIT: %s votes=%d acc=%d ratio=1.000 lookups=%d shift=%+.2fs "
+            "ref_passage=%s at=%.0fs -> %s (passage %s)",
+            describe(metadata),
+            coherence.latest_votes,
+            coherence.votes,
+            coherence.lookups,
+            coherence.shift_seconds,
+            coherence.reference_passage_id[:8],
+            passage.seconds,
+            Decision.ACCEPT_COHERENT.value,
+            passage.short_id,
+        )
+        start, exact = self.timeline.local_song_start(passage, metadata, coherence)
+        self.identify(
+            passage,
+            coherence.track_id,
+            metadata,
+            via="local",
+            song_start_at=start,
+            song_start_exact=exact,
+            duration=song_length(metadata),
+        )
+        await self.memory.settle(passage)
         return True
-    return same_artist(
-        str(hit.get("artist") or ""), str(metadata.get("artist") or "")
-    ) and similar_title(str(hit.get("title") or ""), str(metadata.get("title") or ""))
 
+    def divisor(self, window_end: float) -> int:
+        """Fingerprint density for a window: denser at the start of a passage when enabled."""
+        if self.engine.fast_start_seconds and window_end <= self.engine.fast_start_seconds:
+            return rules.FAST_START_DENSITY_DIVISOR
+        return DENSITY_DIVISOR
 
-def describe(metadata: dict[str, Any] | None) -> str:
-    """Return 'Artist - Title' for logs."""
-    if not metadata:
-        return "<unknown>"
-    return f"{metadata.get('artist')} - {metadata.get('title')}"
+    async def postpones_service(self, passage: Passage) -> bool:
+        """Return True (and log) when AudD is due but a local candidate looks promising."""
+        if not self.engine.postpone_audd or self.engine.audd is None:
+            return False
+        if passage.audd_postponed >= rules.MAX_AUDD_POSTPONES:
+            return False
+        latest = passage.confirmer.latest
+        track_id = latest[0] if latest and latest[1] >= rules.POSTPONE_MIN_VOTES else None
+        coherence = await self.run_blocking(evidence_best, passage.evidence, track_id, 0, None)
+        if track_id is None:
+            # or a cluster that would be accepted but for its ordinary votes (a genuine one mostly
+            # gets them a lookup later: regression 2026-11-22, 5 of 170 local hits went to AudD)
+            if (
+                coherence is None
+                or coherence.votes < coherent_votes_required(passage.evidence.lookups)
+                or coherence.lookups < rules.COHERENT_LOOKUPS
+            ):
+                return False  # no promising candidate
+            track_id = coherence.track_id
+        if self.service.audd_wait_reason(passage) is not None:
+            return False  # AudD isn't due anyway
+        passage.audd_postponed += 1
+        self.logger.info(
+            "AudD postponed (%d/%d): local candidate track %d has %d votes so far (passage %s)",
+            passage.audd_postponed,
+            rules.MAX_AUDD_POSTPONES,
+            track_id,
+            coherence.votes if coherence else (latest[1] if latest else 0),
+            passage.short_id,
+        )
+        return True
+
+    def identify(  # noqa: PLR0913 - timing is optional and keyword-only
+        self,
+        passage: Passage,
+        track_id: int,
+        metadata: dict[str, Any],
+        *,
+        via: str,
+        song_start_at: float | None = None,
+        song_start_exact: bool = False,
+        duration: TrackLength | None = None,
+    ) -> None:
+        """Mark the passage identified, report metadata and start learning."""
+        self.logger.info(
+            "Identified %s via %s after %.0fs (passage %s, AudD calls %d%s)",
+            describe(metadata),
+            via,
+            passage.seconds,
+            passage.short_id,
+            passage.audd_attempts,
+            f", calibration requests {passage.calibration_requests}"
+            if passage.calibration_requests
+            else "",
+        )
+        if self.engine.pending_length is not None:
+            pending_track, pending_seconds, _ = self.engine.pending_length
+            expected = song_length(metadata)
+            if (
+                pending_track == track_id
+                and passage.after_gap
+                and not (
+                    expected is not None
+                    and pending_seconds >= expected.seconds - rules.END_REACHED_SECONDS
+                )
+            ):
+                self.logger.info(
+                    "The gap before passage %s was not the end of %s (the same song came back "
+                    "after %.0fs of it): no length observed",
+                    passage.short_id,
+                    describe(metadata),
+                    pending_seconds,
+                )
+                self.engine.pending_length = None
+            else:
+                self.timeline.commit_pending_length()
+        if (predicted := passage.prediction) is not None:
+            passage.prediction = None
+            passage.contradicted = predicted
+            passage.verify_sample = None
+            passage.track_end_at = None  # the predicted track's end, not this one's
+            self.logger.info(
+                "RECORD CONTEXT: %s %s - %s was predicted; %s identified %s (passage %s)",
+                predicted.position,
+                predicted.artist,
+                predicted.title,
+                via,
+                describe(metadata),
+                passage.short_id,
+            )
+        passage.track_id = track_id
+        passage.metadata = metadata
+        previous = self.play.join_after_soft_boundary(passage, track_id)
+        if (
+            previous is not None
+            and previous.song_start_at is not None
+            and previous.song_start_exact
+            and via == "local"
+        ):
+            # the same play went on. Its length is measured from the play's song start, not from
+            # this part's own local position (a repeating chorus put Boney M. 34 s off, and its
+            # length was then measured 37 s short). The timing keeps the local position: a live
+            # medley goes on into the next song without a gap, and the end it predicts splits
+            # them (Bee Gees live, 2026-11-25: How Deep Is Your Love into You Should Be Dancing).
+            passage.play_song_start_at = previous.song_start_at - previous.closed_at
+        passage.identified_locally = via == "local"
+        passage.via, passage.outcome = via, None
+        passage.confirmer.reset()
+        passage.next_learn_at = passage.seconds + rules.LEARN_INTERVAL_SECONDS
+        passage.identified_at = passage.seconds
+        if via == "local" and duration is None:
+            self.timeline.ask_length(passage, metadata)
+        self.timeline.set_track_timing(passage, song_start_at, duration)
+        passage.song_start_exact = song_start_exact and song_start_at is not None
+        if (
+            via == "local"
+            and not passage.song_start_exact
+            and self.engine.audd is not None
+            and not metadata.get(POSITION_CHECKED)  # once per track, whatever AudD answered
+        ):
+            passage.position_checks_left = rules.MAX_POSITION_CHECKS_PER_PASSAGE
+        if not passage.song_start_exact:
+            passage.position_lookups_left = rules.LATER_POSITION_LOOKUPS  # keep the evidence
+        else:
+            passage.evidence.clear()  # not needed once identified
+        if self.play.publish(self.play.report(passage, metadata)):
+            self.engine.shown_passage_id = passage.id
+            passage.shown = self.engine.last_report
+            self.logger.info("Reported stream metadata: %s", describe(metadata))
+            if self.engine.collection is not None:
+                self.in_background(self.record.attach_record(passage, predicted))
+        else:
+            # MA declined: the source has metadata of its own, or the session is gone.
+            self.logger.info("Music Assistant declined our metadata; recognition stopped")
+            self.engine.stopped = True
+
+    def _clear_stale_track(self, passage: Passage) -> None:
+        """Stop showing an earlier passage's track once this passage is clearly something else."""
+        if self.engine.shown_passage_id is None or self.engine.shown_passage_id == passage.id:
+            return
+        self.play.withdraw_shown_track(f"passage {passage.short_id} is not identified yet")
+
+    def title_check_due(self, passage: Passage) -> bool:
+        """Return whether a doubted title is to be checked and the service may be asked."""
+        return (
+            passage.title_checks_left > 0
+            and self.is_current(passage)
+            and self.service.audd_wait_reason(passage) is None
+        )
+
+    async def check_title(  # noqa: PLR0911 - every outcome returns early
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> None:
+        """Ask AudD once more about a title that came with an implausible timecode."""
+        if await self.service.wait_for_clean_sample(passage, pcm):
+            return  # the check stays due for a cleaner window
+        passage.title_checks_left -= 1
+        old_id, old_metadata = passage.track_id, passage.metadata
+        if old_id is None or old_metadata is None:
+            return
+        self.logger.info(
+            "Checking the title %s with AudD once more (passage %s)",
+            describe(old_metadata),
+            passage.short_id,
+        )
+        hit = await self.service.try_audd(
+            passage, pcm, window_end, speed=passage.audd_hit_speed_percent, holes_checked=True
+        )
+        if not self.is_current(passage) or passage.track_id != old_id:
+            return
+        if hit is None:
+            self._title_check_unanswered(passage, old_metadata)
+            return
+        if same_song(hit, old_metadata):
+            self.logger.info(
+                "AudD confirms %s (passage %s)", describe(old_metadata), passage.short_id
+            )
+            agreed = self.timeline.agreeing_start(passage, hit, window_end)
+            await self._end_title_doubt(passage)
+            if agreed and self.is_current(passage) and passage.metadata is not None:
+                self.play.publish(self.play.report(passage, passage.metadata))
+            return
+        factor = self.speed.passage_factor(passage)
+        timecode = hit_timecode(hit)
+        start = None if timecode is None else window_end - timecode * factor
+        if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:
+            self.logger.info(
+                "AudD now names it %s, but not at a plausible position either: keeping %s "
+                "(passage %s)",
+                describe(hit),
+                describe(old_metadata),
+                passage.short_id,
+            )
+            await self._end_title_doubt(passage)
+            return
+        new_id = await self.run_blocking(self.db.upsert_track, hit)
+        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
+        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+            return
+        moved = await self.run_blocking(self.db.reassign_passage, old_id, passage.id, new_id)
+        self.logger.info(
+            "AudD names it %s with a plausible position (song started at %.0fs): not %s; "
+            "moved %d learned windows (passage %s)",
+            describe(metadata),
+            start,
+            describe(old_metadata),
+            moved,
+            passage.short_id,
+        )
+        passage.track_end_at = None
+        passage.settled = False
+        passage.learning_capped = False
+        self.identify(
+            passage,
+            new_id,
+            metadata,
+            via=f"{self.engine.service_name} (title checked)",
+            song_start_at=start,
+            song_start_exact=True,
+            duration=song_length(metadata, hit),
+        )
+        await self.memory.settle(passage)
+        await self._end_title_doubt(passage)
+
+    def _title_check_unanswered(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """No answer is no confirmation: keep the doubt and ask again later (a few times)."""
+        passage.title_checks_unanswered += 1
+        if passage.title_checks_unanswered < rules.MAX_UNANSWERED_TITLE_CHECKS:
+            passage.title_checks_left = 1
+        self.logger.info(
+            "No answer about the title %s (%d/%d): still in doubt, not learned yet (passage %s)",
+            describe(metadata),
+            passage.title_checks_unanswered,
+            rules.MAX_UNANSWERED_TITLE_CHECKS,
+            passage.short_id,
+        )
+
+    async def _end_title_doubt(self, passage: Passage) -> None:
+        """Learn the windows kept while the title was in doubt (the check answered)."""
+        if not passage.title_doubted or not self.is_current(passage):
+            return
+        passage.title_doubted = False
+        await self.memory.store_early_windows(passage)

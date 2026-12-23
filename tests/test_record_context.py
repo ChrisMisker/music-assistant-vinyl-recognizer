@@ -292,16 +292,16 @@ async def test_a_fade_out_may_end_a_nominal_length_early(make_harness: Any) -> N
 def test_lengths_measured_here_are_held_to_ten_seconds(make_harness: Any) -> None:
     engine = make_harness(records=FakeRecords(RECORD)).engine
     a1 = RECORD[0]  # 60 s on Discogs
-    assert engine._played_its_length(a1, 47.0, None)
-    assert not engine._played_its_length(a1, 44.0, None)
-    assert not engine._played_its_length(a1, 71.0, None)
+    assert engine.record.played_its_length(a1, 47.0, None)
+    assert not engine.record.played_its_length(a1, 44.0, None)
+    assert not engine.record.played_its_length(a1, 71.0, None)
     # a length measured on this record wins over Discogs' and is held to +-10 s
-    assert engine._played_its_length(a1, 51.0, (60.0, True))
-    assert not engine._played_its_length(a1, 47.0, (60.0, True))
+    assert engine.record.played_its_length(a1, 51.0, (60.0, True))
+    assert not engine.record.played_its_length(a1, 47.0, (60.0, True))
     # without a Discogs length AudD's counts as nominal
     no_length = NO_LENGTHS[0]
-    assert engine._played_its_length(no_length, 47.0, (60.0, False))
-    assert not engine._played_its_length(no_length, 47.0, None)
+    assert engine.record.played_its_length(no_length, 47.0, (60.0, False))
+    assert not engine.record.played_its_length(no_length, 47.0, None)
 
 
 async def test_a_quiet_intro_counts_as_the_start_of_a_predicted_song(make_harness: Any) -> None:
@@ -320,7 +320,7 @@ async def test_a_quiet_intro_counts_as_the_start_of_a_predicted_song(make_harnes
 
 def test_discogs_lengths_ignore_the_audd_speed_calibration(make_harness: Any) -> None:
     engine = make_harness(audd_speed_percent=-3.0, records=FakeRecords(RECORD)).engine
-    assert engine._played_length(RECORD[0]) == 60.0  # not 60 x 0.97
+    assert engine.record.played_length(RECORD[0]) == 60.0  # not 60 x 0.97
 
 
 def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -984,5 +984,5 @@ async def test_a_length_from_apple_keeps_the_records_names(
     assert h.published[-1]["playback_duration_seconds"] == pytest.approx(60, abs=1)
     # the other order (the length after the record's names): a new report keeps them
     engine = h.engine
-    engine._reshow(engine.passage, {**engine.passage.metadata, "album": "Some Compilation"})
+    engine.play.reshow(engine.passage, {**engine.passage.metadata, "album": "Some Compilation"})
     assert h.published[-1]["album"] == "The Record"

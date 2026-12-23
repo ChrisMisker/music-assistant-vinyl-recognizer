@@ -1,0 +1,237 @@
+"""
+Service: the one place that asks Shazam or AudD.
+
+Sends samples: cadence and spacing, backoff, clean samples, the speed per attempt.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING, Any
+
+from ..fingerprints import pcm_to_wav, sample_stats
+from ..recognition import NoMatch, RecognitionError
+from . import rules
+from .base import Part
+from .names import describe
+
+if TYPE_CHECKING:
+    from .passage import Passage
+
+
+class ServicePart(Part):
+    """
+    Service broker: asking Shazam or AudD.
+
+    The one place that sends samples: cadence and spacing, backoff, clean samples, speed per
+    attempt. Rule switch: clean-sample-wait.
+    """
+
+    def audd_wait_reason(self, passage: Passage) -> str | None:
+        """Return why AudD may not be called now, or None if it may."""
+        if self.engine.service_busy:
+            return "a request is still waiting for its answer"
+        if passage.audd_attempts >= self._audd_max_attempts:
+            return f"attempt limit ({self._audd_max_attempts}) reached for this passage"
+        if passage.seconds < passage.next_audd_at:
+            return f"next passage attempt at {passage.next_audd_at:.0f}s"
+        if self.engine.stream_seconds < self.engine.audd_blocked_until:
+            return f"error backoff ({self.engine.audd_backoff_seconds}s)"
+        if (
+            self.engine.last_audd_at is not None
+            and self.engine.stream_seconds - self.engine.last_audd_at
+            < rules.AUDD_MIN_INTERVAL_SECONDS
+        ):
+            return "stream-wide minimum interval"
+        return None
+
+    async def try_audd(  # noqa: PLR0911 - every refusal and outcome returns early
+        self,
+        passage: Passage,
+        pcm: bytes,
+        window_end: float,
+        speed: float | None = None,
+        *,
+        holes_checked: bool = False,
+    ) -> dict[str, Any] | None:
+        """Ask the service about the sample when allowed; return its hit, or None (refused or no match)."""
+        if self.engine.audd is None:
+            if not self.engine.warned_no_token:
+                self.engine.warned_no_token = True
+                self.logger.warning(
+                    "No recognition service (Shazam off, no AudD API token): unknown tracks "
+                    "cannot be identified or learned; only previously learned tracks are "
+                    "recognized"
+                )
+            return None
+        if (reason := self.audd_wait_reason(passage)) is not None:
+            self.logger.debug("AudD skipped (passage %s): %s", passage.short_id, reason)
+            return None
+        if not holes_checked and await self.wait_for_clean_sample(passage, pcm):
+            return None
+        passage.audd_attempts += 1
+        fast = self.engine.audd_thorough or passage.audd_attempts < rules.AUDD_FAST_ATTEMPTS
+        passage.next_audd_at = passage.seconds + (
+            rules.AUDD_FAST_INTERVAL_SECONDS if fast else rules.AUDD_SLOW_INTERVAL_SECONDS
+        )
+        self.engine.last_audd_at = self.engine.stream_seconds
+        if speed is None:
+            speed = self.attempt_speed(passage.audd_attempts)
+        passage.audd_last_speed = speed
+        passage.audd_last_miss = None
+        self.logger.info(
+            "%s attempt %d/%d on %ds sample at %+.1f%% (passage %s)",
+            self.engine.service_name,
+            passage.audd_attempts,
+            self._audd_max_attempts,
+            rules.SAMPLE_SECONDS,
+            speed,
+            passage.short_id,
+        )
+        # off the event loop: resampling 12 s for the speed correction is real CPU work
+        wav = await self.run_blocking(pcm_to_wav, pcm, self.engine.fmt, speed)
+        try:
+            result = await self.ask_service(passage, wav)
+        except asyncio.CancelledError:
+            raise
+        except RecognitionError as err:
+            self.register_audd_failure(str(err))
+            await self.keep_sample(wav, pcm, passage, window_end, f"error: {err}", speed=speed)
+            return None
+        except Exception as err:  # noqa: BLE001 - any failure is an AudD failure, never fatal
+            self.register_audd_failure(f"{type(err).__name__}: {err}")
+            await self.keep_sample(
+                wav, pcm, passage, window_end, f"error: {type(err).__name__}", speed=speed
+            )
+            return None
+        self.engine.audd_backoff_seconds = 0
+        self.engine.audd_blocked_until = 0.0
+        if result is None or isinstance(result, NoMatch):
+            reason = result.reason if isinstance(result, NoMatch) else "no result"
+            self.logger.info(
+                "%s: no match: %s (passage %s); retrying later",
+                self.engine.service_name,
+                reason,
+                passage.short_id,
+            )
+            passage.audd_last_miss = reason
+            await self.keep_sample(
+                wav, pcm, passage, window_end, f"no match: {reason}", speed=speed
+            )
+            await self.speed.note_tentative_miss(passage)
+            return None
+        await self.keep_sample(
+            wav, pcm, passage, window_end, f"hit: {describe(result)}", speed=speed
+        )
+        passage.audd_hit_speed_percent = speed
+        return result
+
+    async def ask_service(self, passage: Passage, wav: bytes) -> dict[str, Any] | NoMatch | None:
+        """Send one request; while it waits, an unknown passage goes on being looked up."""
+        assert self.engine.audd is not None  # checked by the caller
+        self.engine.service_busy = True
+        if not passage.identified:
+            self.engine.service_waiting = passage
+        try:
+            return await self.engine.audd(wav)
+        finally:
+            self.engine.service_busy = False
+            self.engine.service_waiting = None
+
+    async def wait_for_clean_sample(self, passage: Passage, pcm: bytes) -> bool:
+        """
+        Return True if this AudD sample has many stream holes and a cleaner window should be awaited.
+
+        Call only when AudD would be asked now. Waits at most AUDD_MAX_HOLE_SKIPS windows in a
+        row; after that the sample goes anyway.
+        """
+        holes, longest = await self.memory.hole_stats(pcm)
+        if (
+            holes >= rules.AUDD_HOLES_TO_WAIT
+            and passage.audd_hole_skips < rules.AUDD_MAX_HOLE_SKIPS
+        ):
+            passage.audd_hole_skips += 1
+            self.logger.info(
+                "AudD sample has %d stream hole(s) (longest %d ms): waiting for a clean window "
+                "(%d/%d, passage %s)",
+                holes,
+                round(longest * 1000),
+                passage.audd_hole_skips,
+                rules.AUDD_MAX_HOLE_SKIPS,
+                passage.short_id,
+            )
+            return True
+        if holes >= rules.AUDD_HOLES_TO_WAIT:
+            self.logger.info(
+                "AudD sample has %d stream hole(s) (longest %d ms): no cleaner window, "
+                "sending it anyway (passage %s)",
+                holes,
+                round(longest * 1000),
+                passage.short_id,
+            )
+        passage.audd_hole_skips = 0
+        return False
+
+    def attempt_speed(self, attempt: int) -> float:
+        """Return the speed correction (%) for the n-th AudD attempt of a passage (1-based)."""
+        if self.engine.calibration is not None:
+            return self.engine.calibration.attempt_speed(attempt)
+        offset = rules.AUDD_SPEED_PATTERN[(attempt - 1) % len(rules.AUDD_SPEED_PATTERN)]
+        return self.engine.audd_speed_percent + offset * rules.AUDD_SPEED_STEP_PERCENT
+
+    async def keep_sample(  # noqa: PLR0913 - the speed is the sample's own
+        self,
+        wav: bytes,
+        pcm: bytes,
+        passage: Passage,
+        window_end: float,
+        outcome: str,
+        *,
+        speed: float,
+    ) -> None:
+        """Hand an AudD sample to the debug sink (if enabled). Never raises."""
+        if self.engine.save_sample is None:
+            return
+        try:
+            info: dict[str, Any] = {
+                "passage": passage.id,
+                "attempt": passage.audd_attempts,
+                "window_seconds": [
+                    round(max(0.0, window_end - rules.SAMPLE_SECONDS), 1),
+                    window_end,
+                ],
+                "outcome": outcome,
+                "speed_correction_percent": speed,
+                "source_format": f"{self.engine.fmt.sample_rate}Hz/{self.engine.fmt.channels}ch/"
+                f"{self.engine.fmt.content_type}",
+                **(await self.run_blocking(sample_stats, pcm, self.engine.fmt)),
+                "stream_holes": await self.memory.holes(pcm),
+            }
+            await self.engine.save_sample(wav, info)
+        except Exception:
+            self.logger.exception("Could not save the AudD debug sample")
+
+    def register_audd_failure(self, reason: str) -> None:
+        """Back off after a real service failure (doubling, up to the maximum)."""
+        self.engine.audd_backoff_seconds = (
+            rules.AUDD_INITIAL_BACKOFF_SECONDS
+            if self.engine.audd_backoff_seconds <= 0
+            else min(self.engine.audd_backoff_seconds * 2, rules.AUDD_MAX_BACKOFF_SECONDS)
+        )
+        self.engine.audd_blocked_until = (
+            self.engine.stream_seconds + self.engine.audd_backoff_seconds
+        )
+        self.logger.warning(
+            "%s failed: %s; backing off %ds",
+            self.engine.service_name,
+            reason,
+            self.engine.audd_backoff_seconds,
+        )
+
+    @property
+    def _audd_max_attempts(self) -> int:
+        return (
+            rules.AUDD_THOROUGH_MAX_ATTEMPTS
+            if self.engine.audd_thorough
+            else rules.AUDD_MAX_ATTEMPTS_PER_PASSAGE
+        )
