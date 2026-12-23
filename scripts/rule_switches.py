@@ -117,6 +117,11 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
         None,
         "no length check of a prediction",
     ),
+    "contradiction-needs-two": (
+        "RecordPart.holds_back",
+        False,
+        "one service answer replaces the record's prediction",
+    ),
     "past-record-length": (
         "RecordPart.past_record_length",
         None,

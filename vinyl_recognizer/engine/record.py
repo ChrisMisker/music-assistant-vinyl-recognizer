@@ -9,8 +9,9 @@ Only with a collection (Discogs or own records).
 3. confirm the prediction, first rung that answers: the service names it (check_prediction) >
    it ended at its length on the record (record_context_at_gap) > the next track follows it
    (_confirm_by_neighbour) > the side ended after it (_confirm_at_side_end).
-4. drop the prediction: it runs past its record length (Segment), another song is identified
-   (Song), the side ended (at_side_end).
+4. drop the prediction: it runs past its record length (past_record_length), another song is
+   identified (Song; an answer naming a song not on the side playing needs a second agreeing
+   answer first: holds_back), the side ended (at_side_end).
 5. correct names afterwards: a misnamed track before a recognized one (_misnamed_before), a
    second play compared with the last (_compare_with_last_play).
 """
@@ -38,7 +39,7 @@ from ..recognition import NoMatch
 from . import rules
 from .base import Part
 from .evidence import same_audio_votes
-from .names import describe
+from .names import describe, same_song
 from .service import ServiceFailed
 from .timeline import LENGTH_RECORD, TrackLength, length_measured, positive_number
 
@@ -267,6 +268,62 @@ class RecordPart(Part):
         if track.cover_url:
             shown["artwork"] = track.cover_url
         return shown
+
+    async def holds_back(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """
+        Return True when one service answer is not enough to replace the passage's prediction.
+
+        An answer that names a song not on the side being played (not on the record, or on
+        another side) contradicts the record: it needs a second answer naming the same song.
+        Until then the prediction stays shown and the service is asked again (check_prediction).
+        A wrong answer from one sample is not rare (2026-12-23: a bossa cover of Watermelon
+        Sugar for Richard Kerr's Somewhere In The Night, a song no service knows; Careless
+        Whisper, B4, while side A of Live In Paris played). The predicted track itself, or
+        another track of its side (a skipped track), is taken at once, as before; so is any
+        answer while the record was only guessed.
+        """
+        predicted, records = passage.prediction, self.collection
+        if predicted is None or records is None or predicted.guessed:
+            return False  # a guessed record may be the wrong one: the answer may be right
+        held = passage.contradiction
+        if held is not None and same_song(hit, held):
+            self.logger.info(
+                "RECORD CONTEXT: %s names %s a second time: not %s %s (passage %s)",
+                self.service.service_name,
+                describe(hit),
+                predicted.position,
+                predicted.title,
+                passage.short_id,
+            )
+            return False
+        # found on the record as attach_record finds it: by name, else by a similar title
+        title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
+        found = [
+            track
+            for track in await records.candidates(
+                str(hit.get("artist") or ""),
+                title,
+                float(length) if isinstance(length, int | float) and length > 0 else None,
+            )
+            if track.release_id == predicted.release_id
+        ] or await records.on_record(predicted.release_id, title)
+        if not self.is_current(passage):
+            return True  # moved on: the answer is for nothing now
+        if any(track.side == predicted.side for track in found):
+            return False  # the predicted track, or another track of the side playing
+        passage.contradiction = hit
+        self.logger.info(
+            "RECORD CONTEXT: %s names %s, which is not on side %s of %s: one answer does not "
+            "replace the predicted %s %s; asking again (passage %s)",
+            self.service.service_name,
+            describe(hit),
+            predicted.side or "-",
+            predicted.release_title,
+            predicted.position,
+            predicted.title,
+            passage.short_id,
+        )
+        return True
 
     def past_record_length(self, passage: Passage) -> None:
         """

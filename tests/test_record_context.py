@@ -701,16 +701,18 @@ async def test_a_name_that_contradicted_the_prediction_is_moved_to_the_predicted
 ) -> None:
     # Nat King Cole D4 (2026-12-12): predicted "Answer My Love", Shazam said "Answer Me"
     caplog.set_level(logging.INFO)
+    record = [SIDE_A[0], replace(SIDE_A[1], duration_seconds=70.0), *SIDE_A[2:], RECORD[3]]
     h = make_harness(
         audd_known={1, 3},
         durations={1: 60.0, 3: 30.0},
-        records=FakeRecords(RECORD),
+        records=FakeRecords(record),
         check_predictions=True,
     )
     await h.play(1, 60)
     await h.quiet(GAP)
-    h.audd_script = [{**metadata_for(8), "title": "Song 2 Short"}]  # the prediction's check
-    await h.play(2, 40)  # predicted A2; the service names another title
+    # the prediction's checks: the service names another title twice (one answer is held)
+    h.audd_script = [{**metadata_for(8), "title": "Song 2 Short"}] * 2
+    await h.play(2, 70)  # predicted A2; the service names another title (two checks)
     named = h.engine.passage.id
     assert h.published[-1]["title"] == "Song 2 Short"
     await h.quiet(GAP)
@@ -721,6 +723,27 @@ async def test_a_name_that_contradicted_the_prediction_is_moved_to_the_predicted
     assert _updates(h, named).get("position") == "A2"
     learned = {track for track, p in h.references() if p == named}
     assert [(h.db.track_metadata(t) or {}).get("title") for t in learned] == ["Song 2"]
+
+
+async def test_one_answer_against_the_prediction_is_held_until_a_second_agrees(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Richard Kerr D6 (2026-12-10 replayed 12-23): the 4th check got a bossa cover of another
+    # song, on no side of the record; the prediction (a song no service knows) stays shown
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 3},
+        durations={1: 60.0, 3: 30.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.audd_script = [{**metadata_for(8), "title": "Song 2 Short"}]  # one answer only
+    await h.play(2, 40)
+    assert h.published[-1]["title"] == "Song 2"
+    assert h.engine.passage.prediction is not None
+    assert any("one answer does not replace" in r.getMessage() for r in caplog.records)
 
 
 async def test_an_unknown_track_after_an_unplaced_one_is_not_learned(make_harness: Any) -> None:

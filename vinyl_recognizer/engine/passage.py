@@ -84,6 +84,8 @@ class Passage:
     verify_sample: tuple[float, bytes] | None = None
     prediction_checked: bool = False  # the service was asked once about the prediction
     prediction_checks: int = 0  # how often (no answer: ask again, Shazam is free)
+    # a service answer against the prediction, held until a second answer names the same song
+    contradiction: dict[str, Any] | None = None
     # -- Play: what Music Assistant shows, the play history --
     # a part of an earlier play (the same song after a quiet moment): that play's passage id,
     # start (wall clock) and track; its history entry grows instead of a new one (REJOIN_*)

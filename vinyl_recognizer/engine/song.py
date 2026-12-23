@@ -6,7 +6,8 @@ Ladder (recognize, every lookup of an unidentified passage):
    cluster across lookups (TimelineEvidence, judge_timeline).
 2. a predicted track confirmed by the service (the Record part asks, check_prediction).
 3. the service (recognize_with_audd via Service.try_audd), postponed one lookup while a local
-   candidate is close (postpones_service).
+   candidate is close (postpones_service). An answer that contradicts the record's prediction
+   (not on the side playing) is held until a second answer agrees (Record.holds_back).
 identify then makes it the passage's song: timing from the Timeline part, the report from the
 Play part, the record from the Record part.
 
@@ -232,22 +233,8 @@ class SongPart(Part):
         self, passage: Passage, pcm: bytes, query: Fingerprints, window_end: float
     ) -> None:
         """Ask AudD (if allowed); on a hit identify the passage and learn its windows."""
-        hit = await self.service.try_audd(passage, pcm, window_end)
-        if passage.identified:
-            if hit is not None:
-                self.logger.info(
-                    "%s answered %s after the passage was recognized locally: kept the local "
-                    "recognition (passage %s)",
-                    self.service.service_name,
-                    describe(hit),
-                    passage.short_id,
-                )
-            return
-        if hit is None and self.speed.sweep_due(passage):
-            hit = await self.speed.speed_sweep(passage, pcm, window_end)
-        elif hit is not None and passage.audd_hit_speed_percent is not None:
-            await self.speed.learn_speed(passage.audd_hit_speed_percent)
-        if hit is None or not self.is_current(passage):
+        hit = await self._service_answer(passage, pcm, window_end)
+        if hit is None:
             return
         track_id = await self.run_blocking(self.db.upsert_track, hit)
         # show what is stored: a known track keeps its first metadata (see upsert_track)
@@ -288,6 +275,31 @@ class SongPart(Part):
         if not passage.early_windows or passage.early_windows[-1][0] != window_end:
             await self.memory.keep_window(passage, window_end, query, pcm)
         await self.memory.store_early_windows(passage)
+
+    async def _service_answer(
+        self, passage: Passage, pcm: bytes, window_end: float
+    ) -> dict[str, Any] | None:
+        """Return the service's answer for an unknown passage, or None (none, or not taken)."""
+        hit = await self.service.try_audd(passage, pcm, window_end)
+        if passage.identified:
+            if hit is not None:
+                self.logger.info(
+                    "%s answered %s after the passage was recognized locally: kept the local "
+                    "recognition (passage %s)",
+                    self.service.service_name,
+                    describe(hit),
+                    passage.short_id,
+                )
+            return None
+        if hit is None and self.speed.sweep_due(passage):
+            hit = await self.speed.speed_sweep(passage, pcm, window_end)
+        elif hit is not None and passage.audd_hit_speed_percent is not None:
+            await self.speed.learn_speed(passage.audd_hit_speed_percent)
+        if hit is None or not self.is_current(passage):
+            return None
+        if await self.record.holds_back(passage, hit) or not self.is_current(passage):
+            return None  # one answer against the record's prediction: it stays shown
+        return hit
 
     async def _judge_local(self, passage: Passage, local: LocalLookup) -> bool:
         """Apply the acceptance rules; return True if the passage got identified."""
