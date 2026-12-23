@@ -323,7 +323,7 @@ class SongPart(Part):
                 passage.short_id,
             )
             if decision.accepted:
-                start, exact = self.timeline.local_song_start(passage, metadata, coherence)
+                start, exact = self.timeline.place_local_hit(passage, metadata, coherence)
                 self.identify(
                     passage,
                     candidate.track_id,
@@ -370,7 +370,7 @@ class SongPart(Part):
             Decision.ACCEPT_COHERENT.value,
             passage.short_id,
         )
-        start, exact = self.timeline.local_song_start(passage, metadata, coherence)
+        start, exact = self.timeline.place_local_hit(passage, metadata, coherence)
         self.identify(
             passage,
             coherence.track_id,

@@ -166,9 +166,11 @@ class RecordPart(Part):
         predicted = passage.prediction
         assert predicted is not None  # checked by the caller
         self.logger.info(
-            "RECORD CONTEXT: checking predicted %s %s once with AudD (passage %s)",
+            "RECORD CONTEXT: checking predicted %s %s with AudD (check %d/%d, passage %s)",
             predicted.position,
             predicted.title,
+            passage.prediction_checks,
+            rules.PREDICTION_CHECKS,
             passage.short_id,
         )
         await self.song.recognize_with_audd(passage, pcm, query, window_end)

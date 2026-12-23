@@ -320,7 +320,7 @@ class TimelinePart(Part):
             passage.short_id,
         )
 
-    def local_song_start(
+    def place_local_hit(
         self, passage: Passage, metadata: dict[str, Any], coherence: Coherence | None
     ) -> tuple[float | None, bool]:
         """Return (song start, exact?) for a local match, distrusting weak far positions."""
