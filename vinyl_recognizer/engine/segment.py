@@ -427,9 +427,7 @@ class SegmentPart(Part):
             passage.learning_capped = False  # learn the rest of the longer edit
             return
         timecode = hit_timecode(hit)
-        new_start = (
-            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
-        )
+        new_start = self.timeline.start_from_timecode(passage, window_end, timecode)
         if new_start is None or not 0 < new_start < window_end:
             new_start = window_end - rules.SAMPLE_SECONDS
         if passage.next_heard is None or not same_song(hit, passage.next_heard):
@@ -450,10 +448,9 @@ class SegmentPart(Part):
                 passage.short_id,
             )
             return
-        new_id = await self.run_blocking(self.db.upsert_track, hit)
-        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
-        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+        if (named := await self.song.adopt_named_song(passage, old_id, hit)) is None:
             return
+        new_id, metadata = named
         self.logger.info(
             "%s names %s from %.0fs: %s ended there (passage %s)",
             self.service.service_name,
@@ -570,9 +567,7 @@ class SegmentPart(Part):
             return
         # another song at the implied end: close the needle-drop play there
         timecode = hit_timecode(hit)
-        new_start = (
-            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
-        )
+        new_start = self.timeline.start_from_timecode(passage, window_end, timecode)
         if new_start is None or not 0 < new_start < window_end:
             self.logger.info(
                 "AudD now names %s, but not at a plausible position: keeping %s (passage %s)",
@@ -581,10 +576,9 @@ class SegmentPart(Part):
                 passage.short_id,
             )
             return
-        new_id = await self.run_blocking(self.db.upsert_track, hit)
-        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
-        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+        if (named := await self.song.adopt_named_song(passage, old_id, hit)) is None:
             return
+        new_id, metadata = named
         self.logger.info(
             "AudD names %s from %.0fs: %s was a needle drop and ended there (passage %s)",
             describe(metadata),

@@ -565,9 +565,7 @@ class SongPart(Part):
             if agreed and self.is_current(passage) and passage.metadata is not None:
                 self.play.publish(self.play.report(passage, passage.metadata))
             return
-        factor = self.speed.passage_factor(passage)
-        timecode = hit_timecode(hit)
-        start = None if timecode is None else window_end - timecode * factor
+        start = self.timeline.start_from_timecode(passage, window_end, hit_timecode(hit))
         if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:
             self.logger.info(
                 "AudD now names it %s, but not at a plausible position either: keeping %s "
@@ -578,10 +576,9 @@ class SongPart(Part):
             )
             await self._end_title_doubt(passage)
             return
-        new_id = await self.run_blocking(self.db.upsert_track, hit)
-        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
-        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+        if (named := await self.adopt_named_song(passage, old_id, hit)) is None:
             return
+        new_id, metadata = named
         moved = await self.run_blocking(self.db.reassign_passage, old_id, passage.id, new_id)
         self.logger.info(
             "AudD names it %s with a plausible position (song started at %.0fs): not %s; "
@@ -606,6 +603,20 @@ class SongPart(Part):
         )
         await self.memory.settle(passage)
         await self._end_title_doubt(passage)
+
+    async def adopt_named_song(
+        self, passage: Passage, old_id: int, hit: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]] | None:
+        """
+        Store the song a check named instead of old_id; return (track id, stored metadata).
+
+        None when the passage moved on meanwhile, or the name is the same track after all.
+        """
+        new_id = await self.run_blocking(self.db.upsert_track, hit)
+        metadata = await self.run_blocking(self.db.track_metadata, new_id) or hit
+        if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
+            return None
+        return new_id, metadata
 
     def _title_check_unanswered(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """No answer is no confirmation: keep the doubt and ask again later (a few times)."""

@@ -259,9 +259,9 @@ class TimelinePart(Part):
         moment, Hard Day 2026-11-19): the play before the gap then puts the song start at the
         same moment, within CONTINUATION_TOLERANCE_SECONDS.
         """
-        if timecode is None:
+        start = self.start_from_timecode(passage, window_end, timecode)
+        if start is None:
             return None, False
-        start = window_end - timecode * self.speed.passage_factor(passage)
         if passage.after_gap and start < -rules.LOCAL_START_PRIOR_SECONDS:
             found = self.play.continues_play(passage, track_id, start)
             # trusted after a play without an exact start too (Sense, 2026-12-20: Shazam placed
@@ -281,6 +281,19 @@ class TimelinePart(Part):
             self._plan_end_check(passage, metadata, start, duration, window_end)
             return 0.0, False
         return start, True
+
+    def start_from_timecode(
+        self, passage: Passage, window_end: float, timecode: float | None
+    ) -> float | None:
+        """
+        Return where a named song started (passage seconds) by a service's timecode, or None.
+
+        The timecode is the song position at the end of the sample (window_end), in the
+        catalogue's seconds; the passage factor turns it into seconds on this turntable.
+        """
+        return (
+            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
+        )
 
     def _plan_end_check(
         self,
@@ -630,8 +643,8 @@ class TimelinePart(Part):
             or passage.metadata is None
         ):
             return False
-        start = window_end - timecode * self.speed.passage_factor(passage)
-        if abs(start - doubted) > rules.POSITION_AGREEMENT_SECONDS:
+        start = self.start_from_timecode(passage, window_end, timecode)
+        if start is None or abs(start - doubted) > rules.POSITION_AGREEMENT_SECONDS:
             return False
         # Two answers from one catalogue entry also agree when it is another edit (In The Air
         # Tonight 2026-11-20: AudD's 7:18 edit for the 5:13 single): the start sets the position
@@ -718,9 +731,7 @@ class TimelinePart(Part):
             )
         timecode = hit_timecode(hit)
         local = passage.uncertain_local_start
-        raw = (
-            None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
-        )
+        raw = self.start_from_timecode(passage, window_end, timecode)
         hit_start: float | None
         if (
             raw is not None
