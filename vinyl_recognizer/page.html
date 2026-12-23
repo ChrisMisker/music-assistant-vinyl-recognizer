@@ -841,9 +841,7 @@ function connectDialog() {
       token.value = "";
       form.onsubmit = null;
       dialog.close();
-      window.alert(`Connected to Discogs as ${done.username}. Music Assistant now restarts Vinyl Recognizer, ` +
-        "which then reads your collection. This page stops working: open it again from the Music Assistant " +
-        "menu in a moment.");
+      restarting(done.username);
     } catch (err) {
       note.textContent = err.message;
       ok.disabled = false;
@@ -851,6 +849,22 @@ function connectDialog() {
   };
   dialog.showModal();
   token.focus();
+}
+
+// Music Assistant reloads the provider after the token is saved, and the page's address lapses with it: the
+// whole page says so instead of showing data that no longer updates (user, 2026-12-23)
+function restarting(username) {
+  tab = null;  // stops the automatic refresh
+  document.querySelector("header nav").hidden = true;
+  const close = el("button", { class: "small", onclick: () => {
+    window.close();  // works when the browser lets a page close the tab it was opened in
+    setTimeout(() => { close.hidden = true; }, 300);
+  } }, "Close this tab");
+  main.replaceChildren(el("div", { class: "empty" },
+    el("p", {}, el("strong", {}, `Connected to Discogs as ${username}.`)),
+    el("p", {}, "Vinyl Recognizer is restarting to read your collection, so this page no longer works. " +
+      "Close this tab and open the page again from the Music Assistant menu."),
+    close));
 }
 
 function tracklistText(full) {
