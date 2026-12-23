@@ -63,6 +63,14 @@ class TruthSong:
     music_from: datetime
     music_to: datetime
     start_known: bool = True  # False: Shazam's samples disagreed on the song start (another edit)
+    # every name that counts as right: Shazam's other names for it and, added by hand, the record's
+    # own title (a prediction is named from Discogs: "Three Kisses Of Love" for Shazam's
+    # "The Three Kisses of Love / Night and Day")
+    aliases: tuple[str, ...] = ()
+
+    def named(self, label: str, same: Any) -> bool:
+        """Return whether label names this song."""
+        return any(same(label, name) for name in (self.title, *self.aliases))
 
 
 @dataclass
@@ -89,6 +97,7 @@ def load_truth(folder: Path) -> list[TruthSong]:
             music_from=datetime.fromisoformat(song["music_from"]),
             music_to=datetime.fromisoformat(song["music_to"]),
             start_known=not song.get("start_uncertain", False),
+            aliases=tuple(song.get("names", [])) + tuple(song.get("aliases", [])),
         )
         for session in truth["sessions"]
         for song in session.get("songs", [])
@@ -179,7 +188,7 @@ def score(lines: list[str], songs: list[TruthSong], same: Any = _same) -> list[S
             if p.track is None:
                 continue
             length = p.seconds or 0
-            if not same(p.track, song.title):
+            if not song.named(p.track, same):
                 if _overlap(p, song) * 2 >= length:  # mostly this song's music: a wrong name
                     result.wrong_names.append(p.track)
                 continue
@@ -191,7 +200,7 @@ def score(lines: list[str], songs: list[TruthSong], same: Any = _same) -> list[S
             if p.passage_id in starts and song.start_known:
                 engine_start = p.started + timedelta(seconds=starts[p.passage_id])
                 result.position_error = (engine_start - song.song_start).total_seconds()
-        if not any(p.track and same(p.track, song.title) for p in mine):
+        if not any(p.track and song.named(p.track, same) for p in mine):
             result.entries += sum(1 for p in mine if p.track is None and p.joins is None)
         scores.append(result)
     return scores
