@@ -18,6 +18,11 @@ click, but you don't have to.
 >
 > **It requires Music Assistant 2.11 or later.**
 
+## What's new in 0.2.4
+
+**Connect Discogs from the page.** The *Connect Discogs* button on *My records* did nothing on a new installation. It
+now opens a small window right on the page: make a token on Discogs, paste it, done.
+
 ## What's new in 0.2.3
 
 **No more stutter warning at startup.** Music Assistant's newest versions warned that Vinyl Recognizer held up the
