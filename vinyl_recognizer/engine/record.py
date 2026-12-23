@@ -7,6 +7,7 @@ Small records the record part keeps between passages.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +32,7 @@ from .timeline import LENGTH_RECORD, TrackLength, length_measured, positive_numb
 
 if TYPE_CHECKING:
     from ..collection import CollectionTrack, RecordSource
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -70,11 +72,35 @@ class RecordPart(Part):
     neighbour-confirm, misnamed-before.
     """
 
+    def __init__(
+        self,
+        engine: RecognitionEngine,
+        *,
+        check_predictions: bool,
+        records: RecordSource | None,
+    ) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        # ask the service once about every predicted track (a free service: Shazam)
+        self.check_predictions = check_predictions
+        self.collection = records
+        # bumped at every passage close and side end: a late prediction for an older moment is
+        # discarded; the prediction prepared during the current gap waits here
+        self.record_epoch = 0
+        self.next_prediction: CollectionTrack | None = None
+        self.record_release: int | None = None  # the record identified last (a tie breaker)
+        # the record tracks the passage before the current one could be (an order tie breaker)
+        self.previous_record_tracks: tuple[CollectionTrack, ...] = ()
+        # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
+        self.awaiting_neighbour: AwaitingNeighbour | None = None
+        self.last_track_checked: AwaitingNeighbour | None = None  # checked at the shorter silence
+        self.recent_plays: deque[RecentPlay] = deque(maxlen=rules.RECENT_PLAYS_LOOKED_BACK)
+
     def _side_ended(self) -> bool:
         """Return whether the silence so far is long enough to end the side."""
         return (
-            self.engine.gap.in_gap
-            and self.engine.gap.silence_seconds >= rules.RECORD_SIDE_END_SILENCE_SECONDS
+            self.segment.gap.in_gap
+            and self.segment.gap.silence_seconds >= rules.RECORD_SIDE_END_SILENCE_SECONDS
         )
 
     def at_side_end(self) -> None:
@@ -85,40 +111,30 @@ class RecordPart(Part):
         carried over), and a predicted track still waiting for its confirmation is confirmed when
         it is the side's last track (_confirm_at_side_end).
         """
-        if self.engine.recent_plays and self.engine.gap.in_gap and self._side_ended():
-            self.engine.recent_plays.clear()  # the next side does not confirm this one
-        if self.engine.previous_record_tracks and self.engine.gap.in_gap and self._side_ended():
-            self.engine.previous_record_tracks = ()  # the next side does not follow this one
+        if self.recent_plays and self.segment.gap.in_gap and self._side_ended():
+            self.recent_plays.clear()  # the next side does not confirm this one
+        if self.previous_record_tracks and self.segment.gap.in_gap and self._side_ended():
+            self.previous_record_tracks = ()  # the next side does not follow this one
         if (
-            (waiting := self.engine.awaiting_neighbour) is not None
-            and waiting is not self.engine.last_track_checked
-            and self.engine.gap.in_gap
-            and self.engine.gap.silence_seconds >= rules.RECORD_LAST_TRACK_SILENCE_SECONDS
+            (waiting := self.awaiting_neighbour) is not None
+            and waiting is not self.last_track_checked
+            and self.segment.gap.in_gap
+            and self.segment.gap.silence_seconds >= rules.RECORD_LAST_TRACK_SILENCE_SECONDS
         ):
-            self.engine.last_track_checked = (
-                waiting  # once: if it is the side's last track, confirm
-            )
+            self.last_track_checked = waiting  # once: if it is the side's last track, confirm
             self.in_background(self._confirm_at_side_end(waiting, only_if_last=True))
-        if (
-            self.engine.awaiting_neighbour is not None
-            and self.engine.gap.in_gap
-            and self._side_ended()
-        ):
-            waiting, self.engine.awaiting_neighbour = self.engine.awaiting_neighbour, None
+        if self.awaiting_neighbour is not None and self.segment.gap.in_gap and self._side_ended():
+            waiting, self.awaiting_neighbour = self.awaiting_neighbour, None
             self.in_background(self._confirm_at_side_end(waiting))
-        if (
-            self.engine.next_prediction is not None
-            and self.engine.gap.in_gap
-            and self._side_ended()
-        ):
-            self.engine.record_epoch += 1
+        if self.next_prediction is not None and self.segment.gap.in_gap and self._side_ended():
+            self.record_epoch += 1
             self.logger.info(
                 "RECORD CONTEXT: %.0fs of silence, the side ended: no prediction of %s %s",
-                self.engine.gap.silence_seconds,
-                self.engine.next_prediction.position,
-                self.engine.next_prediction.title,
+                self.segment.gap.silence_seconds,
+                self.next_prediction.position,
+                self.next_prediction.title,
             )
-            self.engine.next_prediction = None
+            self.next_prediction = None
 
     async def check_prediction(
         self, passage: Passage, pcm: bytes, query: Fingerprints, window_end: float
@@ -134,7 +150,7 @@ class RecordPart(Part):
         still postpones the check, as for any unknown track.
         """
         if (
-            not self.engine.check_predictions
+            not self.check_predictions
             or passage.prediction_checks >= rules.PREDICTION_CHECKS
             or self.service.audd_wait_reason(passage) is not None
         ):
@@ -242,12 +258,12 @@ class RecordPart(Part):
 
     def record_context_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
         """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
-        if self.engine.collection is None or level <= rules.DROPOUT_DBFS:
-            self.engine.recent_plays.clear()
-            self.engine.previous_record_tracks = ()
+        if self.collection is None or level <= rules.DROPOUT_DBFS:
+            self.recent_plays.clear()
+            self.previous_record_tracks = ()
             return  # digital zeros: the source stopped, not the end of a track
-        self.engine.previous_record_tracks = passage.record_tracks
-        song_end = passage.seconds - (self.engine.gap.silence_seconds - chunk_seconds)
+        self.previous_record_tracks = passage.record_tracks
+        song_end = passage.seconds - (self.segment.gap.silence_seconds - chunk_seconds)
         self._remember_recent(passage, song_end + passage.intro_seconds)
         if (predicted := passage.prediction) is not None and not passage.identified:
             song_end += passage.intro_seconds  # the song began in the quiet before the passage
@@ -269,8 +285,8 @@ class RecordPart(Part):
             elif expected is None and song_end >= rules.NEIGHBOUR_MIN_SECONDS:
                 windows, passage.early_windows = passage.early_windows, []
                 holes, passage.early_holes = passage.early_holes, {}
-                self.engine.awaiting_neighbour = AwaitingNeighbour(
-                    passage, predicted, (windows, holes), song_end, self.engine.gap.silence_dbfs
+                self.awaiting_neighbour = AwaitingNeighbour(
+                    passage, predicted, (windows, holes), song_end, self.segment.gap.silence_dbfs
                 )
                 self.logger.info(
                     "RECORD CONTEXT: %s %s has no length on the record: learned once the next "
@@ -293,8 +309,8 @@ class RecordPart(Part):
                         predicted,
                         kept=(windows, holes),
                         song_end=song_end,
-                        threshold=self.engine.gap.silence_dbfs,
-                        epoch=self.engine.record_epoch,
+                        threshold=self.segment.gap.silence_dbfs,
+                        epoch=self.record_epoch,
                     )
                 )
             else:
@@ -320,8 +336,8 @@ class RecordPart(Part):
                         predicted,
                         kept=(windows, holes),
                         song_end=song_end,
-                        threshold=self.engine.gap.silence_dbfs,
-                        epoch=self.engine.record_epoch,
+                        threshold=self.segment.gap.silence_dbfs,
+                        epoch=self.record_epoch,
                         sample=sample,
                     )
                 )
@@ -337,7 +353,7 @@ class RecordPart(Part):
             )
         self.in_background(
             self.prepare_prediction(
-                passage.record_tracks, (length, known), self.engine.record_epoch, passage.short_id
+                passage.record_tracks, (length, known), self.record_epoch, passage.short_id
             )
         )
 
@@ -355,7 +371,7 @@ class RecordPart(Part):
         only tracks that played their length on the record count. None: no length check (a
         soft boundary or a confirmed prediction, both at the track's length already).
         """
-        records = self.engine.collection
+        records = self.collection
         if records is None:
             return
         try:
@@ -366,13 +382,13 @@ class RecordPart(Part):
                     "RECORD CONTEXT: Discogs could not be reached to show %s: no prediction",
                     following.title,
                 )
-            if shown is None or epoch != self.engine.record_epoch or self.engine.stopped:
+            if shown is None or epoch != self.record_epoch or self.engine.stopped:
                 return  # nothing to show, or a later boundary (or the side's end) came first
             passage = self.engine.passage
             if passage is None:
                 if self._side_ended():
                     return
-                self.engine.next_prediction = shown
+                self.next_prediction = shown
                 self.logger.info(
                     "RECORD CONTEXT: next on the record is %s %s - %s (shown when the music "
                     "resumes)",
@@ -452,9 +468,9 @@ class RecordPart(Part):
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
             self.engine.stopped = True
             return
-        self.engine.shown_passage_id = passage.id
+        self.play.shown_passage_id = passage.id
         passage.shown, passage.via, passage.outcome = (
-            self.engine.last_report,
+            self.play.last_report,
             "Discogs",
             OUTCOME_PREDICTED,
         )
@@ -471,7 +487,7 @@ class RecordPart(Part):
         self, passage: Passage, predicted: CollectionTrack | None
     ) -> None:
         """Find an identified passage's track in the collection; show the record's names."""
-        records = self.engine.collection
+        records = self.collection
         metadata = passage.metadata
         if records is None or metadata is None:
             return
@@ -495,11 +511,8 @@ class RecordPart(Part):
             if not self.is_current(passage):
                 return
             preferred = [predicted.release_id] if predicted is not None else []
-            if (
-                self.engine.record_release is not None
-                and self.engine.record_release not in preferred
-            ):
-                preferred.append(self.engine.record_release)
+            if self.record_release is not None and self.record_release not in preferred:
+                preferred.append(self.record_release)
             if same := [track for track in candidates if track.release_id in preferred]:
                 candidates = same  # the record in context decides between records
             else:
@@ -532,7 +545,7 @@ class RecordPart(Part):
             decided = len({track.release_id for track in candidates}) == 1
             if decided:
                 chosen: CollectionTrack | None = candidates[0]
-                self.engine.record_release = candidates[0].release_id
+                self.record_release = candidates[0].release_id
                 await self._take_record_name(passage, candidates[0])
                 if not self.is_current(passage):
                     return
@@ -548,7 +561,7 @@ class RecordPart(Part):
             if (
                 shown is None
                 or not self.is_current(passage)
-                or self.engine.shown_passage_id != passage.id
+                or self.play.shown_passage_id != passage.id
                 or passage.metadata is not metadata
             ):
                 return
@@ -567,7 +580,7 @@ class RecordPart(Part):
                 self.logger.info("Music Assistant declined our metadata; recognition stopped")
                 self.engine.stopped = True
                 return
-            passage.shown = self.engine.last_report
+            passage.shown = self.play.last_report
             self.logger.info(
                 "Reported the record's names: %s %s - %s (%s)",
                 shown.position,
@@ -652,7 +665,7 @@ class RecordPart(Part):
         2026-12-11, Jim Croce: B1, B2, B3 of one record are also F1, E2, F3 of another; the
         order played tells them apart, so the next track can be predicted.
         """
-        previous = self.engine.previous_record_tracks
+        previous = self.previous_record_tracks
         if not previous or len({track.release_id for track in candidates}) < 2:
             return candidates
         nexts = set()
@@ -743,7 +756,7 @@ class RecordPart(Part):
 
         See UNCONFIRMED_SAME_AUDIO_VOTES for the rules (user, 2026-12-10).
         """
-        records = self.engine.collection
+        records = self.collection
         if records is None:
             return
         try:
@@ -773,9 +786,9 @@ class RecordPart(Part):
         self, passage: Passage, predicted: CollectionTrack, sample: tuple[float, bytes] | None
     ) -> dict[str, Any] | None:
         """Send a closed predicted passage's sample to AudD once; return a hit or None."""
-        if self.engine.audd is None or sample is None:
+        if self.service.audd is None or sample is None:
             return None
-        if self.engine.stream_seconds < self.engine.audd_blocked_until:
+        if self.engine.stream_seconds < self.service.audd_blocked_until:
             self.logger.info(
                 "RECORD CONTEXT: AudD is in error backoff: %s %s not asked (passage %s)",
                 predicted.position,
@@ -786,7 +799,7 @@ class RecordPart(Part):
         window_end, pcm = sample
         speed = self.service.attempt_speed(1)
         passage.audd_attempts += 1
-        self.engine.last_audd_at = self.engine.stream_seconds
+        self.service.last_audd_at = self.engine.stream_seconds
         self.logger.info(
             "RECORD CONTEXT: asking AudD once whether %s %s played (sample %.0f-%.0fs at "
             "%+.1f%%, passage %s)",
@@ -809,8 +822,8 @@ class RecordPart(Part):
                 wav, pcm, passage, window_end, f"error: {reason}", speed=speed
             )
             return None
-        self.engine.audd_backoff_seconds = 0
-        self.engine.audd_blocked_until = 0.0
+        self.service.audd_backoff_seconds = 0
+        self.service.audd_blocked_until = 0.0
         if result is None or isinstance(result, NoMatch):
             reason = result.reason if isinstance(result, NoMatch) else "no result"
             self.logger.info(
@@ -841,7 +854,7 @@ class RecordPart(Part):
         epoch: int,
     ) -> None:
         """Learn a closed predicted passage as what AudD heard: the predicted track or another."""
-        records = self.engine.collection
+        records = self.collection
         assert records is not None  # checked by the caller
         title = str(hit.get("title") or "")
         on_record = [
@@ -880,7 +893,7 @@ class RecordPart(Part):
         self.play.play_outcome(
             passage.id,
             outcome=OUTCOME_NOT_CONFIRMED,
-            via=str(hit.get("service") or self.engine.service_name),
+            via=str(hit.get("service") or self.service.service_name),
             track_id=track_id,
             artist=hit.get("artist"),
             title=hit.get("title"),
@@ -928,7 +941,7 @@ class RecordPart(Part):
         epoch: int,
     ) -> None:
         """Follow the record's name when this play matches the last unconfirmed one; else keep it."""
-        records = self.engine.collection
+        records = self.collection
         assert records is not None  # checked by the caller
         windows = [
             (end, density_subset(hashes, rules.UNCONFIRMED_DENSITY_DIVISOR))
@@ -999,9 +1012,7 @@ class RecordPart(Part):
         ):
             kept = (passage.early_windows, passage.early_holes)
             passage.early_windows, passage.early_holes = [], {}
-        self.engine.recent_plays.append(
-            RecentPlay(passage, kept, song_end, self.engine.gap.silence_dbfs)
-        )
+        self.recent_plays.append(RecentPlay(passage, kept, song_end, self.segment.gap.silence_dbfs))
 
     async def _confirm_backwards(
         self, records: RecordSource, track: CollectionTrack, source_id: str
@@ -1011,8 +1022,8 @@ class RecordPart(Part):
 
         Walks back over the kept plays, newest first; each must be the track before the last.
         """
-        recent, expected = list(self.engine.recent_plays), track
-        self.engine.recent_plays.clear()
+        recent, expected = list(self.recent_plays), track
+        self.recent_plays.clear()
         unknown: tuple[RecentPlay, CollectionTrack] | None = None
         for play in reversed(recent):
             previous = await records.preceding(expected)
@@ -1175,9 +1186,7 @@ class RecordPart(Part):
             epoch=None,
         )
         changes: dict[str, Any] = {"release_id": track.release_id, "position": track.position}
-        if self.engine.collection is not None and (
-            shown := await self.engine.collection.for_display(track)
-        ):
+        if self.collection is not None and (shown := await self.collection.for_display(track)):
             names = self._display({}, shown)
             changes.update({key: names.get(key) for key in ("artist", "title", "album", "artwork")})
             changes["via"] = "Discogs"
@@ -1198,19 +1207,16 @@ class RecordPart(Part):
         """
         track = waiting.track
         try:
-            last = (
-                self.engine.collection is not None
-                and await self.engine.collection.following(track) is None
-            )
+            last = self.collection is not None and await self.collection.following(track) is None
         except asyncio.CancelledError:
             raise
         except Exception:
             self.logger.exception("Record context failed (passage %s)", waiting.passage.short_id)
             last = False
         if only_if_last:
-            if not last or self.engine.awaiting_neighbour is not waiting:
+            if not last or self.awaiting_neighbour is not waiting:
                 return  # not the last track, or the next passage has decided meanwhile
-            self.engine.awaiting_neighbour = None
+            self.awaiting_neighbour = None
         if not last:
             self.play.play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
             self.logger.info(
@@ -1237,10 +1243,10 @@ class RecordPart(Part):
 
     def _confirm_by_neighbour(self, candidates: list[CollectionTrack]) -> None:
         """Learn the waiting predicted passage if this track is the one after it on the record."""
-        waiting = self.engine.awaiting_neighbour
+        waiting = self.awaiting_neighbour
         if waiting is None:
             return
-        self.engine.awaiting_neighbour = None
+        self.awaiting_neighbour = None
         track = waiting.track
         if not any(
             c.release_id == track.release_id
@@ -1329,7 +1335,7 @@ class RecordPart(Part):
                 track_id,
                 passage.short_id,
             )
-            self.engine.record_release = track.release_id
+            self.record_release = track.release_id
         except asyncio.CancelledError:
             raise
         except Exception:

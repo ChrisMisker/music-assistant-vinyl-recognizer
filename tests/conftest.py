@@ -294,7 +294,7 @@ class Harness:
         for task in (self.engine.task, self.engine.side_task):
             if task is None or task.done():
                 continue
-            if held and task is self.engine.task and self.engine.service_busy:
+            if held and task is self.engine.task and self.engine.service.service_busy:
                 continue  # waits at the AudD gate (a slow answer): the stream goes on
             await asyncio.wait_for(task, timeout=5)
         for background in list(self.engine.background):

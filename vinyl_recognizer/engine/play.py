@@ -15,6 +15,9 @@ from .base import Part
 from .names import describe, nonempty_text
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -52,9 +55,33 @@ class PlayPart(Part):
     switches: join-soft-boundary, continues-play.
     """
 
+    def __init__(
+        self,
+        engine: RecognitionEngine,
+        *,
+        publish: Callable[[dict[str, Any]], bool],
+        play_log: Callable[[PlayRecord | PlayUpdate], None] | None,
+    ) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        # the last identified play that closed: (track id, song start in stream seconds)
+        self.last_play: tuple[int, float] | None = None
+        # the history entry the last identified play belongs to: (passage id, wall start, track)
+        self.last_entry: tuple[str, float, int] | None = None
+        # the last play's distrusted AudD song start (track id, stream seconds): a part after a
+        # quiet moment that agrees with it shows that it was right (Sense's quiet intro)
+        self.last_doubted: tuple[int, float] | None = None
+        # the last play: (track id, stream seconds its first part opened, song start exact?);
+        # a part after a quiet moment is judged against it (_continues_play)
+        self.last_chain: tuple[int, float, bool] | None = None
+        self.shown_passage_id: str | None = None  # passage whose track MA shows
+        self.publish_to_ma = publish
+        self.last_report: dict[str, Any] | None = None
+        self.play_log = play_log
+
     def _join_last_entry(self, passage: Passage, track_id: int | None) -> None:
         """Make this passage a part of the last play's history entry (one entry)."""
-        entry = self.engine.last_entry
+        entry = self.last_entry
         if entry is None or entry[2] != track_id:
             return
         passage.continues = entry
@@ -72,7 +99,7 @@ class PlayPart(Part):
         short (Boney M.'s Mary's Boy Child on a compilation, 2026-12-17: Shazam's 310 s, a
         repeating chorus put the local position 34 s off, and the play showed twice).
         """
-        previous, entry = passage.follows, self.engine.last_entry
+        previous, entry = passage.follows, self.last_entry
         if (
             previous is None
             or previous.track_id != track_id
@@ -102,7 +129,7 @@ class PlayPart(Part):
         Sense, 2026-12-17/20). Such a part joins the play's history entry (one entry, whether or
         not its own position is trusted: that is the caller's, see Continuation).
         """
-        last, chain = self.engine.last_play, self.engine.last_chain
+        last, chain = self.last_play, self.last_chain
         if (
             start is None
             or last is None
@@ -110,11 +137,11 @@ class PlayPart(Part):
             or last[0] != track_id
             or chain[0] != track_id
             or not passage.after_gap
-            or passage.opened_at - self.engine.last_close_at > rules.REJOIN_MAX_SILENCE_SECONDS
+            or passage.opened_at - self.segment.last_close_at > rules.REJOIN_MAX_SILENCE_SECONDS
         ):
             return None
         began = passage.opened_at + start  # where this part puts the song start
-        doubted = self.engine.last_doubted
+        doubted = self.last_doubted
         as_doubted = (
             doubted is not None
             and doubted[0] == track_id
@@ -155,7 +182,7 @@ class PlayPart(Part):
 
     def reshow(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """Report the passage again (new timing), keeping the names shown (the record's, if any)."""
-        if self.engine.shown_passage_id != passage.id:
+        if self.shown_passage_id != passage.id:
             return
         base = dict(metadata)
         for field_name in ("artist", "title", "album", "artwork"):
@@ -165,22 +192,22 @@ class PlayPart(Part):
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
             self.engine.stopped = True
             return
-        passage.shown = self.engine.last_report
+        passage.shown = self.last_report
 
     def publish(self, report: dict[str, Any]) -> bool:
         """Report metadata to MA; remember it for the play history."""
-        self.engine.last_report = report
-        return self.engine.publish_to_ma(report)
+        self.last_report = report
+        return self.publish_to_ma(report)
 
     def log_play(self, passage: Passage) -> None:
         """Report a closed passage to the play history (short unrecognized ones are left out)."""
-        if self.engine.play_log is None:
+        if self.play_log is None:
             return
         if passage.via is None and passage.seconds < MIN_UNKNOWN_SECONDS:
             return
         if (part_of := passage.continues) is not None and part_of[2] == passage.track_id:
             # a part of an earlier play: that entry grows (from its start to this part's end)
-            self.engine.play_log(
+            self.play_log(
                 PlayUpdate(
                     part_of[0],
                     {
@@ -196,7 +223,7 @@ class PlayPart(Part):
             record = passage.prediction
         details: dict[str, Any] = {
             "passage": passage.short_id,
-            "service": self.engine.service_name,
+            "service": self.service.service_name,
             "song_start_exact": passage.song_start_exact,
             "after_gap": passage.after_gap,
         }
@@ -208,7 +235,7 @@ class PlayPart(Part):
             details["service_metadata"] = {key: passage.metadata.get(key) for key in names}
         if len(passage.record_tracks) > 1:
             details["records"] = [f"{t.position} {t.release_title}" for t in passage.record_tracks]
-        self.engine.play_log(
+        self.play_log(
             PlayRecord(
                 passage_id=passage.id,
                 started_at=passage.started_wall,
@@ -232,12 +259,12 @@ class PlayPart(Part):
 
     def play_outcome(self, passage_id: str, **changes: Any) -> None:
         """Report a later change to a play in the history (e.g. a prediction's outcome)."""
-        if self.engine.play_log is not None:
-            self.engine.play_log(PlayUpdate(passage_id, changes))
+        if self.play_log is not None:
+            self.play_log(PlayUpdate(passage_id, changes))
 
     def withdraw_shown_track(self, reason: str) -> None:
         """Report the source placeholder instead of the track shown so far."""
-        self.engine.shown_passage_id = None
+        self.shown_passage_id = None
         if self.publish({rules.PLACEHOLDER: True}):
             self.logger.info("No longer showing the previous track: %s", reason)
         else:

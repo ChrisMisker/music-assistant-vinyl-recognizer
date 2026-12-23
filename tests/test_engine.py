@@ -495,7 +495,7 @@ async def test_error_300_style_no_match_does_not_back_off(make_harness: Any) -> 
     h = make_harness(audd_known=set())
     await h.play(9, 60)
     assert len(h.audd_calls) == 2
-    assert h.engine.audd_backoff_seconds == 0
+    assert h.engine.service.audd_backoff_seconds == 0
 
 
 async def test_real_audd_failure_backs_off(make_harness: Any) -> None:
@@ -503,7 +503,7 @@ async def test_real_audd_failure_backs_off(make_harness: Any) -> None:
     await h.play(1, 100)
     # 24 s fails -> blocked 60 s; 84 s fails -> blocked 120 s
     assert len(h.audd_calls) == 2
-    assert h.engine.audd_backoff_seconds == 120
+    assert h.engine.service.audd_backoff_seconds == 120
     assert h.published == []
 
 
@@ -777,7 +777,7 @@ async def test_no_samples_kept_when_the_option_is_off(make_harness: Any) -> None
     h = make_harness()
     await h.play(1, 30)
     assert h.samples is None
-    assert h.engine.save_sample is None
+    assert h.engine.service.save_sample is None
 
 
 async def test_no_match_reason_is_logged(
@@ -854,7 +854,7 @@ async def test_audd_is_postponed_only_for_a_promising_candidate(make_harness: An
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
     assert not await h.engine.song.postpones_service(passage)  # option off
-    h.engine.postpone_audd = True
+    h.engine.song.postpone_audd = True
     assert not await h.engine.song.postpones_service(passage)  # no candidate yet
     passage.confirmer.consider(_candidate(7, 1, 1.0))  # an accidental 1-vote candidate
     assert not await h.engine.song.postpones_service(passage)
@@ -874,7 +874,7 @@ async def test_audd_is_postponed_only_for_a_promising_candidate(make_harness: An
 async def test_audd_waits_for_the_ordinary_votes_of_a_cluster(make_harness: Any) -> None:
     """A cluster with the votes but not yet the ordinary ones gets one more lookup (max 2)."""
     h = make_harness()
-    h.engine.postpone_audd = True
+    h.engine.song.postpone_audd = True
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
     passage.evidence = _evidence_of([_dense_only(n) for n in range(5)], dense=True)
@@ -887,7 +887,7 @@ async def test_audd_waits_for_the_ordinary_votes_of_a_cluster(make_harness: Any)
 
 async def test_audd_is_not_postponed_when_it_is_not_due(make_harness: Any) -> None:
     h = make_harness()
-    h.engine.postpone_audd = True
+    h.engine.song.postpone_audd = True
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
     passage.seconds = 18.0  # before the first AudD attempt
@@ -898,7 +898,7 @@ async def test_audd_is_not_postponed_when_it_is_not_due(make_harness: Any) -> No
 
 async def test_without_token_nothing_is_postponed(make_harness: Any) -> None:
     h = make_harness(has_token=False)
-    h.engine.postpone_audd = True
+    h.engine.song.postpone_audd = True
     h.engine.feed(music(1, 0))
     passage = _due_passage(h)
     passage.confirmer.consider(_candidate(7, 3, 1.0))
@@ -2359,7 +2359,7 @@ async def test_a_shazam_hit_gives_an_exact_start_and_names_the_service(
         "service": "Shazam",
     }
     h = make_harness(audd_script=[shazam])
-    h.engine.service_name = "Shazam"
+    h.engine.service.service_name = "Shazam"
     await h.play(1, 30)
     passage = h.engine.passage
     assert passage.identified

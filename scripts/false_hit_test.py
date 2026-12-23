@@ -73,7 +73,7 @@ class _CaptureSong(SongPart):
 
     async def recognize(self, passage: Any, pcm: bytes, window_end: float) -> None:
         """Record the window's fingerprints instead of looking them up."""
-        query = await self.engine.fingerprint(pcm, self.divisor(window_end))
+        query = await self.fingerprint(pcm, self.divisor(window_end))
         self.engine.captured.append(
             (passage.id, self.engine.fed - passage.seconds, window_end, query)
         )
@@ -87,7 +87,14 @@ class _Capture(eng.RecognitionEngine):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.song = _CaptureSong(self)
+        song = self.song
+        self.song = _CaptureSong(
+            self,
+            fingerprint=song.fingerprint,
+            postpone_audd=song.postpone_audd,
+            fast_start_seconds=song.fast_start_seconds,
+            lookup_phases=song.lookup_phases,
+        )
 
 
 def windows_of(session: str, files: list[Path]) -> list[dict[str, Any]]:

@@ -124,7 +124,7 @@ async def test_the_first_miss_sweeps_and_calibrates_at_the_window_centre(make_ha
     """A turntable that needs -1.5 % (AudD accepts -2.0..-1.0 %), on a fresh install."""
     h = make_harness(audd_window=(-2.0, -1.0), speed_calibration=SpeedCalibration(), samples=[])
     await h.play(1, 30)
-    cal = h.engine.calibration
+    cal = h.engine.speed.calibration
     assert cal.state == CALIBRATED
     # 0 % missed; sweep -0.5, +0.5, -1.0 (hit); edges -1.25, -1.5 (hit, 2 steps at most) and
     # -0.75 (miss): the centre of what was measured; later identifications refine it
@@ -143,11 +143,11 @@ async def test_the_first_miss_sweeps_and_calibrates_at_the_window_centre(make_ha
 async def test_a_lone_sweep_hit_is_confirmed_by_the_next_track(make_harness: Any) -> None:
     h = make_harness(audd_window=(-1.6, -1.4), speed_calibration=SpeedCalibration())
     await h.play(1, 30)
-    assert h.engine.calibration.state == TENTATIVE
-    assert h.engine.calibration.estimate == -1.5
+    assert h.engine.speed.calibration.state == TENTATIVE
+    assert h.engine.speed.calibration.estimate == -1.5
     await h.quiet(3)
     await h.play(2, 30)
-    assert h.engine.calibration.state == CALIBRATED
+    assert h.engine.speed.calibration.state == CALIBRATED
 
 
 async def test_an_unknown_record_costs_at_most_two_sweeps_a_day(make_harness: Any) -> None:
@@ -155,7 +155,7 @@ async def test_an_unknown_record_costs_at_most_two_sweeps_a_day(make_harness: An
     for song in (1, 2, 3):
         await h.play(song, 30)
         await h.quiet(3)
-    cal = h.engine.calibration
+    cal = h.engine.speed.calibration
     assert cal.dry_sweeps == 2
     assert len(h.wav_speeds) == 3 + 2 * 20  # one attempt per track + two full sweeps
     h.now += sc.DRY_SWEEP_PAUSE_SECONDS
@@ -171,7 +171,7 @@ async def test_no_sweep_after_a_no_fingerprint_answer(make_harness: Any) -> None
     )
     await h.play(1, 30)
     assert h.wav_speeds == [0.0]
-    assert h.engine.calibration.state == UNCALIBRATED
+    assert h.engine.speed.calibration.state == UNCALIBRATED
 
 
 async def test_a_calibrated_source_does_not_sweep_and_keeps_learning(make_harness: Any) -> None:
@@ -182,13 +182,13 @@ async def test_a_calibrated_source_does_not_sweep_and_keeps_learning(make_harnes
     await h.play(1, 90)  # attempts at 24, 54 and 84 s
     # -1.5 missed, -2.0 missed, -1.0 hit (the retry pattern), no sweep
     assert h.wav_speeds == [-1.5, -2.0, -1.0]
-    assert h.engine.calibration.estimate == pytest.approx(-1.35)
+    assert h.engine.speed.calibration.estimate == pytest.approx(-1.35)
 
 
 async def test_without_calibration_the_setting_is_a_fixed_correction(make_harness: Any) -> None:
     h = make_harness(audd_known=set(), audd_speed_percent=-1.5)
     await h.play(1, 60)
-    assert h.engine.calibration is None
+    assert h.engine.speed.calibration is None
     assert h.wav_speeds == [-1.5, -2.5]
 
 
@@ -208,8 +208,8 @@ async def test_a_sweep_hit_is_kept_when_the_track_ends_while_measuring(make_harn
 
     engine.speed.sweep_request = ending
     await h.play(1, 30)
-    assert engine.calibration.state == TENTATIVE
-    assert engine.calibration.estimate == -1.0
+    assert engine.speed.calibration.state == TENTATIVE
+    assert engine.speed.calibration.estimate == -1.0
 
 
 # ------------------------------------------------- checking a calibrated speed (0.12)
@@ -250,7 +250,7 @@ async def _learn_then_doubt(h: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     for song in (5, 6, 7):
         await h.play(song, 30)
         await h.quiet(3)
-    assert h.engine.calibration.check_due
+    assert h.engine.speed.calibration.check_due
 
 
 async def test_an_obscure_record_does_not_throw_the_speed_away(
@@ -266,7 +266,7 @@ async def test_an_obscure_record_does_not_throw_the_speed_away(
     calls = len(h.wav_speeds)
     await h.play(1, 40)  # recognized locally, then checked once
     assert h.wav_speeds[calls:] == [-1.5]
-    cal = h.engine.calibration
+    cal = h.engine.speed.calibration
     assert not cal.check_due
     assert cal.estimate == -1.5
 
@@ -286,7 +286,7 @@ async def test_a_new_turntable_is_found_on_a_known_track(
     await h.play(1, 40)
     # the check at the estimate, then the sweep up to the first hit, then both edges
     assert h.wav_speeds[calls:] == [-1.5, -2.0, -1.0, -2.5, -0.5, -3.0, -3.25, -3.5, -2.75, -2.5]
-    cal = h.engine.calibration
+    cal = h.engine.speed.calibration
     assert cal.state == CALIBRATED
     # one check counts like one identification (2026-12-05): -1.5 + 0.3 * (-3.0 + 1.5)
     assert cal.estimate == pytest.approx(-1.95, abs=0.001)
@@ -308,7 +308,7 @@ async def test_a_forgotten_speed_is_learned_again_on_the_next_known_track(
     )
     await h.play(1, 40)  # learned via AudD
     await h.quiet(3)
-    cal = h.engine.calibration
+    cal = h.engine.speed.calibration
     assert cal.forget()
     calls = len(h.wav_speeds)
     await h.play(1, 40)  # recognized locally, then swept for that song
@@ -330,7 +330,7 @@ async def test_a_check_that_finds_nothing_keeps_the_speed(
     await _learn_then_doubt(h, monkeypatch)
     h.audd_known = set()
     await h.play(1, 40)
-    cal = h.engine.calibration
+    cal = h.engine.speed.calibration
     assert cal.estimate == -1.5
     assert cal.state == CALIBRATED
     assert cal.check_due  # checked again on the next known track
@@ -351,7 +351,7 @@ async def test_another_song_in_a_check_sweep_does_not_count(
     # the check at -1.5 misses, then the sweep's first speed names another song
     h.audd_script = [None, {"artist": "Someone", "title": "Else"}]
     await h.play(1, 40)
-    assert h.engine.calibration.estimate == pytest.approx(
+    assert h.engine.speed.calibration.estimate == pytest.approx(
         -1.95, abs=0.001
     )  # song 1's window, partly
 

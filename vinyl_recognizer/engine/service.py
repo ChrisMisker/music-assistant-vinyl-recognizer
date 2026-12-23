@@ -16,6 +16,9 @@ from .base import Part
 from .names import describe
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -27,20 +30,41 @@ class ServicePart(Part):
     attempt. Rule switch: clean-sample-wait.
     """
 
+    def __init__(
+        self,
+        engine: RecognitionEngine,
+        *,
+        audd: Callable[[bytes], Awaitable[dict[str, Any] | NoMatch | None]] | None,
+        save_sample: Callable[[bytes, dict[str, Any]], Awaitable[None]] | None,
+        audd_thorough: bool,
+        service_name: str,
+    ) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        self.audd = audd
+        self.save_sample = save_sample
+        self.audd_thorough = audd_thorough
+        self.service_name = service_name  # who answers samples, for the logs: Shazam, AudD, ...
+        self.service_waiting: Passage | None = None  # an unidentified passage's request in flight
+        self.service_busy = False  # any request in flight: no second one meanwhile
+        self.last_audd_at: float | None = None  # stream clock
+        self.audd_backoff_seconds = 0
+        self.audd_blocked_until = 0.0
+        self.warned_no_token = False
+
     def audd_wait_reason(self, passage: Passage) -> str | None:
         """Return why AudD may not be called now, or None if it may."""
-        if self.engine.service_busy:
+        if self.service_busy:
             return "a request is still waiting for its answer"
         if passage.audd_attempts >= self._audd_max_attempts:
             return f"attempt limit ({self._audd_max_attempts}) reached for this passage"
         if passage.seconds < passage.next_audd_at:
             return f"next passage attempt at {passage.next_audd_at:.0f}s"
-        if self.engine.stream_seconds < self.engine.audd_blocked_until:
-            return f"error backoff ({self.engine.audd_backoff_seconds}s)"
+        if self.engine.stream_seconds < self.audd_blocked_until:
+            return f"error backoff ({self.audd_backoff_seconds}s)"
         if (
-            self.engine.last_audd_at is not None
-            and self.engine.stream_seconds - self.engine.last_audd_at
-            < rules.AUDD_MIN_INTERVAL_SECONDS
+            self.last_audd_at is not None
+            and self.engine.stream_seconds - self.last_audd_at < rules.AUDD_MIN_INTERVAL_SECONDS
         ):
             return "stream-wide minimum interval"
         return None
@@ -55,9 +79,9 @@ class ServicePart(Part):
         holes_checked: bool = False,
     ) -> dict[str, Any] | None:
         """Ask the service about the sample when allowed; return its hit, or None (refused or no match)."""
-        if self.engine.audd is None:
-            if not self.engine.warned_no_token:
-                self.engine.warned_no_token = True
+        if self.audd is None:
+            if not self.warned_no_token:
+                self.warned_no_token = True
                 self.logger.warning(
                     "No recognition service (Shazam off, no AudD API token): unknown tracks "
                     "cannot be identified or learned; only previously learned tracks are "
@@ -70,18 +94,18 @@ class ServicePart(Part):
         if not holes_checked and await self.wait_for_clean_sample(passage, pcm):
             return None
         passage.audd_attempts += 1
-        fast = self.engine.audd_thorough or passage.audd_attempts < rules.AUDD_FAST_ATTEMPTS
+        fast = self.audd_thorough or passage.audd_attempts < rules.AUDD_FAST_ATTEMPTS
         passage.next_audd_at = passage.seconds + (
             rules.AUDD_FAST_INTERVAL_SECONDS if fast else rules.AUDD_SLOW_INTERVAL_SECONDS
         )
-        self.engine.last_audd_at = self.engine.stream_seconds
+        self.last_audd_at = self.engine.stream_seconds
         if speed is None:
             speed = self.attempt_speed(passage.audd_attempts)
         passage.audd_last_speed = speed
         passage.audd_last_miss = None
         self.logger.info(
             "%s attempt %d/%d on %ds sample at %+.1f%% (passage %s)",
-            self.engine.service_name,
+            self.service_name,
             passage.audd_attempts,
             self._audd_max_attempts,
             rules.SAMPLE_SECONDS,
@@ -104,13 +128,13 @@ class ServicePart(Part):
                 wav, pcm, passage, window_end, f"error: {type(err).__name__}", speed=speed
             )
             return None
-        self.engine.audd_backoff_seconds = 0
-        self.engine.audd_blocked_until = 0.0
+        self.audd_backoff_seconds = 0
+        self.audd_blocked_until = 0.0
         if result is None or isinstance(result, NoMatch):
             reason = result.reason if isinstance(result, NoMatch) else "no result"
             self.logger.info(
                 "%s: no match: %s (passage %s); retrying later",
-                self.engine.service_name,
+                self.service_name,
                 reason,
                 passage.short_id,
             )
@@ -128,15 +152,15 @@ class ServicePart(Part):
 
     async def ask_service(self, passage: Passage, wav: bytes) -> dict[str, Any] | NoMatch | None:
         """Send one request; while it waits, an unknown passage goes on being looked up."""
-        assert self.engine.audd is not None  # checked by the caller
-        self.engine.service_busy = True
+        assert self.audd is not None  # checked by the caller
+        self.service_busy = True
         if not passage.identified:
-            self.engine.service_waiting = passage
+            self.service_waiting = passage
         try:
-            return await self.engine.audd(wav)
+            return await self.audd(wav)
         finally:
-            self.engine.service_busy = False
-            self.engine.service_waiting = None
+            self.service_busy = False
+            self.service_waiting = None
 
     async def wait_for_clean_sample(self, passage: Passage, pcm: bytes) -> bool:
         """
@@ -174,10 +198,10 @@ class ServicePart(Part):
 
     def attempt_speed(self, attempt: int) -> float:
         """Return the speed correction (%) for the n-th AudD attempt of a passage (1-based)."""
-        if self.engine.calibration is not None:
-            return self.engine.calibration.attempt_speed(attempt)
+        if self.speed.calibration is not None:
+            return self.speed.calibration.attempt_speed(attempt)
         offset = rules.AUDD_SPEED_PATTERN[(attempt - 1) % len(rules.AUDD_SPEED_PATTERN)]
-        return self.engine.audd_speed_percent + offset * rules.AUDD_SPEED_STEP_PERCENT
+        return self.speed.audd_speed_percent + offset * rules.AUDD_SPEED_STEP_PERCENT
 
     async def keep_sample(  # noqa: PLR0913 - the speed is the sample's own
         self,
@@ -190,7 +214,7 @@ class ServicePart(Part):
         speed: float,
     ) -> None:
         """Hand an AudD sample to the debug sink (if enabled). Never raises."""
-        if self.engine.save_sample is None:
+        if self.save_sample is None:
             return
         try:
             info: dict[str, Any] = {
@@ -207,31 +231,29 @@ class ServicePart(Part):
                 **(await self.run_blocking(sample_stats, pcm, self.engine.fmt)),
                 "stream_holes": await self.memory.holes(pcm),
             }
-            await self.engine.save_sample(wav, info)
+            await self.save_sample(wav, info)
         except Exception:
             self.logger.exception("Could not save the AudD debug sample")
 
     def register_audd_failure(self, reason: str) -> None:
         """Back off after a real service failure (doubling, up to the maximum)."""
-        self.engine.audd_backoff_seconds = (
+        self.audd_backoff_seconds = (
             rules.AUDD_INITIAL_BACKOFF_SECONDS
-            if self.engine.audd_backoff_seconds <= 0
-            else min(self.engine.audd_backoff_seconds * 2, rules.AUDD_MAX_BACKOFF_SECONDS)
+            if self.audd_backoff_seconds <= 0
+            else min(self.audd_backoff_seconds * 2, rules.AUDD_MAX_BACKOFF_SECONDS)
         )
-        self.engine.audd_blocked_until = (
-            self.engine.stream_seconds + self.engine.audd_backoff_seconds
-        )
+        self.audd_blocked_until = self.engine.stream_seconds + self.audd_backoff_seconds
         self.logger.warning(
             "%s failed: %s; backing off %ds",
-            self.engine.service_name,
+            self.service_name,
             reason,
-            self.engine.audd_backoff_seconds,
+            self.audd_backoff_seconds,
         )
 
     @property
     def _audd_max_attempts(self) -> int:
         return (
             rules.AUDD_THOROUGH_MAX_ATTEMPTS
-            if self.engine.audd_thorough
+            if self.audd_thorough
             else rules.AUDD_MAX_ATTEMPTS_PER_PASSAGE
         )

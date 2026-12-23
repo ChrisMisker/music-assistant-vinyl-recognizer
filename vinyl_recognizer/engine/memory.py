@@ -17,6 +17,7 @@ from .names import describe
 from .timeline import length_measured, song_length
 
 if TYPE_CHECKING:
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -28,6 +29,11 @@ class MemoryPart(Part):
     it was known), storing starts and lengths (_settle), pruning to two plays per part. Rule
     switch: early-windows.
     """
+
+    def __init__(self, engine: RecognitionEngine) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        self.hole_cache: tuple[bytes, tuple[int, float]] | None = None
 
     async def settle(self, passage: Passage) -> None:
         """
@@ -132,7 +138,7 @@ class MemoryPart(Part):
 
     def learn_guard(self, passage: Passage) -> int:
         """Seconds before the expected end at which learning stops."""
-        if self.engine.soft_boundaries and not length_measured(passage.metadata):
+        if self.segment.soft_boundaries and not length_measured(passage.metadata):
             return rules.UNCERTAIN_END_GUARD_SECONDS
         return rules.TRACK_END_GUARD_SECONDS
 
@@ -140,7 +146,7 @@ class MemoryPart(Part):
         """Learn one window of an identified passage, then run the follow-up check that is due."""
         try:
             if not await self._learned_enough(passage, window_end):
-                hashes = await self.engine.fingerprint(pcm, self.song.divisor(window_end))
+                hashes = await self.song.fingerprint(pcm, self.song.divisor(window_end))
                 await self._store_reference(passage, hashes, window_end, await self.holes(pcm))
                 if passage.position_lookups_left > 0 and self.is_current(passage):
                     await self.timeline.decide_position(passage, hashes, window_end)
@@ -265,12 +271,12 @@ class MemoryPart(Part):
         The same window is often asked about twice (AudD check, then learning): the last answer
         is kept for the same PCM object.
         """
-        if self.engine.hole_cache is not None and self.engine.hole_cache[0] is pcm:
-            return self.engine.hole_cache[1]
+        if self.hole_cache is not None and self.hole_cache[0] is pcm:
+            return self.hole_cache[1]
         stats: tuple[int, float] = await self.run_blocking(
             stream_holes, pcm, self.engine.fmt, rules.AUDD_HOLE_MIN_SECONDS
         )
-        self.engine.hole_cache = (pcm, stats)
+        self.hole_cache = (pcm, stats)
         return stats
 
     async def _store_reference(

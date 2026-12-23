@@ -18,7 +18,10 @@ from .evidence import Coherence, SongPosition, evidence_add, evidence_position
 from .names import describe, same_recording
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..fingerprints import Fingerprints
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -104,6 +107,20 @@ class TimelinePart(Part):
     check, catalogue-length, observe-length.
     """
 
+    def __init__(
+        self,
+        engine: RecognitionEngine,
+        *,
+        catalogue_length: Callable[[str], Awaitable[float | None]] | None,
+    ) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        self.catalogue_length = catalogue_length
+        # a length measured at a gap, kept until the next passage shows the gap was not a quiet
+        # moment inside the same song (Hard Day's 0:25 noted 22.6 and 18.8 s, 2026-11-21)
+        # (track id, length, silence threshold it was measured at) of the last gap
+        self.pending_length: tuple[int, float, float] | None = None
+
     def confirm_start_by_gap(self, passage: Passage, level: float, chunk_seconds: float) -> bool:
         """
         Trust a distrusted song start after all when a real gap comes where it implied the end.
@@ -116,7 +133,7 @@ class TimelinePart(Part):
         """
         if passage.track_id is None or passage.song_start_exact or level <= rules.DROPOUT_DBFS:
             return False
-        song_end = passage.seconds - (self.engine.gap.silence_seconds - chunk_seconds)
+        song_end = passage.seconds - (self.segment.gap.silence_seconds - chunk_seconds)
         if (
             passage.doubted_start is not None
             and passage.implied_end_at is not None
@@ -211,13 +228,13 @@ class TimelinePart(Part):
         """Return the song start if this passage (after a gap) continues the same song, or None."""
         if (
             not passage.after_gap
-            or self.engine.last_play is None
-            or self.engine.last_play[0] != track_id
+            or self.play.last_play is None
+            or self.play.last_play[0] != track_id
         ):
             return None
-        if passage.opened_at - self.engine.last_close_at > max_resume:
+        if passage.opened_at - self.segment.last_close_at > max_resume:
             return None  # a longer silence: the needle was lifted, not a quiet moment
-        start = self.engine.last_play[1] - passage.opened_at
+        start = self.play.last_play[1] - passage.opened_at
         return start if start < 0 else None
 
     def audd_song_start(  # noqa: PLR0913 - the length is optional and keyword-only
@@ -340,17 +357,17 @@ class TimelinePart(Part):
     def ask_length(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """Find the length of a locally recognized track: Apple's catalogue first, else the service."""
         apple_id = metadata.get("apple_music_id")
-        if self.engine.catalogue_length is not None and isinstance(apple_id, str) and apple_id:
+        if self.catalogue_length is not None and isinstance(apple_id, str) and apple_id:
             self.in_background(self._learn_catalogue_length(passage, apple_id))
-        elif self.engine.audd is not None and not metadata.get(LENGTH_CHECKED):
+        elif self.service.audd is not None and not metadata.get(LENGTH_CHECKED):
             # once per track: the service named it but knew no length
             passage.duration_checks_left = rules.MAX_DURATION_CHECKS_PER_PASSAGE
 
     async def _learn_catalogue_length(self, passage: Passage, apple_id: str) -> None:
         """Store a locally recognized track's length from Apple's catalogue; else ask the service."""
-        if self.engine.catalogue_length is None:
+        if self.catalogue_length is None:
             return
-        length = await self.engine.catalogue_length(apple_id)
+        length = await self.catalogue_length(apple_id)
         metadata = passage.metadata
         track_id = passage.track_id
         if not self.is_current(passage) or metadata is None or track_id is None:
@@ -359,7 +376,7 @@ class TimelinePart(Part):
             self.logger.info(
                 "Apple's catalogue has no length for %s (Apple id %s)", describe(metadata), apple_id
             )
-            if self.engine.audd is not None and not metadata.get(LENGTH_CHECKED):
+            if self.service.audd is not None and not metadata.get(LENGTH_CHECKED):
                 passage.duration_checks_left = rules.MAX_DURATION_CHECKS_PER_PASSAGE
             return
         # an earlier "the service has no length" mark came from the wrong storefront: lift it
@@ -383,9 +400,9 @@ class TimelinePart(Part):
 
     def commit_pending_length(self) -> None:
         """Record the length measured at the last gap (it was a real end, not a quiet moment)."""
-        if self.engine.pending_length is not None:
-            track_id, seconds, threshold = self.engine.pending_length
-            self.engine.pending_length = None
+        if self.pending_length is not None:
+            track_id, seconds, threshold = self.pending_length
+            self.pending_length = None
             self.in_background(self.observe_length(track_id, seconds, threshold))
 
     async def observe_length(
@@ -473,7 +490,7 @@ class TimelinePart(Part):
         Whisper" on side A locked in and named side A's songs for minutes): instead of learning on
         without an end guard, the service is asked whether it still plays (_length_check_first).
         """
-        if self.engine.audd is None:
+        if self.service.audd is None:
             return False
         passage.past_length, passage.length_trusted = True, False
         passage.track_end_at = (

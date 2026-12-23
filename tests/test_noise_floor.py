@@ -165,10 +165,10 @@ async def test_engine_learns_and_stores_the_floor(
         await h.play(song, 20)
         await h.quiet(4)  # hiss at -81 dBFS
     await h.play(2, 20)  # (song 1, at -30.3 dBFS, would itself count as quiet after these)
-    assert h.engine.noise_floor is not None
-    assert h.engine.noise_floor.learned == pytest.approx(-80.8)
+    assert h.engine.speed.noise_floor is not None
+    assert h.engine.speed.noise_floor.learned == pytest.approx(-80.8)
     assert len(h.noise_floor_saves) == MIN_RUNS + 1
-    assert h.noise_floor_saves[-1] == h.engine.noise_floor.runs
+    assert h.noise_floor_saves[-1] == h.engine.speed.noise_floor.runs
     learned = [r.getMessage() for r in caplog.records if "Noise floor" in r.getMessage()]
     assert len(learned) == 1, learned  # logged once, not at every gap
     assert "learned: -80.8 dBFS" in learned[0]

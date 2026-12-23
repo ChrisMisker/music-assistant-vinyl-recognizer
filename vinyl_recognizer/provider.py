@@ -707,9 +707,9 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             return await super().handle_config_action(action)
         path = self._storage_dir() / CALIBRATION_FILENAME
         live = {
-            key: engine.calibration
+            key: engine.speed.calibration
             for key, engine in self._calibration_engines()
-            if engine.calibration is not None
+            if engine.speed.calibration is not None
         }
         stored = await asyncio.to_thread(load_calibrations, path)
         checked = 0
@@ -1008,8 +1008,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         action = split_action(
             recording=session_id in self._recorders,
             waiting=session_id in self._split_waiting,
-            in_gap=engine.gap.in_gap,
-            silence_seconds=engine.gap.silence_seconds,
+            in_gap=engine.segment.gap.in_gap,
+            silence_seconds=engine.segment.gap.silence_seconds,
         )
         if action == "split":
             await self._stop_recording(session_id)
@@ -1314,7 +1314,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 if engine.passage is not None:
                     self._gc_done_in_gap.discard(session_id)
                 elif (
-                    engine.gap.silence_seconds >= QUIET_GC_SILENCE_SECONDS
+                    engine.segment.gap.silence_seconds >= QUIET_GC_SILENCE_SECONDS
                     and session_id not in self._gc_done_in_gap
                 ):
                     self._gc_done_in_gap.add(session_id)  # once per silence, not every chunk

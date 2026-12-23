@@ -22,7 +22,10 @@ from .names import describe, same_song
 from .timeline import TrackLength, song_length
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ..database import LocalLookup
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -105,12 +108,28 @@ class SongPart(Part):
     service, title-check, title-unanswered.
     """
 
+    def __init__(
+        self,
+        engine: RecognitionEngine,
+        *,
+        fingerprint: Callable[[bytes, int], Awaitable[Fingerprints]],
+        postpone_audd: bool,
+        fast_start_seconds: float,
+        lookup_phases: int,
+    ) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        self.fingerprint = fingerprint
+        self.postpone_audd = postpone_audd
+        self.fast_start_seconds = fast_start_seconds
+        self.lookup_phases = max(1, lookup_phases)
+
     async def recognize(  # noqa: C901 - one recognition step, guarded after each await
         self, passage: Passage, pcm: bytes, window_end: float
     ) -> None:
         """Look the window up locally and judge it; ask the service when the local lookup misses."""
         try:
-            query = await self.engine.fingerprint(pcm, self.divisor(window_end))
+            query = await self.fingerprint(pcm, self.divisor(window_end))
             if not self.is_current(passage):
                 return
             full = len(pcm) >= self.engine.window_bytes  # an early lookup has less audio
@@ -169,11 +188,9 @@ class SongPart(Part):
         frame_bytes = self.engine.fmt.channels * self.engine.fmt.sample_width
         hop_frames = self.engine.frame_seconds * self.engine.fmt.sample_rate
         best = local
-        for k in range(1, self.engine.lookup_phases):
-            skip = round(hop_frames * k / self.engine.lookup_phases)
-            query = await self.engine.fingerprint(
-                pcm[skip * frame_bytes :], self.divisor(window_end)
-            )
+        for k in range(1, self.lookup_phases):
+            skip = round(hop_frames * k / self.lookup_phases)
+            query = await self.fingerprint(pcm[skip * frame_bytes :], self.divisor(window_end))
             if not self.is_current(passage):
                 return None
             found = await self.run_blocking(self.db.lookup, query, passage.id)
@@ -212,7 +229,7 @@ class SongPart(Part):
                 self.logger.info(
                     "%s answered %s after the passage was recognized locally: kept the local "
                     "recognition (passage %s)",
-                    self.engine.service_name,
+                    self.service.service_name,
                     describe(hit),
                     passage.short_id,
                 )
@@ -228,7 +245,7 @@ class SongPart(Part):
         metadata = await self.run_blocking(self.db.track_metadata, track_id) or hit
         if not self.is_current(passage):
             return
-        answered_by = str(hit.get("service") or self.engine.service_name)
+        answered_by = str(hit.get("service") or self.service.service_name)
         self.logger.info(
             "%s HIT: %s (passage %s, attempt %d)",
             answered_by,
@@ -368,13 +385,13 @@ class SongPart(Part):
 
     def divisor(self, window_end: float) -> int:
         """Fingerprint density for a window: denser at the start of a passage when enabled."""
-        if self.engine.fast_start_seconds and window_end <= self.engine.fast_start_seconds:
+        if self.fast_start_seconds and window_end <= self.fast_start_seconds:
             return rules.FAST_START_DENSITY_DIVISOR
         return DENSITY_DIVISOR
 
     async def postpones_service(self, passage: Passage) -> bool:
         """Return True (and log) when AudD is due but a local candidate looks promising."""
-        if not self.engine.postpone_audd or self.engine.audd is None:
+        if not self.postpone_audd or self.service.audd is None:
             return False
         if passage.audd_postponed >= rules.MAX_AUDD_POSTPONES:
             return False
@@ -427,8 +444,8 @@ class SongPart(Part):
             if passage.calibration_requests
             else "",
         )
-        if self.engine.pending_length is not None:
-            pending_track, pending_seconds, _ = self.engine.pending_length
+        if self.timeline.pending_length is not None:
+            pending_track, pending_seconds, _ = self.timeline.pending_length
             expected = song_length(metadata)
             if (
                 pending_track == track_id
@@ -445,7 +462,7 @@ class SongPart(Part):
                     describe(metadata),
                     pending_seconds,
                 )
-                self.engine.pending_length = None
+                self.timeline.pending_length = None
             else:
                 self.timeline.commit_pending_length()
         if (predicted := passage.prediction) is not None:
@@ -489,7 +506,7 @@ class SongPart(Part):
         if (
             via == "local"
             and not passage.song_start_exact
-            and self.engine.audd is not None
+            and self.service.audd is not None
             and not metadata.get(POSITION_CHECKED)  # once per track, whatever AudD answered
         ):
             passage.position_checks_left = rules.MAX_POSITION_CHECKS_PER_PASSAGE
@@ -498,10 +515,10 @@ class SongPart(Part):
         else:
             passage.evidence.clear()  # not needed once identified
         if self.play.publish(self.play.report(passage, metadata)):
-            self.engine.shown_passage_id = passage.id
-            passage.shown = self.engine.last_report
+            self.play.shown_passage_id = passage.id
+            passage.shown = self.play.last_report
             self.logger.info("Reported stream metadata: %s", describe(metadata))
-            if self.engine.collection is not None:
+            if self.record.collection is not None:
                 self.in_background(self.record.attach_record(passage, predicted))
         else:
             # MA declined: the source has metadata of its own, or the session is gone.
@@ -510,7 +527,7 @@ class SongPart(Part):
 
     def _clear_stale_track(self, passage: Passage) -> None:
         """Stop showing an earlier passage's track once this passage is clearly something else."""
-        if self.engine.shown_passage_id is None or self.engine.shown_passage_id == passage.id:
+        if self.play.shown_passage_id is None or self.play.shown_passage_id == passage.id:
             return
         self.play.withdraw_shown_track(f"passage {passage.short_id} is not identified yet")
 
@@ -588,7 +605,7 @@ class SongPart(Part):
             passage,
             new_id,
             metadata,
-            via=f"{self.engine.service_name} (title checked)",
+            via=f"{self.service.service_name} (title checked)",
             song_start_at=start,
             song_start_exact=True,
             duration=song_length(metadata, hit),

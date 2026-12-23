@@ -20,6 +20,10 @@ from .base import Part
 from .names import describe
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from ..speed_calibration import SpeedCalibration
+    from .core import RecognitionEngine
     from .passage import Passage
 
 
@@ -31,9 +35,29 @@ class SpeedPart(Part):
     noise floor of the source. Rule switches: speed-check, learn-speed-on-known.
     """
 
+    def __init__(  # noqa: PLR0913 - injected like the engine's own dependencies
+        self,
+        engine: RecognitionEngine,
+        *,
+        noise_floor: NoiseFloor | None,
+        save_noise_floor: Callable[[NoiseFloor], Awaitable[None]] | None,
+        audd_speed_percent: float,
+        speed_calibration: SpeedCalibration | None,
+        save_calibration: Callable[[SpeedCalibration], Awaitable[None]] | None,
+    ) -> None:
+        """Belong to engine; hold this part's own state."""
+        super().__init__(engine)
+        self.noise_floor = noise_floor
+        self.save_noise_floor = save_noise_floor
+        self.reported_floor = noise_floor.learned if noise_floor is not None else None
+        self.quiet_start_logged = False  # the start floor for quiet music is logged once
+        self.audd_speed_percent = audd_speed_percent
+        self.calibration = speed_calibration
+        self.save_calibration = save_calibration
+
     def sweep_due(self, passage: Passage) -> bool:
         """Return whether this AudD miss should start a speed-calibration sweep."""
-        cal = self.engine.calibration
+        cal = self.calibration
         return (
             cal is not None
             and not passage.speed_swept
@@ -58,7 +82,7 @@ class SpeedPart(Part):
         when the passage ends or AudD fails (the next unknown track sweeps again). With expect
         (checking a known track) only those song keys count as a hit.
         """
-        cal = self.engine.calibration
+        cal = self.calibration
         assert cal is not None
         passage.speed_swept = True
         tried = {passage.audd_last_speed}
@@ -147,10 +171,10 @@ class SpeedPart(Part):
     ) -> dict[str, Any] | bool:
         """One sweep request: AudD's result, True for a no-match, False to stop the sweep."""
         await asyncio.sleep(calibration_rules.SWEEP_INTERVAL_SECONDS)
-        if self.engine.stopped or not self.is_current(passage) or self.engine.audd is None:
+        if self.engine.stopped or not self.is_current(passage) or self.service.audd is None:
             return False
         wav = await self.run_blocking(pcm_to_wav, pcm, self.engine.fmt, speed)
-        self.engine.last_audd_at = self.engine.stream_seconds
+        self.service.last_audd_at = self.engine.stream_seconds
         passage.calibration_requests += 1
         try:
             result = await self.service.ask_service(passage, wav)
@@ -178,7 +202,7 @@ class SpeedPart(Part):
 
     async def learn_speed(self, speed: float) -> None:
         """Confirm or refine the estimate after an AudD identification at this speed."""
-        cal = self.engine.calibration
+        cal = self.calibration
         if cal is None or cal.state == calibration_rules.UNCALIBRATED:
             return
         was = cal.estimate
@@ -195,7 +219,7 @@ class SpeedPart(Part):
 
     async def note_tentative_miss(self, passage: Passage) -> None:
         """Count an unknown track AudD keeps missing at the estimate (see record_missed_track)."""
-        cal = self.engine.calibration
+        cal = self.calibration
         if (
             cal is None
             or passage.identified
@@ -225,7 +249,7 @@ class SpeedPart(Part):
 
     def speed_check_due(self, passage: Passage, window_end: float) -> bool:
         """Return whether to check the learned speed on this locally recognized track now."""
-        cal = self.engine.calibration
+        cal = self.calibration
         return (
             cal is not None
             and cal.state != calibration_rules.TENTATIVE  # uncalibrated: forgotten (forget())
@@ -241,7 +265,7 @@ class SpeedPart(Part):
 
     async def check_speed(self, passage: Passage, pcm: bytes, window_end: float) -> None:
         """Send a track AudD knows once at the estimate; on a miss, sweep for that song."""
-        cal = self.engine.calibration
+        cal = self.calibration
         assert cal is not None
         assert passage.metadata is not None
         passage.speed_checked = True
@@ -298,7 +322,7 @@ class SpeedPart(Part):
         track recognized locally the right answer is known, so a wrong song at some speed (AudD's
         compilations) cannot set the speed (user's idea, 2026-12-05).
         """
-        cal = self.engine.calibration
+        cal = self.calibration
         assert cal is not None
         assert passage.metadata is not None
         if not cal.check_sweep_allowed(self.engine.clock()):
@@ -320,11 +344,11 @@ class SpeedPart(Part):
 
     def _noise_floor_measured(self) -> None:
         """Store a new measurement of the noise floor; log when the learned floor moved."""
-        noise_floor = self.engine.noise_floor
+        noise_floor = self.noise_floor
         assert noise_floor is not None  # only called with one
-        learned, previous = noise_floor.learned, self.engine.reported_floor
+        learned, previous = noise_floor.learned, self.reported_floor
         if learned is not None and (previous is None or abs(learned - previous) >= 1.0):
-            self.engine.reported_floor = learned
+            self.reported_floor = learned
             self.logger.info(
                 "Noise floor %s: %.1f dBFS from %d quiet runs between music; "
                 "silence <= %.1f dBFS, music again >= %.1f dBFS",
@@ -334,7 +358,7 @@ class SpeedPart(Part):
                 noise_floor.silence_dbfs,
                 noise_floor.resume_dbfs,
             )
-        if self.engine.save_noise_floor is not None:
+        if self.save_noise_floor is not None:
             self.in_background(self._store_noise_floor(noise_floor.snapshot()))
 
     def feed_noise_floor(
@@ -343,7 +367,7 @@ class SpeedPart(Part):
         """Feed the noise floor learner one chunk level (cheap)."""
         if noise_floor.feed(level_dbfs, chunk_seconds):
             self._noise_floor_measured()
-        if not self.engine.quiet_start_logged:
+        if not self.quiet_start_logged:
             self._log_quiet_start(noise_floor)
 
     def _log_quiet_start(self, noise_floor: NoiseFloor) -> None:
@@ -351,7 +375,7 @@ class SpeedPart(Part):
         quiet = noise_floor.start_floor <= DEFAULT_FLOOR_DBFS - rules.QUIET_START_LOG_DB
         if not quiet or noise_floor.learned is not None:
             return
-        self.engine.quiet_start_logged = True
+        self.quiet_start_logged = True
         self.logger.info(
             "Noise floor not learned yet and the music is quiet: silence <= %.1f dBFS, "
             "music again >= %.1f dBFS until it is (follows the music level)",
@@ -360,27 +384,27 @@ class SpeedPart(Part):
         )
 
     async def _store_noise_floor(self, snapshot: NoiseFloor) -> None:
-        if self.engine.save_noise_floor is None:
+        if self.save_noise_floor is None:
             return
         try:
-            await self.engine.save_noise_floor(snapshot)
+            await self.save_noise_floor(snapshot)
         except Exception:
             self.logger.exception("Could not store the noise floor")
 
     async def _store_calibration(self) -> None:
-        if self.engine.calibration is None or self.engine.save_calibration is None:
+        if self.calibration is None or self.save_calibration is None:
             return
         try:
-            await self.engine.save_calibration(self.engine.calibration)
+            await self.save_calibration(self.calibration)
         except Exception:
             self.logger.exception("Could not store the speed calibration")
 
     @property
     def base_speed_percent(self) -> float:
         """Return the current AudD speed correction: the learned estimate or the setting."""
-        if self.engine.calibration is not None:
-            return self.engine.calibration.estimate
-        return self.engine.audd_speed_percent
+        if self.calibration is not None:
+            return self.calibration.estimate
+        return self.audd_speed_percent
 
     @property
     def _speed_factor(self) -> float:

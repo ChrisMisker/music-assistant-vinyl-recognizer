@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import deque
 from typing import TYPE_CHECKING, Any
 
 from ..fingerprints import PANAKO_FRAME_SECONDS, Fingerprints, PcmFormat, pcm_dbfs
@@ -36,8 +35,8 @@ from . import rules
 from .memory import MemoryPart
 from .names import describe
 from .play import PlayPart
-from .record import AwaitingNeighbour, RecentPlay, RecordPart
-from .segment import GapDetector, GapEvent, GapSettings, SegmentPart
+from .record import RecordPart
+from .segment import GapEvent, GapSettings, SegmentPart
 from .service import ServicePart
 from .song import SongPart
 from .speed import SpeedPart
@@ -47,7 +46,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
     from contextlib import AbstractContextManager
 
-    from ..collection import CollectionTrack, RecordSource
+    from ..collection import RecordSource
     from ..database import FingerprintDatabase
     from ..history import PlayRecord, PlayUpdate
     from ..noise_floor import NoiseFloor
@@ -71,7 +70,7 @@ class _ServiceNamed(logging.LoggerAdapter):  # type: ignore[type-arg]
 
     def process(self, msg: Any, kwargs: Any) -> tuple[Any, Any]:
         """Put the service's name in the message."""
-        name = self._engine.service_name
+        name = self._engine.service.service_name
         if isinstance(msg, str) and name != "AudD":
             msg = msg.replace("AudD", name)
         return msg, kwargs
@@ -89,7 +88,7 @@ class RecognitionEngine:
     - spawn: start a background task
     """
 
-    def __init__(  # noqa: PLR0913, PLR0915 - injected dependencies keep the engine testable
+    def __init__(  # noqa: PLR0913 - injected dependencies keep the engine testable
         self,
         *,
         fmt: PcmFormat,
@@ -130,56 +129,13 @@ class RecognitionEngine:
         instead of gap_settings' levels; min_gap_seconds still applies.
         """
         self.fmt = fmt
-        self.gap = GapDetector(gap_settings, noise_floor)
-        self.noise_floor = noise_floor
-        self.save_noise_floor = save_noise_floor
-        self.reported_floor = noise_floor.learned if noise_floor is not None else None
-        self.quiet_start_logged = False  # the start floor for quiet music is logged once
-        self.fingerprint = fingerprint
         self.db = db
-        self.audd = audd
-        self.catalogue_length = catalogue_length
-        self.save_sample = save_sample
-        self.audd_speed_percent = audd_speed_percent
-        self.calibration = speed_calibration
-        self.save_calibration = save_calibration
         self.clock = clock
-        self.postpone_audd = postpone_audd
-        self.fast_start_seconds = fast_start_seconds
-        self.lookup_phases = max(1, lookup_phases)
-        self.audd_thorough = audd_thorough
-        self.service_name = service_name  # who answers samples, for the logs: Shazam, AudD, ...
-        # passage seconds of the first sample (its window ends there; at least one full window)
-        self.first_attempt_seconds = max(float(rules.SAMPLE_SECONDS), first_attempt_seconds)
-        self.soft_boundaries = 0
-        # the last identified play that closed: (track id, song start in stream seconds)
-        self.last_play: tuple[int, float] | None = None
-        # the history entry the last identified play belongs to: (passage id, wall start, track)
-        self.last_entry: tuple[str, float, int] | None = None
-        # the last play's distrusted AudD song start (track id, stream seconds): a part after a
-        # quiet moment that agrees with it shows that it was right (Sense's quiet intro)
-        self.last_doubted: tuple[int, float] | None = None
-        # the last play: (track id, stream seconds its first part opened, song start exact?);
-        # a part after a quiet moment is judged against it (_continues_play)
-        self.last_chain: tuple[int, float, bool] | None = None
-        self.last_close_at = 0.0  # stream seconds when the last passage closed
-        # a length measured at a gap, kept until the next passage shows the gap was not a quiet
-        # moment inside the same song (Hard Day's 0:25 noted 22.6 and 18.8 s, 2026-11-21)
-        # (track id, length, silence threshold it was measured at) of the last gap
-        self.pending_length: tuple[int, float, float] | None = None
         self.dropout_seconds = 0.0
-        self.shown_passage_id: str | None = None  # passage whose track MA shows
         self.background: set[asyncio.Task[None]] = set()
         self.frame_seconds = frame_seconds
-        self.timed = timed
-        self.publish_to_ma = publish
-        self.last_report: dict[str, Any] | None = None
-        self.play_log = play_log
-        # ask the service once about every predicted track (a free service: Shazam)
-        self.check_predictions = check_predictions
         self._spawn = spawn
         self.run_blocking = run_blocking
-        self.hole_cache: tuple[bytes, tuple[int, float]] | None = None
         self.logger = _ServiceNamed(logger, self)
         self.window_bytes = fmt.bytes_per_second * rules.SAMPLE_SECONDS
         self.stream_seconds = 0.0
@@ -189,34 +145,41 @@ class RecognitionEngine:
         # and learning go on in a second task (0.1.2; before, the windows of that time were never
         # fingerprinted: Kurt Vile B2 2026-12-12 learned nothing between 12 and 89 s).
         self.side_task: asyncio.Task[None] | None = None
-        self.service_waiting: Passage | None = None  # an unidentified passage's request in flight
-        self.service_busy = False  # any request in flight: no second one meanwhile
         self._side = False  # the step _schedule starts goes to the side task
-        self.last_audd_at: float | None = None  # stream clock
-        self.audd_backoff_seconds = 0
-        self.audd_blocked_until = 0.0
-        self.warned_no_token = False
-        self.collection = records
-        # bumped at every passage close and side end: a late prediction for an older moment is
-        # discarded; the prediction prepared during the current gap waits here
-        self.record_epoch = 0
-        self.next_prediction: CollectionTrack | None = None
-        self.record_release: int | None = None  # the record identified last (a tie breaker)
-        # the record tracks the passage before the current one could be (an order tie breaker)
-        self.previous_record_tracks: tuple[CollectionTrack, ...] = ()
-        # a predicted passage without a length, waiting for its neighbour (see NEIGHBOUR_*)
-        self.awaiting_neighbour: AwaitingNeighbour | None = None
-        self.last_track_checked: AwaitingNeighbour | None = None  # checked at the shorter silence
-        self.recent_plays: deque[RecentPlay] = deque(maxlen=rules.RECENT_PLAYS_LOOKED_BACK)
         # the parts, one per question (see each module's docstring)
-        self.segment = SegmentPart(self)
-        self.song = SongPart(self)
-        self.timeline = TimelinePart(self)
-        self.record = RecordPart(self)
-        self.play = PlayPart(self)
+        self.segment = SegmentPart(
+            self,
+            gap_settings=gap_settings,
+            noise_floor=noise_floor,
+            first_attempt_seconds=first_attempt_seconds,
+            timed=timed,
+        )
+        self.song = SongPart(
+            self,
+            fingerprint=fingerprint,
+            postpone_audd=postpone_audd,
+            fast_start_seconds=fast_start_seconds,
+            lookup_phases=lookup_phases,
+        )
+        self.timeline = TimelinePart(self, catalogue_length=catalogue_length)
+        self.record = RecordPart(self, check_predictions=check_predictions, records=records)
+        self.play = PlayPart(self, publish=publish, play_log=play_log)
         self.memory = MemoryPart(self)
-        self.service = ServicePart(self)
-        self.speed = SpeedPart(self)
+        self.service = ServicePart(
+            self,
+            audd=audd,
+            save_sample=save_sample,
+            audd_thorough=audd_thorough,
+            service_name=service_name,
+        )
+        self.speed = SpeedPart(
+            self,
+            noise_floor=noise_floor,
+            save_noise_floor=save_noise_floor,
+            audd_speed_percent=audd_speed_percent,
+            speed_calibration=speed_calibration,
+            save_calibration=save_calibration,
+        )
         self.passage: Passage | None = None
         # Start inside a passage so music already playing is recognized; an idle
         # source simply closes it after min_gap_seconds without ever fingerprinting.
@@ -230,8 +193,8 @@ class RecognitionEngine:
         self.stream_seconds += chunk_seconds
         # Classify the chunk BEFORE it is buffered: a gap must be a hard boundary.
         level = pcm_dbfs(chunk, self.fmt)
-        if self.noise_floor is not None:
-            self.speed.feed_noise_floor(self.noise_floor, level, chunk_seconds)
+        if self.speed.noise_floor is not None:
+            self.speed.feed_noise_floor(self.speed.noise_floor, level, chunk_seconds)
         event = self._gap_event(level, chunk_seconds)
         if event is GapEvent.GAP:
             self.segment.close_passage(level, chunk_seconds)
@@ -241,15 +204,15 @@ class RecognitionEngine:
             self.segment.at_track_end(passage)
         if self.passage is None:
             if (
-                self.pending_length is not None
-                and self.stream_seconds - self.last_close_at
+                self.timeline.pending_length is not None
+                and self.stream_seconds - self.segment.last_close_at
                 > rules.PENDING_LENGTH_MAX_SILENCE_SECONDS
             ):
                 self.timeline.commit_pending_length()  # a long silence: the song had ended
             if (
-                self.shown_passage_id is not None
-                and self.gap.in_gap
-                and self.gap.silence_seconds >= rules.WITHDRAW_AFTER_SILENCE_SECONDS
+                self.play.shown_passage_id is not None
+                and self.segment.gap.in_gap
+                and self.segment.gap.silence_seconds >= rules.WITHDRAW_AFTER_SILENCE_SECONDS
             ):
                 self.play.withdraw_shown_track(
                     f"{rules.WITHDRAW_AFTER_SILENCE_SECONDS:.0f}s of silence"
@@ -261,7 +224,7 @@ class RecognitionEngine:
 
     def _gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
         """Update the gap detector, treating a short run of digital zeros as a dropout."""
-        if level <= rules.DROPOUT_DBFS and not self.gap.in_gap:
+        if level <= rules.DROPOUT_DBFS and not self.segment.gap.in_gap:
             self.dropout_seconds += chunk_seconds
             identified = self.passage is not None and self.passage.identified
             if self.dropout_seconds < (
@@ -269,7 +232,7 @@ class RecognitionEngine:
             ):
                 return None  # keep the passage (and its clock) running through the dropout
             # the source stopped sending audio: a real gap, counted from the first zero
-            event = self.gap.update(level, self.dropout_seconds)
+            event = self.segment.gap.update(level, self.dropout_seconds)
             self.dropout_seconds = 0.0
             return event
         if self.dropout_seconds:
@@ -279,7 +242,7 @@ class RecognitionEngine:
                 self.passage.short_id if self.passage else "-",
             )
             self.dropout_seconds = 0.0
-        return self.gap.update(level, chunk_seconds)
+        return self.segment.gap.update(level, chunk_seconds)
 
     def close(self) -> None:
         """Stop the stream and cancel in-flight work."""
@@ -302,7 +265,7 @@ class RecognitionEngine:
         """
         passage = self.passage
         if (
-            self.collection is None
+            self.record.collection is None
             or self.stopped
             or passage is None
             or not passage.identified
@@ -371,7 +334,7 @@ class RecognitionEngine:
         self._side = False
         if self.task is None or self.task.done():
             return True
-        if self.service_waiting is not passage or (
+        if self.service.service_waiting is not passage or (
             self.side_task is not None and not self.side_task.done()
         ):
             return False
