@@ -98,6 +98,7 @@ WATCHED_DISCUSSIONS=(
   "music-assistant/support#7294"  # live inputs: show the song, recognition (same setup as ours)
   "music-assistant/support#7164"  # MA as home for all listening statistics (our plays in the statistics)
   "music-assistant/support#7463"  # Marketplace: make waiting community provider updates visible (ours, 2026-12-14)
+  "music-assistant/support#7639"  # physical collection in MA: owned records, physical plays in the statistics (ours, 2026-12-23)
 )
 for item in "${WATCHED_DISCUSSIONS[@]}"; do
   repo="${item%#*}" number="${item##*#}"
