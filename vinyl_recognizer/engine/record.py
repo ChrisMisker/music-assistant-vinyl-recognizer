@@ -323,7 +323,7 @@ class RecordPart(Part):
         title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
         found = [
             track
-            for track in await records.candidates(
+            for track in await records.in_collection(
                 str(hit.get("artist") or ""),
                 title,
                 float(length) if isinstance(length, int | float) and length > 0 else None,
@@ -363,7 +363,7 @@ class RecordPart(Part):
         if not passage.opens_side or release is None or self.record_guessed:
             return False
         title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
-        everywhere = await records.candidates(
+        everywhere = await records.in_collection(
             str(hit.get("artist") or ""),
             title,
             float(length) if isinstance(length, int | float) and length > 0 else None,

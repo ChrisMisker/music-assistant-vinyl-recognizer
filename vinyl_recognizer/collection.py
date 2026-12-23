@@ -1046,6 +1046,12 @@ class RecordSource(Protocol):
         """Return the collection tracks an identified track can be."""
         ...
 
+    async def in_collection(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
+        """Return the user's tracks with this name; only looks (a check of an answer not taken)."""
+        ...
+
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side, None at the end of a side."""
         ...
@@ -1122,6 +1128,20 @@ class RecordLookup:
         if self._guesser is not None:
             self._guesser.heard_track(artist, title)
             return self._guesser.lookup(artist, title)
+        return found
+
+    async def in_collection(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
+        """
+        Return the user's tracks with this name, without the side effects of candidates.
+
+        For a check of an answer that may not be taken (Record.contradicts): it is not heard yet
+        (no guess, no Discogs re-read for a track on no record).
+        """
+        found: list[CollectionTrack] = await self._run_blocking(
+            self._store.find_tracks, artist, title, length_seconds
+        )
         return found
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:

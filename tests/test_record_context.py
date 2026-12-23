@@ -69,6 +69,12 @@ class FakeRecords:
         del length_seconds  # only for another act's title (CollectionStore.title_only_tracks)
         return [t for t in self.tracks if t.title == title and t.artist == artist]
 
+    async def in_collection(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
+        """Look up as candidates does (the fake has no side effects)."""
+        return await FakeRecords.candidates(self, artist, title, length_seconds)
+
     async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
         """Match one record's tracks on the title only: exact first, else similar (as real)."""
         tracks = [t for t in self.tracks if t.release_id == release_id]
@@ -1063,6 +1069,32 @@ async def test_a_mid_side_track_named_as_a_side_starts_needs_a_second_answer(
     titles = [m["title"] for m in h.published]
     assert "Song 2" not in titles
     assert titles[-1] == "Song 4"
+
+
+class _CountingRecords(FakeRecords):
+    """Remembers the titles given to candidates (where the real one notes a heard track)."""
+
+    def __init__(self, tracks: list[CollectionTrack]) -> None:
+        super().__init__(tracks)
+        self.asked: list[str] = []
+
+    async def candidates(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
+        self.asked.append(title)
+        return await super().candidates(artist, title, length_seconds)
+
+
+async def test_an_answer_that_is_held_is_not_heard_by_the_record_guess(make_harness: Any) -> None:
+    """A held answer is only checked (in_collection): it does not reach the guess or a resync."""
+    records = _CountingRecords(RECORD)
+    h = make_harness(durations={1: 60.0, 4: 50.0}, records=records)
+    await h.play(1, 60)
+    await h.quiet(SIDE_END)
+    h.audd_script = [metadata_for(2)]
+    await h.play(4, 60)
+    assert "Song 2" not in records.asked
+    assert "Song 4" in records.asked
 
 
 async def test_a_side_first_track_or_another_record_is_taken_at_once_as_a_side_starts(
