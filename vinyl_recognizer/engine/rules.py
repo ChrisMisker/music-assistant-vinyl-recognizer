@@ -421,11 +421,6 @@ CONTINUED_PLAY_SECONDS = 10.0
 # 2026-12-17: Tom Odell's Sense showed three times after two quiet moments; Private Investigations
 # B2 twice, 2026-12-13). Only when the silence was at most this long (longer: a side change).
 REJOIN_MAX_SILENCE_SECONDS = 20.0
-# After such a quiet moment the song before it is expected to go on (Song.expect_same_song) only
-# while at least this much of its length is left: every quiet moment in the recordings had >= 35 s
-# left (2026-12-22 inventory); 6-7 % of real song ends too (another edit's length), so the
-# expectation only holds one contradicting answer and keeps the song shown, it never names it.
-EXPECT_SAME_SONG_MIN_LEFT_SECONDS = 35.0
 # A play without an exact start (its passage began after a quiet intro, below the silence
 # threshold) is continued by a part whose exact position puts the song start at most this long
 # before that play's passage began (Sense: a ~26 s quiet intro, 2026-12-18).

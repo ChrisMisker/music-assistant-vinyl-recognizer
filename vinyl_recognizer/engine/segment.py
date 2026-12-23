@@ -182,7 +182,6 @@ class SegmentPart(Part):
                 resumed.intro_seconds,
             )
         self.record.apply_waiting_prediction(resumed)
-        self.song.expect_same_song(resumed)
 
     def end_stream(self) -> float:
         """Note the stream's end; return how long it was silent before (0 inside a passage)."""

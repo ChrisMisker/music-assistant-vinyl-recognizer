@@ -18,7 +18,7 @@ from .song import MatchConfirmer
 if TYPE_CHECKING:
     from ..collection import CollectionTrack
     from ..fingerprints import Fingerprints
-    from .play import ClosedPlay, HeardPlay
+    from .play import ClosedPlay
 
 
 @dataclass(eq=False)
@@ -57,9 +57,7 @@ class Passage:
     # gap's length is measured from it, not from this part's own local position
     play_song_start_at: float | None = None
     identified_locally: bool = False  # by the stored plays, not by AudD
-    # the song expected to go on after a quiet moment (until its expected end)
-    expected: HeardPlay | None = None
-    # a service answer against the expectation or the prediction, held until a second answer
+    # a service answer against the record (its prediction, a side's start), held until a second answer
     # names the same song
     contradiction: dict[str, Any] | None = None
     # -- Timeline: song start, length, expected end --

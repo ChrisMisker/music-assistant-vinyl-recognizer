@@ -2564,7 +2564,6 @@ async def test_a_player_switch_mid_song_continues_the_play(
     await second.play(1, 60, start=32)
     await second.quiet(GAP)
     assert messages(caplog, "stream started 2s after the source's previous session")
-    assert messages(caplog, "expecting Artist 1 - Song 1 to go on after a quiet moment")
     assert messages(caplog, "continues the play before the gap")
     assert not [p for p in second.plays if isinstance(p, PlayRecord)]  # no second entry
     parts = [p for p in second.plays if isinstance(p, PlayUpdate) and "parts" in p.changes]
@@ -2584,21 +2583,4 @@ async def test_a_session_long_after_the_previous_one_starts_a_side(
     assert not second.engine.passage.after_gap
     await second.play(1, 60, start=90)
     await second.quiet(GAP)
-    assert not messages(caplog, "expecting Artist 1 - Song 1")
     assert len([p for p in second.plays if isinstance(p, PlayRecord)]) == 1  # a new play
-
-
-async def test_the_same_song_is_expected_after_a_quiet_moment_and_one_other_answer_is_held(
-    make_harness: Any, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A wrong answer in a quiet part does not replace the song before the quiet moment."""
-    caplog.set_level(logging.INFO)
-    h = make_harness(durations={1: 300}, audd_known={1, 2})
-    await h.play(1, 40)
-    await h.quiet(QUIET_MOMENT)
-    h.audd_script = [metadata_for(2)]  # the service hears song 2 in song 1's quiet part, once
-    await h.play(1, 30, start=42)
-    assert messages(caplog, "expecting Artist 1 - Song 1 to go on after a quiet moment")
-    assert messages(caplog, "names Artist 2 - Song 2 while Artist 1 - Song 1 was expected")
-    assert h.published[-1]["title"] == "Song 1"  # still shown, no placeholder
-    assert h.cleared == 0

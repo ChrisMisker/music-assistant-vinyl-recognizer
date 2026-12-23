@@ -64,16 +64,6 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
         None,
         "nothing done when it stays unanswered",
     ),
-    "expected-needs-two": (
-        "SongPart.contradicts_expected",
-        False,
-        "one service answer replaces the song expected to go on after a quiet moment",
-    ),
-    "expected-stays-shown": (
-        "SongPart.keeps_expected_shown",
-        False,
-        "the placeholder after a quiet moment's first unanswered lookup, as before",
-    ),
     "neighbour-confirm": (
         "RecordPart._confirm_by_neighbour",
         None,
