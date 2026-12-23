@@ -131,7 +131,6 @@ class RecognitionEngine:
         self.fmt = fmt
         self.db = db
         self.clock = clock
-        self.dropout_seconds = 0.0
         self.background: set[asyncio.Task[None]] = set()
         self.frame_seconds = frame_seconds
         self._spawn = spawn
@@ -195,7 +194,7 @@ class RecognitionEngine:
         level = pcm_dbfs(chunk, self.fmt)
         if self.speed.noise_floor is not None:
             self.speed.feed_noise_floor(self.speed.noise_floor, level, chunk_seconds)
-        event = self._gap_event(level, chunk_seconds)
+        event = self.segment.gap_event(level, chunk_seconds)
         if event is GapEvent.GAP:
             self.segment.close_passage(level, chunk_seconds)
         elif event is GapEvent.RESUME:
@@ -221,28 +220,6 @@ class RecognitionEngine:
             return  # inside a gap: no buffering, fingerprinting, matching or AudD
         self.passage.append(chunk, chunk_seconds)
         self._schedule(self.passage)
-
-    def _gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
-        """Update the gap detector, treating a short run of digital zeros as a dropout."""
-        if level <= rules.DROPOUT_DBFS and not self.segment.gap.in_gap:
-            self.dropout_seconds += chunk_seconds
-            identified = self.passage is not None and self.passage.identified
-            if self.dropout_seconds < (
-                rules.RECONNECT_MAX_SECONDS if identified else rules.DROPOUT_MAX_SECONDS
-            ):
-                return None  # keep the passage (and its clock) running through the dropout
-            # the source stopped sending audio: a real gap, counted from the first zero
-            event = self.segment.gap.update(level, self.dropout_seconds)
-            self.dropout_seconds = 0.0
-            return event
-        if self.dropout_seconds:
-            self.logger.info(
-                "Stream dropout: %.1fs of digital silence ignored; passage %s continues",
-                self.dropout_seconds,
-                self.passage.short_id if self.passage else "-",
-            )
-            self.dropout_seconds = 0.0
-        return self.segment.gap.update(level, chunk_seconds)
 
     def close(self) -> None:
         """Stop the stream and cancel in-flight work."""

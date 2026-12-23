@@ -398,6 +398,19 @@ class TimelinePart(Part):
             self.set_track_timing(passage, passage.song_start_at, song_length(metadata))
             self.play.reshow(passage, metadata)
 
+    def hold_length(self, track_id: int, seconds: float, threshold: float) -> None:
+        """
+        Hold a length measured at a gap until the next passage shows it was a real end.
+
+        A length held before is recorded first (it was a real end: another gap came).
+        """
+        self.commit_pending_length()
+        self.pending_length = (track_id, seconds, threshold)
+
+    def drop_pending_length(self) -> None:
+        """Forget the length held at the last gap: it was a quiet moment inside the same song."""
+        self.pending_length = None
+
     def commit_pending_length(self) -> None:
         """Record the length measured at the last gap (it was a real end, not a quiet moment)."""
         if self.pending_length is not None:

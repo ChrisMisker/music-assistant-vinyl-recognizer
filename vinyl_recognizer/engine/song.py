@@ -462,7 +462,7 @@ class SongPart(Part):
                     describe(metadata),
                     pending_seconds,
                 )
-                self.timeline.pending_length = None
+                self.timeline.drop_pending_length()
             else:
                 self.timeline.commit_pending_length()
         if (predicted := passage.prediction) is not None:
@@ -514,16 +514,10 @@ class SongPart(Part):
             passage.position_lookups_left = rules.LATER_POSITION_LOOKUPS  # keep the evidence
         else:
             passage.evidence.clear()  # not needed once identified
-        if self.play.publish(self.play.report(passage, metadata)):
-            self.play.shown_passage_id = passage.id
-            passage.shown = self.play.last_report
+        if self.play.show(passage, self.play.report(passage, metadata)):
             self.logger.info("Reported stream metadata: %s", describe(metadata))
             if self.record.collection is not None:
                 self.in_background(self.record.attach_record(passage, predicted))
-        else:
-            # MA declined: the source has metadata of its own, or the session is gone.
-            self.logger.info("Music Assistant declined our metadata; recognition stopped")
-            self.engine.stopped = True
 
     def _clear_stale_track(self, passage: Passage) -> None:
         """Stop showing an earlier passage's track once this passage is clearly something else."""

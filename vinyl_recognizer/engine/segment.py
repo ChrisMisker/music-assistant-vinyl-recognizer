@@ -12,7 +12,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from ..fingerprints import DENSITY_DIVISOR, Fingerprints
-from ..history import OUTCOME_NOT_CONFIRMED
 from ..recognition import hit_timecode
 from . import rules
 from .base import Part
@@ -130,6 +129,7 @@ class SegmentPart(Part):
         self.first_attempt_seconds = max(float(rules.SAMPLE_SECONDS), first_attempt_seconds)
         self.soft_boundaries = 0
         self.last_close_at = 0.0  # stream seconds when the last passage closed
+        self.dropout_seconds = 0.0  # digital zeros so far (a dropout, until it is long enough)
         self.timed = timed
 
     def resume(self, level: float) -> None:
@@ -147,9 +147,29 @@ class SegmentPart(Part):
                 resumed.short_id,
                 resumed.intro_seconds,
             )
-        if (prediction := self.record.next_prediction) is not None:
-            self.record.next_prediction = None
-            self.record.apply_prediction(resumed, prediction)
+        self.record.apply_waiting_prediction(resumed)
+
+    def gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
+        """Update the gap detector, treating a short run of digital zeros as a dropout."""
+        if level <= rules.DROPOUT_DBFS and not self.gap.in_gap:
+            self.dropout_seconds += chunk_seconds
+            identified = self.engine.passage is not None and self.engine.passage.identified
+            if self.dropout_seconds < (
+                rules.RECONNECT_MAX_SECONDS if identified else rules.DROPOUT_MAX_SECONDS
+            ):
+                return None  # keep the passage (and its clock) running through the dropout
+            # the source stopped sending audio: a real gap, counted from the first zero
+            event = self.gap.update(level, self.dropout_seconds)
+            self.dropout_seconds = 0.0
+            return event
+        if self.dropout_seconds:
+            self.logger.info(
+                "Stream dropout: %.1fs of digital silence ignored; passage %s continues",
+                self.dropout_seconds,
+                self.engine.passage.short_id if self.engine.passage else "-",
+            )
+            self.dropout_seconds = 0.0
+        return self.gap.update(level, chunk_seconds)
 
     def open_passage(self, reason: str) -> Passage:
         """Open a new passage at the current stream time and make it the engine's open passage."""
@@ -192,54 +212,14 @@ class SegmentPart(Part):
         self.engine.passage = None  # in-flight tasks for it now discard their results
         if passage is None:
             return
-        self.record.record_epoch += 1
-        self.record.next_prediction = None
-        if (
-            waiting := self.record.awaiting_neighbour
-        ) is not None and waiting.passage is not passage:
-            self.record.awaiting_neighbour = None
-            self.play.play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
-            self.logger.info(
-                "RECORD CONTEXT: %s %s not confirmed: the next passage was not recognized as the "
-                "track after it; nothing learned (passage %s)",
-                waiting.track.position,
-                waiting.track.title,
-                waiting.passage.short_id,
-            )
-        self.record.record_context_at_gap(passage, level, chunk_seconds)
+        self.record.close_at_gap(passage, level, chunk_seconds)
         self.play.log_play(passage)
         self._release(passage)
         self.record.merge_into_record_name(passage)
         self.timeline.commit_pending_length()
         self.last_close_at = self.engine.stream_seconds
         start_from_gap = self.timeline.confirm_start_by_gap(passage, level, chunk_seconds)
-        if passage.track_id is not None and passage.song_start_at is not None:
-            self.play.last_play = (passage.track_id, passage.opened_at + passage.song_start_at)
-        self.play.last_entry = (
-            None
-            if passage.track_id is None
-            else passage.continues
-            if passage.continues is not None and passage.continues[2] == passage.track_id
-            else (passage.id, passage.started_wall, passage.track_id)
-        )
-        self.play.last_doubted = (
-            (passage.track_id, passage.opened_at + passage.doubted_start)
-            if passage.track_id is not None
-            and passage.doubted_start is not None
-            and not passage.song_start_exact
-            else None
-        )
-        # a play of several parts keeps where its first part began (a quiet intro is before it);
-        # an unidentified part in between (a quiet stretch) keeps it too, as last_play (Going Home,
-        # 2026-12-16: a 14 s unidentified passage inside the song)
-        chain = self.play.last_chain
-        self.play.last_chain = (
-            chain
-            if passage.track_id is None
-            else (passage.track_id, chain[1], passage.song_start_exact)
-            if passage.continues is not None and chain is not None and chain[0] == passage.track_id
-            else (passage.track_id, passage.opened_at, passage.song_start_exact)
-        )
+        self.play.note_closed(passage, at_gap=True)
         self.logger.info(
             "Track boundary: %.1f dBFS for %.1fs; passage %s closed after %.0fs (%s)",
             level,
@@ -267,11 +247,8 @@ class SegmentPart(Part):
         ):
             # the chunk that confirmed the gap is not part of the passage
             song_end = passage.seconds - (self.gap.silence_seconds - chunk_seconds)
-            self.timeline.commit_pending_length()
-            self.timeline.pending_length = (
-                passage.track_id,
-                song_end - play_start,
-                self.gap.silence_dbfs,
+            self.timeline.hold_length(
+                passage.track_id, song_end - play_start, self.gap.silence_dbfs
             )
         elif (tail_of := self._soft_boundary_tail(passage, level)) is not None:
             # the previous track went on past its expected end and stopped here
@@ -287,7 +264,7 @@ class SegmentPart(Part):
                 previous.track_id,
                 length,
             )
-            self.timeline.pending_length = (previous.track_id, length, self.gap.silence_dbfs)
+            self.timeline.hold_length(previous.track_id, length, self.gap.silence_dbfs)
 
     @staticmethod
     def _soft_boundary_tail(passage: Passage, level: float) -> ClosedPlay | None:
@@ -504,17 +481,7 @@ class SegmentPart(Part):
         self.play.log_play(passage)
         self._release(passage)
         self.record.merge_into_record_name(passage)
-        # no gap: nothing after it continues a play across a quiet moment, but the same song
-        # going on past a length that was too short does (_join_after_soft_boundary)
-        self.play.last_entry = (
-            None
-            if passage.track_id is None
-            else passage.continues
-            if passage.continues is not None and passage.continues[2] == passage.track_id
-            else (passage.id, passage.started_wall, passage.track_id)
-        )
-        self.play.last_doubted = None
-        self.play.last_chain = None
+        self.play.note_closed(passage, at_gap=False)
         self.logger.info(
             "Track boundary (no gap): %s should have ended at %.0fs; passage %s closed after %.0fs",
             describe(passage.metadata),
@@ -523,18 +490,9 @@ class SegmentPart(Part):
             passage.seconds,
         )
         self.soft_boundaries += 1
-        self.record.record_epoch += 1
-        self.record.recent_plays.clear()  # no real gap: not looked back across
-        self.record.next_prediction = None
+        self.record.close_without_gap()
         following = self.open_passage("no gap after the expected end of the previous track")
-        if self.record.collection is not None and (passage.prediction or passage.record_tracks):
-            # the previous track ran its length: what follows it on the record comes next
-            tracks = (passage.prediction,) if passage.prediction else passage.record_tracks
-            self.in_background(
-                self.record.prepare_prediction(
-                    tracks, None, self.record.record_epoch, passage.short_id
-                )
-            )
+        self.record.predict_after_track_end(passage)
         if passage.track_id is not None:
             following.follows = ClosedPlay(
                 passage.id,

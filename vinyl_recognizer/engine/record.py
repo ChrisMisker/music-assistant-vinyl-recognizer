@@ -256,6 +256,47 @@ class RecordPart(Part):
             shown["artwork"] = track.cover_url
         return shown
 
+    def close_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
+        """
+        Start a new moment after a gap closed passage, and judge the record context at the gap.
+
+        A late prediction for an older moment is discarded (record_epoch); a predicted track
+        that waited for its neighbour and got another passage instead stays unconfirmed.
+        """
+        self.record_epoch += 1
+        self.next_prediction = None
+        if (waiting := self.awaiting_neighbour) is not None and waiting.passage is not passage:
+            self.awaiting_neighbour = None
+            self.play.play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
+            self.logger.info(
+                "RECORD CONTEXT: %s %s not confirmed: the next passage was not recognized as the "
+                "track after it; nothing learned (passage %s)",
+                waiting.track.position,
+                waiting.track.title,
+                waiting.passage.short_id,
+            )
+        self.record_context_at_gap(passage, level, chunk_seconds)
+
+    def close_without_gap(self) -> None:
+        """Start a new moment after a soft boundary (no gap): recent plays are not looked back across."""
+        self.record_epoch += 1
+        self.recent_plays.clear()  # no real gap: not looked back across
+        self.next_prediction = None
+
+    def predict_after_track_end(self, passage: Passage) -> None:
+        """After a soft boundary: the previous track ran its length, so what follows it comes next."""
+        if self.collection is not None and (passage.prediction or passage.record_tracks):
+            tracks = (passage.prediction,) if passage.prediction else passage.record_tracks
+            self.in_background(
+                self.prepare_prediction(tracks, None, self.record_epoch, passage.short_id)
+            )
+
+    def apply_waiting_prediction(self, passage: Passage) -> None:
+        """Apply the prediction prepared during the gap to the passage that just opened."""
+        if (prediction := self.next_prediction) is not None:
+            self.next_prediction = None
+            self.apply_prediction(passage, prediction)
+
     def record_context_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
         """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
         if self.collection is None or level <= rules.DROPOUT_DBFS:
@@ -464,16 +505,9 @@ class RecordPart(Part):
         if played is not None:
             passage.track_end_at = song_start + played
             report["playback_duration_seconds"] = played
-        if not self.play.publish(report):
-            self.logger.info("Music Assistant declined our metadata; recognition stopped")
-            self.engine.stopped = True
+        if not self.play.show(passage, report):
             return
-        self.play.shown_passage_id = passage.id
-        passage.shown, passage.via, passage.outcome = (
-            self.play.last_report,
-            "Discogs",
-            OUTCOME_PREDICTED,
-        )
+        passage.via, passage.outcome = "Discogs", OUTCOME_PREDICTED
         self.logger.info(
             "RECORD CONTEXT: predicted %s %s - %s on %s (passage %s; not confirmed yet, no AudD)",
             track.position,
@@ -576,11 +610,10 @@ class RecordPart(Part):
                     passage.song_start_at,
                     TrackLength(float(shown.duration_seconds), LENGTH_RECORD),
                 )
-            if not self.play.publish(self.play.report(passage, self._display(metadata, shown))):
-                self.logger.info("Music Assistant declined our metadata; recognition stopped")
-                self.engine.stopped = True
+            if not self.play.show(
+                passage, self.play.report(passage, self._display(metadata, shown))
+            ):
                 return
-            passage.shown = self.play.last_report
             self.logger.info(
                 "Reported the record's names: %s %s - %s (%s)",
                 shown.position,

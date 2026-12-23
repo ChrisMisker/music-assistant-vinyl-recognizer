@@ -180,6 +180,46 @@ class PlayPart(Part):
             passage.short_id,
         )
 
+    def note_closed(self, passage: Passage, *, at_gap: bool) -> None:
+        """
+        Remember the play a closed passage belonged to: the next passage is judged against it.
+
+        At a gap the next part may continue the play across a quiet moment (last_doubted,
+        last_chain). At a soft boundary (no gap) nothing continues it across a quiet moment, but
+        the same song going on past a length that was too short does (_join_after_soft_boundary).
+        """
+        if at_gap and passage.track_id is not None and passage.song_start_at is not None:
+            self.last_play = (passage.track_id, passage.opened_at + passage.song_start_at)
+        self.last_entry = (
+            None
+            if passage.track_id is None
+            else passage.continues
+            if passage.continues is not None and passage.continues[2] == passage.track_id
+            else (passage.id, passage.started_wall, passage.track_id)
+        )
+        if not at_gap:
+            self.last_doubted = None
+            self.last_chain = None
+            return
+        self.last_doubted = (
+            (passage.track_id, passage.opened_at + passage.doubted_start)
+            if passage.track_id is not None
+            and passage.doubted_start is not None
+            and not passage.song_start_exact
+            else None
+        )
+        # a play of several parts keeps where its first part began (a quiet intro is before it);
+        # an unidentified part in between (a quiet stretch) keeps it too, as last_play (Going Home,
+        # 2026-12-16: a 14 s unidentified passage inside the song)
+        chain = self.last_chain
+        self.last_chain = (
+            chain
+            if passage.track_id is None
+            else (passage.track_id, chain[1], passage.song_start_exact)
+            if passage.continues is not None and chain is not None and chain[0] == passage.track_id
+            else (passage.track_id, passage.opened_at, passage.song_start_exact)
+        )
+
     def reshow(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """Report the passage again (new timing), keeping the names shown (the record's, if any)."""
         if self.shown_passage_id != passage.id:
@@ -188,11 +228,22 @@ class PlayPart(Part):
         for field_name in ("artist", "title", "album", "artwork"):
             if passage.shown is not None and field_name in passage.shown:
                 base[field_name] = passage.shown[field_name]
-        if not self.publish(self.report(passage, base)):
+        self.show(passage, self.report(passage, base))
+
+    def show(self, passage: Passage, report: dict[str, Any]) -> bool:
+        """
+        Report what Music Assistant shows for passage; return whether MA took it.
+
+        On a refusal recognition stops: the source has metadata of its own, or the session is
+        gone (MA withdraws reported metadata only when the session ends).
+        """
+        if not self.publish(report):
             self.logger.info("Music Assistant declined our metadata; recognition stopped")
             self.engine.stopped = True
-            return
+            return False
+        self.shown_passage_id = passage.id
         passage.shown = self.last_report
+        return True
 
     def publish(self, report: dict[str, Any]) -> bool:
         """Report metadata to MA; remember it for the play history."""
