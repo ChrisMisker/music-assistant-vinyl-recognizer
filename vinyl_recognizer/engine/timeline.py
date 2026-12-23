@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeGuard
 
-from ..database import DURATION_SOURCE, LENGTH_CHECKED, SONG_STARTS
+from ..database import DURATION_SOURCE, LENGTH_CHECKED, POSITION_CHECKED, SONG_STARTS
 from ..recognition import hit_timecode
 from . import rules
 from .base import Part
@@ -290,8 +290,7 @@ class TimelinePart(Part):
                 -start,
                 passage.short_id,
             )
-            passage.title_checks_left = rules.MAX_TITLE_CHECKS_PER_PASSAGE
-            passage.title_doubted = True
+            self.song.doubt_title(passage)
             self._plan_end_check(passage, metadata, start, duration, window_end)
             return 0.0, False
         return start, True
@@ -333,6 +332,26 @@ class TimelinePart(Part):
             passage.end_check_at,
             passage.short_id,
         )
+
+    def plan_position_checks(self, passage: Passage, metadata: dict[str, Any], via: str) -> None:
+        """
+        After an identification without an exact start: plan how the position is found later.
+
+        A local hit asks the service for its position (once per track, POSITION_CHECKED) and
+        every identification keeps its lookups' evidence to decide the position later
+        (decide_position); with an exact start the evidence is no longer needed.
+        """
+        if (
+            via == "local"
+            and not passage.song_start_exact
+            and self.service.audd is not None
+            and not metadata.get(POSITION_CHECKED)  # once per track, whatever AudD answered
+        ):
+            passage.position_checks_left = rules.MAX_POSITION_CHECKS_PER_PASSAGE
+        if not passage.song_start_exact:
+            passage.position_lookups_left = rules.LATER_POSITION_LOOKUPS  # keep the evidence
+        else:
+            passage.evidence.clear()  # not needed once identified
 
     def place_local_hit(
         self, passage: Passage, metadata: dict[str, Any], coherence: Coherence | None
@@ -727,9 +746,7 @@ class TimelinePart(Part):
         if hit is None:
             # The track is known already: retry soon, not at the slow cadence of later attempts
             # to identify an unknown passage (the stream-wide minimum interval still applies).
-            passage.next_audd_at = min(
-                passage.next_audd_at, passage.seconds + rules.AUDD_FAST_INTERVAL_SECONDS
-            )
+            self.service.ask_by(passage, passage.seconds + rules.AUDD_FAST_INTERVAL_SECONDS)
             return
         if not self.is_current(passage) or passage.metadata is None:
             return
@@ -800,8 +817,7 @@ class TimelinePart(Part):
                 duration=song_length(metadata, hit),
             )
         if not for_length:
-            passage.title_checks_left = 0  # recognized locally: the title is not in doubt
-            passage.title_doubted = False
+            self.song.title_not_doubted(passage)  # recognized locally: the title is not in doubt
         # a position answer that is not trusted is probably another edit: keep the stored length
         length_hit = hit if for_length or exact else None
         song_start_at = hit_start if exact else passage.song_start_at

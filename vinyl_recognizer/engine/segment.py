@@ -335,23 +335,7 @@ class SegmentPart(Part):
                 return
             self._end_at_track_end(passage)
             return
-        assert passage.track_end_at is not None  # checked by _past_track_end
-        if passage.seconds < passage.track_end_at + rules.RECORD_LENGTH_TOLERANCE_SECONDS:
-            return
-        predicted, passage.prediction = passage.prediction, None
-        passage.record_tracks = ()
-        passage.verify_sample = None
-        self.timeline.forget_end(passage)
-        passage.next_audd_at = min(passage.next_audd_at, passage.seconds)
-        self.logger.info(
-            "RECORD CONTEXT: predicted %s %s - %s is still playing after %.0fs, longer than on "
-            "the record: prediction dropped, recognizing it (passage %s)",
-            predicted.position,
-            predicted.artist,
-            predicted.title,
-            passage.seconds,
-            passage.short_id,
-        )
+        self.record.past_record_length(passage)
 
     def _length_check_first(self, passage: Passage) -> bool:
         """
@@ -372,7 +356,7 @@ class SegmentPart(Part):
             return False
         if not self.engine.slot_free(passage):
             return True  # wait for the running step; the check starts on a later chunk
-        passage.next_audd_at = 0.0  # a check, not an identification: not the passage's cadence
+        self.service.ask_by(passage, 0.0)  # a check, not an identification: not the cadence
         if self.service.audd_wait_reason(passage) is not None:
             return True  # busy, spacing or backoff: try again on a later chunk
         passage.length_checks += 1
@@ -560,9 +544,7 @@ class SegmentPart(Part):
             if passage.end_check_attempts < rules.END_CHECK_ATTEMPTS:
                 # again once AudD may be asked: 30 s apart, not the slower cadence of attempts
                 passage.end_check_at = window_end
-                passage.next_audd_at = min(
-                    passage.next_audd_at, passage.seconds + rules.AUDD_MIN_INTERVAL_SECONDS
-                )
+                self.service.ask_by(passage, passage.seconds + rules.AUDD_MIN_INTERVAL_SECONDS)
             return
         if same_song(hit, old_metadata):
             self.logger.info(

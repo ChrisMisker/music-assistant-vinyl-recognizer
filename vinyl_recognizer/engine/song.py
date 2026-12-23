@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from ..database import POSITION_CHECKED
 from ..fingerprints import DENSITY_DIVISOR, Fingerprints, QueryMatch
 from ..recognition import hit_timecode
 from . import rules
@@ -476,20 +475,7 @@ class SongPart(Part):
                 self.timeline.drop_pending_length()
             else:
                 self.timeline.commit_pending_length()
-        if (predicted := passage.prediction) is not None:
-            passage.prediction = None
-            passage.contradicted = predicted
-            passage.verify_sample = None
-            self.timeline.forget_end(passage)  # the predicted track's end, not this one's
-            self.logger.info(
-                "RECORD CONTEXT: %s %s - %s was predicted; %s identified %s (passage %s)",
-                predicted.position,
-                predicted.artist,
-                predicted.title,
-                via,
-                describe(metadata),
-                passage.short_id,
-            )
+        predicted = self.record.prediction_contradicted(passage, via, metadata)
         passage.track_id = track_id
         passage.metadata = metadata
         previous = self.play.join_after_soft_boundary(passage, track_id)
@@ -514,17 +500,7 @@ class SongPart(Part):
             self.timeline.ask_length(passage, metadata)
         self.timeline.set_track_timing(passage, song_start_at, duration)
         self.timeline.set_start_exact(passage, song_start_exact and song_start_at is not None)
-        if (
-            via == "local"
-            and not passage.song_start_exact
-            and self.service.audd is not None
-            and not metadata.get(POSITION_CHECKED)  # once per track, whatever AudD answered
-        ):
-            passage.position_checks_left = rules.MAX_POSITION_CHECKS_PER_PASSAGE
-        if not passage.song_start_exact:
-            passage.position_lookups_left = rules.LATER_POSITION_LOOKUPS  # keep the evidence
-        else:
-            passage.evidence.clear()  # not needed once identified
+        self.timeline.plan_position_checks(passage, metadata, via)
         if self.play.show(passage, self.play.report(passage, metadata)):
             self.logger.info("Reported stream metadata: %s", describe(metadata))
             if self.record.collection is not None:
@@ -628,6 +604,18 @@ class SongPart(Part):
         if not self.is_current(passage) or passage.track_id != old_id or new_id == old_id:
             return None
         return new_id, metadata
+
+    @staticmethod
+    def doubt_title(passage: Passage) -> None:
+        """Doubt the passage's name: check it with the service, learn nothing early meanwhile."""
+        passage.title_checks_left = rules.MAX_TITLE_CHECKS_PER_PASSAGE
+        passage.title_doubted = True
+
+    @staticmethod
+    def title_not_doubted(passage: Passage) -> None:
+        """Take the doubt away without a title check (another check confirmed the name)."""
+        passage.title_checks_left = 0
+        passage.title_doubted = False
 
     def _title_check_unanswered(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """No answer is no confirmation: keep the doubt and ask again later (a few times)."""

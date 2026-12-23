@@ -179,6 +179,10 @@ class ServicePart(Part):
         )
         return result
 
+    def ask_by(self, passage: Passage, seconds: float) -> None:
+        """Let the passage's next attempt come no later than seconds (passage time)."""
+        passage.next_audd_at = min(passage.next_audd_at, seconds)
+
     @property
     def backing_off(self) -> bool:
         """Return whether the service is in error backoff (after a real failure)."""

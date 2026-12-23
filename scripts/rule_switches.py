@@ -118,7 +118,7 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
         "no length check of a prediction",
     ),
     "past-record-length": (
-        "SegmentPart.at_track_end",
+        "RecordPart.past_record_length",
         None,
         "a prediction may run past its record length",
     ),

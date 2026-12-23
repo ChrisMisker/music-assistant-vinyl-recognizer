@@ -268,6 +268,59 @@ class RecordPart(Part):
             shown["artwork"] = track.cover_url
         return shown
 
+    def past_record_length(self, passage: Passage) -> None:
+        """
+        Drop a prediction that plays well past its length on the record: recognize it instead.
+
+        A predicted passage gets no soft boundary at the record's nominal length (it can be
+        wrong, 2026-12-10); past it by RECORD_LENGTH_TOLERANCE_SECONDS the prediction goes and
+        the passage is recognized as any unknown one (the service is asked at once).
+        """
+        assert passage.track_end_at is not None  # checked by Segment.past_track_end
+        if passage.seconds < passage.track_end_at + rules.RECORD_LENGTH_TOLERANCE_SECONDS:
+            return
+        predicted, passage.prediction = passage.prediction, None
+        assert predicted is not None  # checked by Segment.at_track_end
+        passage.record_tracks = ()
+        passage.verify_sample = None
+        self.timeline.forget_end(passage)
+        self.service.ask_by(passage, passage.seconds)
+        self.logger.info(
+            "RECORD CONTEXT: predicted %s %s - %s is still playing after %.0fs, longer than on "
+            "the record: prediction dropped, recognizing it (passage %s)",
+            predicted.position,
+            predicted.artist,
+            predicted.title,
+            passage.seconds,
+            passage.short_id,
+        )
+
+    def prediction_contradicted(
+        self, passage: Passage, via: str, metadata: dict[str, Any]
+    ) -> CollectionTrack | None:
+        """
+        Drop the passage's prediction: another song was identified; return the prediction.
+
+        The predicted track is kept as contradicted (attach_record weighs it) and its end,
+        which came from the record, goes.
+        """
+        if (predicted := passage.prediction) is None:
+            return None
+        passage.prediction = None
+        passage.contradicted = predicted
+        passage.verify_sample = None
+        self.timeline.forget_end(passage)  # the predicted track's end, not this one's
+        self.logger.info(
+            "RECORD CONTEXT: %s %s - %s was predicted; %s identified %s (passage %s)",
+            predicted.position,
+            predicted.artist,
+            predicted.title,
+            via,
+            describe(metadata),
+            passage.short_id,
+        )
+        return predicted
+
     def close_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
         """
         Start a new moment after a gap closed passage, and judge the record context at the gap.
