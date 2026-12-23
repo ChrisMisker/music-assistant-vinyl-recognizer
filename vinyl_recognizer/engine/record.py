@@ -20,14 +20,15 @@ from ..database import (
     title_key,
     track_key,
 )
-from ..fingerprints import Fingerprints, density_subset, pcm_to_wav
+from ..fingerprints import Fingerprints, density_subset
 from ..history import OUTCOME_CONFIRMED, OUTCOME_NOT_CONFIRMED, OUTCOME_PREDICTED
 from ..musicbrainz import is_musicbrainz_number
-from ..recognition import NoMatch, RecognitionError
+from ..recognition import NoMatch
 from . import rules
 from .base import Part
 from .evidence import same_audio_votes
 from .names import describe
+from .service import ServiceFailed
 from .timeline import LENGTH_RECORD, TrackLength, length_measured, positive_number
 
 if TYPE_CHECKING:
@@ -821,7 +822,7 @@ class RecordPart(Part):
         """Send a closed predicted passage's sample to AudD once; return a hit or None."""
         if self.service.audd is None or sample is None:
             return None
-        if self.engine.stream_seconds < self.service.audd_blocked_until:
+        if self.service.backing_off:
             self.logger.info(
                 "RECORD CONTEXT: AudD is in error backoff: %s %s not asked (passage %s)",
                 predicted.position,
@@ -832,7 +833,6 @@ class RecordPart(Part):
         window_end, pcm = sample
         speed = self.service.attempt_speed(1)
         passage.audd_attempts += 1
-        self.service.last_audd_at = self.engine.stream_seconds
         self.logger.info(
             "RECORD CONTEXT: asking AudD once whether %s %s played (sample %.0f-%.0fs at "
             "%+.1f%%, passage %s)",
@@ -843,37 +843,19 @@ class RecordPart(Part):
             speed,
             passage.short_id,
         )
-        wav = await self.run_blocking(pcm_to_wav, pcm, self.engine.fmt, speed)
-        try:
-            result = await self.service.ask_service(passage, wav)
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:  # noqa: BLE001 - any failure is an AudD failure, never fatal
-            reason = str(err) if isinstance(err, RecognitionError) else type(err).__name__
-            self.service.register_audd_failure(reason)
-            await self.service.keep_sample(
-                wav, pcm, passage, window_end, f"error: {reason}", speed=speed
-            )
+        answer = await self.service.send(passage, pcm, window_end, speed)
+        if isinstance(answer, ServiceFailed):
             return None
-        self.service.audd_backoff_seconds = 0
-        self.service.audd_blocked_until = 0.0
-        if result is None or isinstance(result, NoMatch):
-            reason = result.reason if isinstance(result, NoMatch) else "no result"
+        if isinstance(answer, NoMatch):
             self.logger.info(
                 "RECORD CONTEXT: AudD: no match (%s) for %s %s (passage %s)",
-                reason,
+                answer.reason,
                 predicted.position,
                 predicted.title,
                 passage.short_id,
             )
-            await self.service.keep_sample(
-                wav, pcm, passage, window_end, f"no match: {reason}", speed=speed
-            )
             return None
-        await self.service.keep_sample(
-            wav, pcm, passage, window_end, f"hit: {describe(result)}", speed=speed
-        )
-        return result
+        return answer
 
     async def _learn_what_was_heard(  # noqa: PLR0913 - one closed passage's whole state
         self,

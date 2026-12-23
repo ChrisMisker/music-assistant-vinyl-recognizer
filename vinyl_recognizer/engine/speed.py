@@ -11,13 +11,13 @@ from typing import TYPE_CHECKING, Any
 
 from .. import speed_calibration as calibration_rules
 from ..database import ALIASES, track_key
-from ..fingerprints import pcm_to_wav
 from ..noise_floor import DEFAULT_FLOOR_DBFS, NoiseFloor
 from ..recognition import NoMatch
 from ..speed_calibration import edge_speeds
 from . import rules
 from .base import Part
 from .names import describe
+from .service import ServiceFailed
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -173,32 +173,20 @@ class SpeedPart(Part):
         await asyncio.sleep(calibration_rules.SWEEP_INTERVAL_SECONDS)
         if self.engine.stopped or not self.is_current(passage) or self.service.audd is None:
             return False
-        wav = await self.run_blocking(pcm_to_wav, pcm, self.engine.fmt, speed)
-        self.service.last_audd_at = self.engine.stream_seconds
         passage.calibration_requests += 1
-        try:
-            result = await self.service.ask_service(passage, wav)
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:  # noqa: BLE001 - an AudD failure ends the sweep, never fatal
-            self.service.register_audd_failure(f"{type(err).__name__}: {err}")
-            return False
-        if result is None or isinstance(result, NoMatch):
+        answer = await self.service.send(passage, pcm, window_end, speed, kind="sweep ")
+        if isinstance(answer, ServiceFailed):
+            return False  # a service failure ends the sweep
+        if isinstance(answer, NoMatch):
             self.logger.debug("Speed calibration: no match at %+.2f%%", speed)
-            await self.service.keep_sample(
-                wav, pcm, passage, window_end, "sweep: no match", speed=speed
-            )
             return True
         self.logger.info(
             "Speed calibration: %s at %+.2f%% (passage %s)",
-            describe(result),
+            describe(answer),
             speed,
             passage.short_id,
         )
-        await self.service.keep_sample(
-            wav, pcm, passage, window_end, f"sweep hit: {describe(result)}", speed=speed
-        )
-        return result
+        return answer
 
     async def learn_speed(self, speed: float) -> None:
         """Confirm or refine the estimate after an AudD identification at this speed."""

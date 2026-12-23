@@ -22,6 +22,14 @@ if TYPE_CHECKING:
     from .passage import Passage
 
 
+class ServiceFailed:
+    """A request that failed (network, HTTP or API error): the service backs off."""
+
+    def __init__(self, reason: str) -> None:
+        """Fail for reason (the error's text or type, never its payload)."""
+        self.reason = reason
+
+
 class ServicePart(Part):
     """
     Service broker: asking Shazam or AudD.
@@ -69,7 +77,7 @@ class ServicePart(Part):
             return "stream-wide minimum interval"
         return None
 
-    async def try_audd(  # noqa: PLR0911 - every refusal and outcome returns early
+    async def try_audd(
         self,
         passage: Passage,
         pcm: bytes,
@@ -98,7 +106,6 @@ class ServicePart(Part):
         passage.next_audd_at = passage.seconds + (
             rules.AUDD_FAST_INTERVAL_SECONDS if fast else rules.AUDD_SLOW_INTERVAL_SECONDS
         )
-        self.last_audd_at = self.engine.stream_seconds
         if speed is None:
             speed = self.attempt_speed(passage.audd_attempts)
         passage.audd_last_speed = speed
@@ -112,6 +119,33 @@ class ServicePart(Part):
             speed,
             passage.short_id,
         )
+        answer = await self.send(passage, pcm, window_end, speed)
+        if isinstance(answer, ServiceFailed):
+            return None
+        if isinstance(answer, NoMatch):
+            self.logger.info(
+                "%s: no match: %s (passage %s); retrying later",
+                self.service_name,
+                answer.reason,
+                passage.short_id,
+            )
+            passage.audd_last_miss = answer.reason
+            await self.speed.note_tentative_miss(passage)
+            return None
+        passage.audd_hit_speed_percent = speed
+        return answer
+
+    async def send(
+        self, passage: Passage, pcm: bytes, window_end: float, speed: float, *, kind: str = ""
+    ) -> dict[str, Any] | NoMatch | ServiceFailed:
+        """
+        Send one sample to the service (the one sender): its hit, a NoMatch, or ServiceFailed.
+
+        Whoever asks (an identification, a check, the record context, the speed sweep) has
+        decided that a request is due; this keeps the stream-wide clock, backs off after a real
+        failure, and hands the sample to the debug sink (outcome labels start with kind).
+        """
+        self.last_audd_at = self.engine.stream_seconds
         # off the event loop: resampling 12 s for the speed correction is real CPU work
         wav = await self.run_blocking(pcm_to_wav, pcm, self.engine.fmt, speed)
         try:
@@ -120,35 +154,33 @@ class ServicePart(Part):
             raise
         except RecognitionError as err:
             self.register_audd_failure(str(err))
-            await self.keep_sample(wav, pcm, passage, window_end, f"error: {err}", speed=speed)
-            return None
+            await self.keep_sample(
+                wav, pcm, passage, window_end, f"{kind}error: {err}", speed=speed
+            )
+            return ServiceFailed(str(err))
         except Exception as err:  # noqa: BLE001 - any failure is an AudD failure, never fatal
             self.register_audd_failure(f"{type(err).__name__}: {err}")
             await self.keep_sample(
-                wav, pcm, passage, window_end, f"error: {type(err).__name__}", speed=speed
+                wav, pcm, passage, window_end, f"{kind}error: {type(err).__name__}", speed=speed
             )
-            return None
+            return ServiceFailed(type(err).__name__)
         self.audd_backoff_seconds = 0
         self.audd_blocked_until = 0.0
         if result is None or isinstance(result, NoMatch):
-            reason = result.reason if isinstance(result, NoMatch) else "no result"
-            self.logger.info(
-                "%s: no match: %s (passage %s); retrying later",
-                self.service_name,
-                reason,
-                passage.short_id,
-            )
-            passage.audd_last_miss = reason
+            miss = result if isinstance(result, NoMatch) else NoMatch("no result")
             await self.keep_sample(
-                wav, pcm, passage, window_end, f"no match: {reason}", speed=speed
+                wav, pcm, passage, window_end, f"{kind}no match: {miss.reason}", speed=speed
             )
-            await self.speed.note_tentative_miss(passage)
-            return None
+            return miss
         await self.keep_sample(
-            wav, pcm, passage, window_end, f"hit: {describe(result)}", speed=speed
+            wav, pcm, passage, window_end, f"{kind}hit: {describe(result)}", speed=speed
         )
-        passage.audd_hit_speed_percent = speed
         return result
+
+    @property
+    def backing_off(self) -> bool:
+        """Return whether the service is in error backoff (after a real failure)."""
+        return self.engine.stream_seconds < self.audd_blocked_until
 
     async def ask_service(self, passage: Passage, wav: bytes) -> dict[str, Any] | NoMatch | None:
         """Send one request; while it waits, an unknown passage goes on being looked up."""
