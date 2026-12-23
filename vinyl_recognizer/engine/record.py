@@ -101,7 +101,8 @@ class RecordPart(Part):
     ) -> None:
         """Belong to engine; hold this part's own state."""
         super().__init__(engine)
-        # ask the service once about every predicted track (a free service: Shazam)
+        # ask the service about every predicted track (a free service: Shazam), up to
+        # PREDICTION_CHECKS times while it does not answer
         self.check_predictions = check_predictions
         self.collection = records
         # bumped at every passage close and side end: a late prediction for an older moment is
@@ -184,14 +185,15 @@ class RecordPart(Part):
         self, passage: Passage, pcm: bytes, query: Fingerprints, window_end: float
     ) -> None:
         """
-        Ask the service once whether a predicted track plays (check_predictions, e.g. Shazam).
+        Ask the service whether a predicted track plays (check_predictions, e.g. Shazam).
 
         A play confirmed by its length alone is learned under the record's name, and later local
         hits only show it is the same audio again: a wrong first prediction (a skipped track,
         another pressing's order) would stay (user, 2026-12-10). So with a free service every
-        prediction is heard once: a hit identifies the passage as usual (another track replaces
-        the prediction at once); no answer leaves the length rule at the gap. A local candidate
-        still postpones the check, as for any unknown track.
+        prediction is heard, asked again up to PREDICTION_CHECKS times while there is no answer.
+        A hit identifies the passage as usual; an answer that is not on the side playing needs a
+        second agreeing answer first (Song.holds_back, contradicts). No answer leaves the length
+        rule at the gap. A local candidate still postpones the check, as for any unknown track.
         """
         if (
             not self.check_predictions
