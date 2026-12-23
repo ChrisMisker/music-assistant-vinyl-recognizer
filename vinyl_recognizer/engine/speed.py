@@ -1,7 +1,10 @@
 """
 Speed: the turntable's playback speed and the source's noise floor.
 
-The speed at which the service finds this turntable's records (AudD) and the learned noise floor.
+The speed at which the service finds this turntable's records (a sweep of speeds, then learned
+from hits: speed_sweep, learn_speed, check_speed), the factor that turns catalogue seconds into
+turntable seconds (passage_factor), and the learned noise floor that sets the gap thresholds
+(feed_noise_floor).
 """
 
 from __future__ import annotations
@@ -29,10 +32,9 @@ if TYPE_CHECKING:
 
 class SpeedPart(Part):
     """
-    Calibration: playback speed and noise floor.
+    Speed part: playback speed and noise floor (see the module docstring).
 
-    The speed at which the service finds this turntable's records (AudD) and the learned
-    noise floor of the source. Rule switches: speed-check, learn-speed-on-known.
+    Rule switches: speed-check, learn-speed-on-known.
     """
 
     def __init__(  # noqa: PLR0913 - injected like the engine's own dependencies

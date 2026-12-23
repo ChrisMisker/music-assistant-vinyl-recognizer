@@ -1,7 +1,18 @@
 """
-Record: which record, side and track; what comes next.
+Record: which record, side and track, and what comes next.
 
-Small records the record part keeps between passages.
+Only with a collection (Discogs or own records).
+
+1. place an identified song on a record (attach_record): play order, side start, recent plays.
+2. predict the next track during the gap (prepare_prediction) and show it as not confirmed yet
+   when the next passage opens (apply_prediction).
+3. confirm the prediction, first rung that answers: the service names it (check_prediction) >
+   it ended at its length on the record (record_context_at_gap) > the next track follows it
+   (_confirm_by_neighbour) > the side ended after it (_confirm_at_side_end).
+4. drop the prediction: it runs past its record length (Segment), another song is identified
+   (Song), the side ended (at_side_end).
+5. correct names afterwards: a misnamed track before a recognized one (_misnamed_before), a
+   second play compared with the last (_compare_with_last_play).
 """
 
 from __future__ import annotations
@@ -65,12 +76,10 @@ def same_record_track(a: CollectionTrack, b: CollectionTrack) -> bool:
 
 class RecordPart(Part):
     """
-    Record: which record, side and track; what comes next?.
+    Record part: record, side, track and prediction (see the module docstring).
 
-    Only with a collection (Discogs or own records): places an identified song on a record,
-    predicts the next track, confirms or drops the prediction, corrects names afterwards.
-    Rule switches: check-prediction, record-context-at-gap, side-end, compare-last-play,
-    neighbour-confirm, misnamed-before.
+    Rule switches: check-prediction, record-context-at-gap, side-end, compare-last-play, neighbour-confirm,
+    misnamed-before.
     """
 
     def __init__(

@@ -1,7 +1,16 @@
 """
-Play: what the user sees (Now Playing, the Played page).
+Play: what the user sees.
 
-How a part after a quiet moment or a soft boundary relates to the play before it.
+Now Playing: show reports a passage to Music Assistant (the only publisher), reshow re-reports
+it keeping the record's names, withdraw_shown_track puts the source's placeholder back. A
+refusal by Music Assistant stops recognizing (the source has metadata of its own).
+
+The Played page: one entry per song play (log_play, play_outcome); parts join it, first rung
+that answers:
+1. the same song going on across a soft boundary (join_after_soft_boundary).
+2. the same song after a quiet moment, at the same song position (continues_play,
+   _join_last_entry).
+note_closed remembers the closed play that the next passage is judged against.
 """
 
 from __future__ import annotations
@@ -48,11 +57,9 @@ class ClosedPlay:
 
 class PlayPart(Part):
     """
-    Play: what does the user see?.
+    Play part: Now Playing and the Played page (see the module docstring).
 
-    Now Playing (reports to Music Assistant, withdrawing a stale name) and the Played page
-    (one entry per song play: parts across a soft boundary or a quiet moment join it). Rule
-    switches: join-soft-boundary, continues-play.
+    Rule switches: join-soft-boundary, continues-play.
     """
 
     def __init__(

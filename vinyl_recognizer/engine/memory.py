@@ -1,8 +1,9 @@
 """
 Memory: what is learned and stored.
 
-Learning windows of an identified song inside its timeline (and the lookups made before it was
-known), storing starts and lengths (settle), pruning to two plays per part of a song.
+Learn windows only for an identified song inside its timeline (learn, learn_guard,
+learn_limit), and the lookups made before it was known once it is (store_early_windows);
+store its song start and length (settle); prune to two plays per part of a song (_prune).
 """
 
 from __future__ import annotations
@@ -23,11 +24,9 @@ if TYPE_CHECKING:
 
 class MemoryPart(Part):
     """
-    Memory: what is learned and stored?.
+    Memory part: learning and storing (see the module docstring).
 
-    Learning windows of an identified song inside its timeline (and the lookups made before
-    it was known), storing starts and lengths (_settle), pruning to two plays per part. Rule
-    switch: early-windows.
+    Rule switch: early-windows.
     """
 
     def __init__(self, engine: RecognitionEngine) -> None:

@@ -1,8 +1,25 @@
 """
 Timeline: where in the song we are, how long it is, when it ends.
 
-One length per track with its source (TrackLength, song_length) and the song start
-a local match implies.
+The only writer of a passage's song start (song_start_at, song_start_exact, start_agreed) and
+expected end (track_end_at); set_track_timing turns a start and a length into the end guard.
+
+Song start, first rung that answers:
+1. exact by two witnesses: two service timecodes that agree (agreeing_start), a service timecode
+   and the local position (check_duration), or the gap at the end where a distrusted timecode
+   said (confirm_start_by_gap).
+2. a service timecode (audd_song_start), distrusted when it puts the start far before a passage
+   that began after a gap (another edit?): then start 0 and an end check (_plan_end_check).
+3. a local match's position (place_local_hit), with the same distrust for weak far positions.
+4. decided later from the lookups of positioned plays (decide_position).
+5. a play that continues across a quiet moment keeps its start (_continuation_start).
+6. default: the song started with the passage.
+
+Length (TrackLength keeps its source; song_length picks one): the record's (Discogs / own)
+> observed twice at gaps > the service's > the Apple catalogue's (ask_length). A length
+measured at a gap is held until the next passage shows the gap was a real end (hold_length,
+commit_pending_length, observe_length). A song already past its length is checked
+(_check_past_length, check_duration).
 """
 
 from __future__ import annotations
@@ -98,13 +115,10 @@ def positive_number(value: Any) -> TypeGuard[float]:
 
 class TimelinePart(Part):
     """
-    Timeline: where in the song are we, how long is it, when does it end?.
+    Timeline part: song start, length and expected end (see the module docstring).
 
-    The song start (service timecode, local shift, distrusted far starts, two agreeing
-    answers, decided later, confirmed by the gap) and the length (one owner: _song_length;
-    service, Apple catalogue, measured at gaps). _set_track_timing turns both into the
-    expected end. Rule switches: agreeing-start, decide-position, start-by-gap, duration-
-    check, catalogue-length, observe-length.
+    Rule switches: agreeing-start, decide-position, start-by-gap, duration-check, catalogue-length,
+    observe-length.
     """
 
     def __init__(

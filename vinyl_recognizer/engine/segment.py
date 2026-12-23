@@ -1,7 +1,27 @@
 """
 Segment: where a piece of music starts and ends.
 
-The gap detector (silence closes a passage, music opens one).
+A passage is one continuous piece of music; this part opens and closes passages. Every other
+part works inside the open passage (engine.passage) and never across two of them.
+
+Start (feed -> gap_event):
+1. audio resumes after a confirmed gap (GapDetector, thresholds from the learned noise floor)
+   -> resume opens a new passage (the record part may hand it a prediction).
+2. digital zeros shorter than DROPOUT_MAX_SECONDS (RECONNECT_MAX_SECONDS while identified) are
+   a dropout, not a gap: the passage and its clock go on.
+
+End at a gap: close_passage settles the passage (record context, play history, held length,
+start confirmed by the gap) and forgets its audio.
+
+End without a gap (at_track_end, the expected end comes from the Timeline part):
+1. a check hears the next song: check_end (a needle drop's distrusted timecode was right),
+   _check_length_end (a song identified past its catalogue length: two answers naming the same
+   next song), check_end_locally (local evidence of the next song) -> the play ends where the
+   next song started (_open_next_song).
+2. the expected end is reached -> soft boundary (_end_at_track_end), unless a length check is
+   due first (_length_check_first).
+3. a predicted track runs past its length on the record -> the prediction is dropped and the
+   passage is recognized as unknown.
 """
 
 from __future__ import annotations
@@ -105,12 +125,9 @@ class GapDetector:
 
 class SegmentPart(Part):
     """
-    Segment: where does a piece of music start and end?.
+    Segment part: opening and closing passages (see the module docstring).
 
-    Opens and closes passages: at a confirmed gap, at a soft boundary (expected end reached
-    without a gap), or where a check hears the next song (end check of a needle drop, local
-    end check, length check of a song past its known length). Rule switches: soft-boundary,
-    length-check, end-check, local-end-check, past-record-length.
+    Rule switches: soft-boundary, length-check, end-check, local-end-check, past-record-length.
     """
 
     def __init__(

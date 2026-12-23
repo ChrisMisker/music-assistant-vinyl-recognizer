@@ -1,7 +1,10 @@
 """
 Service: the one place that asks Shazam or AudD.
 
-Sends samples: cadence and spacing, backoff, clean samples, the speed per attempt.
+send is the only sender: it encodes the sample at its speed, keeps the stream-wide clock,
+backs off after a real failure and keeps the debug sample. try_audd is an identification
+attempt: the per-passage cadence and attempt limit (audd_wait_reason), a clean sample first
+(wait_for_clean_sample), the speed per attempt (attempt_speed).
 """
 
 from __future__ import annotations
@@ -32,10 +35,9 @@ class ServiceFailed:
 
 class ServicePart(Part):
     """
-    Service broker: asking Shazam or AudD.
+    Service part: asking Shazam or AudD (see the module docstring).
 
-    The one place that sends samples: cadence and spacing, backoff, clean samples, speed per
-    attempt. Rule switch: clean-sample-wait.
+    Rule switch: clean-sample-wait.
     """
 
     def __init__(

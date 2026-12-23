@@ -1,8 +1,21 @@
 """
 Song: which song it is, and how sure the engine is.
 
-Accepting a local match (MatchConfirmer) and comparing names (one owner: same_song for
-"is this the same song?", same_recording for "is this the same recording?").
+Ladder (recognize, every lookup of an unidentified passage):
+1. local match: a strong window, a credible one twice (MatchConfirmer), or a time-consistent
+   cluster across lookups (TimelineEvidence, judge_timeline).
+2. a predicted track confirmed by the service (the Record part asks, check_prediction).
+3. the service (recognize_with_audd via Service.try_audd), postponed one lookup while a local
+   candidate is close (postpones_service).
+identify then makes it the passage's song: timing from the Timeline part, the report from the
+Play part, the record from the Record part.
+
+Doubt: a name that came with an implausible position is checked once more (check_title); no
+answer keeps the doubt and asks again a few times (_title_check_unanswered); until it is
+settled the early windows are not learned (_end_title_doubt).
+
+Names are compared only with names.same_song ("the same song?") and names.same_recording
+("the same recording?").
 """
 
 from __future__ import annotations
@@ -101,11 +114,9 @@ class MatchConfirmer:
 
 class SongPart(Part):
     """
-    Song: which song is it, and how sure?.
+    Song part: identifying the passage's song (see the module docstring).
 
-    Local lookups and their acceptance (MatchConfirmer, TimelineEvidence), the service
-    fallback, identification, and doubting a name (title check). Rule switches: postpone-
-    service, title-check, title-unanswered.
+    Rule switches: postpone-service, title-check, title-unanswered.
     """
 
     def __init__(
