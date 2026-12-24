@@ -50,6 +50,7 @@ from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.discogs import DiscogsRelease, DiscogsTrack, parse_duration, side_of
 from vinyl_recognizer.engine import GapSettings, Handover, RecognitionEngine
 from vinyl_recognizer.fingerprints import PcmFormat, fingerprint_window
+from vinyl_recognizer.history import HistoryStore, PlayLog
 from vinyl_recognizer.noise_floor import MIN_RUNS, NoiseFloor
 
 SEGMENT_SUFFIXES = (".wav", ".flac")
@@ -295,6 +296,9 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
         return oracle.answer(clock.now)
 
     loop = asyncio.get_running_loop()
+    # the play history, as the provider writes it: records are chosen by their plays, and
+    # later sessions of a folder know the earlier ones
+    play_log = PlayLog(HistoryStore(db), asyncio.to_thread, logger)
     engine = RecognitionEngine(
         fmt=fmt,
         gap_settings=GapSettings(),
@@ -305,6 +309,8 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
         publish=lambda metadata: _check_prediction(metadata, oracle, clock, logger),
         spawn=loop.create_task,
         logger=logger,
+        play_log=play_log.report,
+        clock=lambda: clock.now.timestamp(),  # noqa: PLW0108 - the recording's time, read late
         **options,
     )
     current["engine"] = engine
@@ -317,6 +323,7 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
             await _settle(engine, guesser)
     await _drain(engine)
     handover = engine.close()
+    await play_log.close()
     if service is not None:
         await service.close()  # its HTTP session belongs to this event loop
     if guess is not None:
