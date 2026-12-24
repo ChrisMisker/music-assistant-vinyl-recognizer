@@ -338,6 +338,33 @@ const REFRESH_MS = 10000;
 let historyKey = "";
 let historyExtended = false;  // earlier plays were loaded: keep the list, update "playing now" only
 let nowBox = null;
+// the period shown on Played (discussion #4): its start in the browser's local time, weeks from Monday
+let period = "all";
+const PERIODS = [["all", "All"], ["day", "Today"], ["week", "This week"], ["month", "This month"]];
+
+function periodStart() {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  if (period === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  else if (period === "month") start.setDate(1);
+  else if (period !== "day") return null;
+  return start.getTime() / 1000;
+}
+
+function historyUrl(before) {
+  const query = [];
+  const since = periodStart();
+  if (since !== null) query.push(`since=${since}`);
+  if (before !== undefined) query.push(`before=${before}`);
+  return query.length ? `api/history?${query.join("&")}` : "api/history";
+}
+
+function periodCount(data) {
+  const plays = data.count === 1 ? "1 play" : `${data.count} plays`;
+  const when = { day: "today", week: "this week", month: "this month" }[period];
+  // older plays are deleted, so "all" is the last year
+  return when ? `${plays} ${when}` : `${plays} in the last year`;
+}
 
 function keyOf(data) {
   return JSON.stringify([data.plays.map((p) => [p.passage_id, p.outcome, p.title, p.learned]).slice(0, 5),
@@ -427,7 +454,7 @@ setInterval(async () => {
   if (tab !== "history" || document.visibilityState !== "visible") return;
   if (document.querySelector("dialog[open]")) return;
   let data;
-  try { data = await api("api/history"); } catch (err) { return; }
+  try { data = await api(historyUrl()); } catch (err) { return; }
   if (tab !== "history" || keyOf(data) === historyKey) return;
   if (historyExtended) {
     historyKey = keyOf(data);
@@ -440,7 +467,7 @@ setInterval(async () => {
 }, REFRESH_MS);
 
 async function showHistory() {
-  renderHistory(await api("api/history"));
+  renderHistory(await api(historyUrl()));
 }
 
 function renderHistory(data) {
@@ -451,9 +478,16 @@ function renderHistory(data) {
   main.replaceChildren();
   nowBox = nowPlaying(data);
   main.append(nowBox);
-  if (!data.plays.length) {
+  if (!data.plays.length && period === "all") {
     main.append(el("p", { class: "empty" },
       "Nothing played yet. Play a record: every track appears here once it has ended."));
+    return;
+  }
+  const chips = el("div", { class: "chips" }, ...PERIODS.map(([value, label]) => el("button",
+    { class: value === period ? "on" : "", onclick: () => { period = value; showHistory(); } }, label)));
+  main.append(el("div", { class: "toolbar" }, chips, el("span", { class: "meta" }, periodCount(data))));
+  if (!data.plays.length) {
+    main.append(el("p", { class: "empty" }, "Nothing played in this period."));
     return;
   }
   const list = el("div");
@@ -477,7 +511,7 @@ function appendPlays(list, plays, lastDay) {
       more.remove();
       historyExtended = true;
       try {
-        const data = await api(`api/history?before=${before}`);
+        const data = await api(historyUrl(before));
         appendPlays(list, data.plays, current);
       } catch (err) { window.alert(err.message); }
     } }, "Show earlier");
@@ -565,8 +599,9 @@ function trackRow(track) {
     parts.push(track.album);
   }
   if (track.duration_seconds) parts.push(minutes(track.duration_seconds));
-  if (track.times_played) {
-    parts.push(track.times_played === 1 ? "played once" : `played ${track.times_played}×`);
+  if (track.times_played) {  // the play history keeps a year
+    parts.push(track.times_played === 1 ? "played once in the last year"
+      : `played ${track.times_played}× in the last year`);
   } else {
     parts.push(`learned ${dateOf(track.created_at)}`);  // before the history began
   }

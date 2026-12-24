@@ -102,6 +102,8 @@ async def test_the_page_and_an_empty_history(db_path: Path) -> None:
     data = await _get(api, "api/history", can_edit=False)
     assert data == {
         "plays": [],
+        "count": 0,
+        "keep_days": 365,
         "now_playing": [{"source": "Sendspin: Lenco", "artist": None, "title": None}],
         "can_edit": False,
         "discogs": False,
@@ -915,3 +917,18 @@ async def test_the_page_says_while_the_first_search_runs(db_path: Path) -> None:
     done = (await _get(api, "api/history"))["guess"]
     assert done["searching"] is False
     assert len(done["candidates"]) == 2
+
+
+async def test_played_shows_a_period_with_its_count(db_path: Path) -> None:
+    # Silther's wish (discussion #4): Played by day, week or month; the browser sends the start
+    api, db = _api(db_path)
+    history = HistoryStore(db)
+    for index, hours_ago in enumerate([1, 30, 24 * 10, 24 * 40]):
+        history.add(
+            PlayRecord(passage_id=f"{index}" * 32, started_at=NOW - hours_ago * 3600, seconds=60.0)
+        )
+    data = await _get(api, "api/history", before=str(NOW), since=str(NOW - 2 * 86400))
+    assert [p["passage_id"][0] for p in data["plays"]] == ["0", "1"]
+    assert data["count"] == 2
+    everything = await _get(api, "api/history", before=str(NOW))
+    assert (len(everything["plays"]), everything["count"]) == (4, 4)

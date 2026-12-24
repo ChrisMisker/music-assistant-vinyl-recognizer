@@ -45,6 +45,7 @@ from .collection import (
 )
 from .database import is_discogs_image
 from .discogs import DiscogsError, parse_discogs_link
+from .history import KEEP_DAYS
 from .musicbrainz import Edition, MusicBrainzError, parse_barcode, parse_mbid
 
 if TYPE_CHECKING:
@@ -639,11 +640,15 @@ class PageApi:
     async def _history_page(self, query: dict[str, str], *, can_edit: bool) -> dict[str, Any]:
         try:
             before = float(query["before"]) if query.get("before") else None
+            since = float(query["since"]) if query.get("since") else None
             limit = int(query.get("limit") or HISTORY_PAGE_SIZE)
         except ValueError:
-            before, limit = None, HISTORY_PAGE_SIZE
+            before, since, limit = None, None, HISTORY_PAGE_SIZE
         limit = max(1, min(limit, MAX_HISTORY_PAGE_SIZE))
-        plays = await self._run_blocking(self._history.recent, limit, before)
+        plays = await self._run_blocking(self._history.recent, limit, before, since)
+        # the plays of the period shown (the browser sends its start in local time), at most
+        # the last year: older plays are deleted (KEEP_DAYS)
+        count = await self._run_blocking(self._history.count, since)
         fresh = await self._fresh_releases({p["release_id"] for p in plays if p["release_id"]})
         covers = await self._run_blocking(self._history.covers, fresh)
         for play in plays:
@@ -663,6 +668,8 @@ class PageApi:
                 play["artwork"] = None if is_discogs_image(service) else service
         return {
             "plays": plays,
+            "count": count,
+            "keep_days": KEEP_DAYS,
             "now_playing": self._now_playing(),
             "can_edit": can_edit,
             "discogs": self._discogs is not None,

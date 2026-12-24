@@ -202,20 +202,40 @@ class HistoryStore:
                 ).rowcount
             )
 
-    def recent(self, limit: int = 50, before: float | None = None) -> list[dict[str, Any]]:
-        """Return the latest plays, newest first (before: only plays that started earlier)."""
+    def recent(
+        self, limit: int = 50, before: float | None = None, since: float | None = None
+    ) -> list[dict[str, Any]]:
+        """
+        Return the latest plays, newest first.
+
+        before: only plays that started earlier; since: only plays that started then or later
+        (a period on the Played page).
+        """
         with self._db.transaction() as db:
             db.row_factory = _dict_row
             rows = db.execute(
                 "SELECT p.*, EXISTS(SELECT 1 FROM reference_windows r"
                 " WHERE r.passage_id = p.passage_id) AS learned FROM plays p"
-                " WHERE p.started_at < ? ORDER BY p.started_at DESC LIMIT ?",
-                (before if before is not None else time.time() + DAY_SECONDS, limit),
+                " WHERE p.started_at < ? AND p.started_at >= ? ORDER BY p.started_at DESC LIMIT ?",
+                (
+                    before if before is not None else time.time() + DAY_SECONDS,
+                    since if since is not None else 0.0,
+                    limit,
+                ),
             ).fetchall()
         for row in rows:
             row["details"] = json.loads(row.pop("details_json") or "{}")
             row["learned"] = bool(row["learned"])
         return rows
+
+    def count(self, since: float | None = None) -> int:
+        """Return how many plays the history holds (since: started then or later)."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT COUNT(*) FROM plays WHERE started_at >= ?",
+                (since if since is not None else 0.0,),
+            ).fetchone()
+        return int(row[0])
 
     def tracks(self) -> list[dict[str, Any]]:
         """Return every learned track with its plays, size and last play, newest learned first."""
