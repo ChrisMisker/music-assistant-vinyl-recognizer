@@ -42,7 +42,13 @@ from .collection import (
 from .database import DB_FILENAME, SCHEMA_VERSION, FingerprintDatabase, open_database
 from .debug_samples import write_debug_sample
 from .discogs import DiscogsClient
-from .engine import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER, GapSettings, RecognitionEngine
+from .engine import (
+    AUDD_FIRST_ATTEMPT_SECONDS,
+    PLACEHOLDER,
+    WITHDRAW_AFTER_SILENCE_SECONDS,
+    GapSettings,
+    RecognitionEngine,
+)
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
 from .guess import DiscogsFinder, MusicBrainzFinder, RecordGuesser
 from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
@@ -55,8 +61,7 @@ from .noise_floor import (
     save_noise_floor,
 )
 from .page import PageApi, PageResponse
-from .quiet_gc import SILENCE_SECONDS as QUIET_GC_SILENCE_SECONDS
-from .quiet_gc import QuietCollector, tracked_objects
+from .quiet_gc import FULL, LIGHT_SILENCE_SECONDS, Kind, QuietCollector, tracked_objects
 from .recording import (
     FLUSH_SECONDS,
     MAX_RECORDING_SECONDS,
@@ -94,7 +99,7 @@ if TYPE_CHECKING:
 
     from .guess import RecordFinder
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"
@@ -208,11 +213,12 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         # the database between sessions, so a recording's start state needs no copy (debug aid)
         self._snapshots: DatabaseSnapshots | None = None
         self._snapshot_task: asyncio.Task[None] | None = None
-        # Python's full garbage collection, run in a silence between tracks (see quiet_gc.py)
-        self._quiet_gc = QuietCollector()
+        # Python's garbage collection, run in a silence between tracks (see quiet_gc.py): light in
+        # every gap, the full walk only once the record ended
+        self._quiet_gc = QuietCollector(full_silence_seconds=WITHDRAW_AFTER_SILENCE_SECONDS)
         # a shorter GIL switch interval while a session runs (see switch_interval.py)
         self._switch_interval = SwitchInterval()
-        self._gc_done_in_gap: set[str] = set()  # sessions whose current silence had its turn
+        self._gc_done_in_gap: dict[str, Kind] = {}  # per session: what ran in its current silence
         # background work started at load (warm-up); unload waits for it
         self._load_tasks: list[asyncio.Task[Any]] = []
         self._collection: CollectionStore | None = None
@@ -1049,32 +1055,56 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if (session_log := self._session_logs.pop(session_id, None)) is not None:
             await asyncio.to_thread(session_log.close)
 
-    def _collect_garbage_soon(self) -> None:
-        """Run Python's full garbage collection now if none of our sources is in the music."""
-        quiet = not self._record_only and all(
-            engine.passage is None for engine in self._engines.values()
-        )
-        if self._quiet_gc.due(quiet=quiet):
-            self._quiet_gc.running = True
-            self.mass.create_task(self._collect_garbage(), task_name=f"{self.domain}_gc")
+    def _collect_garbage_soon(
+        self, session_id: str, ended_silence_seconds: float | None = None
+    ) -> None:
+        """
+        Run Python's garbage collection now if none of our sources is in the music (quiet_gc.py).
 
-    async def _collect_garbage(self) -> None:
+        session_id: the source whose silence asks; ended_silence_seconds: its session ended, in a
+        silence this long (0 in the music). Light or full: QuietCollector.choose decides.
+        """
+        silences = [engine.gap.silence_seconds for engine in self._engines.values()]
+        if ended_silence_seconds is not None:
+            silences.append(ended_silence_seconds)
+        quiet = (
+            bool(silences)
+            and not self._record_only
+            and all(engine.passage is None for engine in self._engines.values())
+        )
+        kind = self._quiet_gc.choose(
+            min(silences, default=0.0),
+            quiet=quiet,
+            done=self._gc_done_in_gap.get(session_id),
+            at_session_end=ended_silence_seconds is not None,
+        )
+        if kind is None:
+            return
+        if ended_silence_seconds is None:
+            self._gc_done_in_gap[session_id] = kind  # once per kind and silence, not every chunk
+        self._quiet_gc.running = True
+        self.mass.create_task(self._collect_garbage(kind), task_name=f"{self.domain}_gc")
+
+    async def _collect_garbage(self, kind: Kind) -> None:
         started = time.monotonic()
+        tracked: int | None = None
         try:
-            async with self._loopwatch.busy("gc in a silence"):
-                found = await asyncio.to_thread(self._quiet_gc.collect)
+            async with self._loopwatch.busy(f"gc {kind} in a silence"):
+                found = await asyncio.to_thread(self._quiet_gc.collect, kind)
             elapsed_ms = (time.monotonic() - started) * 1000
             if not self.logger.isEnabledFor(logging.DEBUG):
                 return
-            async with self._loopwatch.busy("gc object count"):
-                tracked = await asyncio.to_thread(tracked_objects)
+            if kind == FULL:  # listing every object stalls too (~194 ms on an HA Green)
+                async with self._loopwatch.busy("gc object count"):
+                    tracked = await asyncio.to_thread(tracked_objects)
         finally:
             self._quiet_gc.collected()
         self.logger.debug(
-            "Collected garbage in a silence: %d unreachable objects, %.0f ms, %d objects tracked",
+            "Collected garbage in a silence (%s): %d unreachable objects, %.0f ms%s",
+            kind,
             found,
             elapsed_ms,
-            tracked,
+            "" if tracked is None else f", {tracked} objects tracked",
         )
 
     def _save_snapshot_soon(self) -> None:
@@ -1334,13 +1364,12 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 with self._loopwatch.timed("chunk"):  # level, gap detection, buffering
                     engine.feed(pcm_chunk)
                 if engine.passage is not None:
-                    self._gc_done_in_gap.discard(session_id)
+                    self._gc_done_in_gap.pop(session_id, None)
                 elif (
-                    engine.gap.silence_seconds >= QUIET_GC_SILENCE_SECONDS
-                    and session_id not in self._gc_done_in_gap
+                    engine.gap.silence_seconds >= LIGHT_SILENCE_SECONDS
+                    and self._gc_done_in_gap.get(session_id) != FULL
                 ):
-                    self._gc_done_in_gap.add(session_id)  # once per silence, not every chunk
-                    self._collect_garbage_soon()
+                    self._collect_garbage_soon(session_id)
             if self._recorders or self._split_waiting:
                 await self._maybe_split_recording(session_id, engine)
         if self._recorders:
@@ -1355,7 +1384,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         """End a live session and drop its in-memory state (the DB is untouched)."""
         self._placeholders.pop(session_id, None)
         self._calibration_keys.pop(session_id, None)
+        # a player switch or a reconnect ends a session in the music: no full collection then
+        ended_silence = 0.0
         if (engine := self._engines.pop(session_id, None)) is not None:
+            if engine.passage is None:
+                ended_silence = engine.gap.silence_seconds
             engine.close()
             self.logger.info("Analysis ended: session=%s", session_id)
         self._source_names.pop(session_id, None)
@@ -1368,10 +1401,10 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         self._split_waiting.discard(session_id)
         self._record_only.discard(session_id)
         self._formats.pop(session_id, None)
-        self._gc_done_in_gap.discard(session_id)
         if recorded:
             self._save_snapshot_soon()  # the session ended: copy now, not when the next starts
-        self._collect_garbage_soon()
+        self._collect_garbage_soon(session_id, ended_silence)
+        self._gc_done_in_gap.pop(session_id, None)
         await super().cancel(session_id)
 
     async def _finalize(self, session_id: str) -> AudioAnalysisData | None:
