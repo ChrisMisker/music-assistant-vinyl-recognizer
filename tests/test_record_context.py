@@ -1184,3 +1184,21 @@ async def test_before_any_record_is_known_a_record_of_the_collection_decides(
     await h.play(3, 90)
     assert h.engine.passage.metadata["title"] == "Song 3"
     assert h.published[-1]["title"] == "Song 3"
+
+
+async def test_another_record_put_on_lets_the_collection_decide(make_harness: Any) -> None:
+    # five minutes after another record: the record in context does not have the shown name, and
+    # two answers name a track of another record in the collection
+    other = [replace(t, release_id=8, release_title="Other Record") for t in RECORD[:1]]
+    later = {**metadata_for(3), "audd_timecode": "00:40", "duration_seconds": 120.0}
+    h = make_harness(
+        audd_known={1},
+        durations={1: 60.0},
+        records=FakeRecords(other + RECORD[2:3]),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(SIDE_END)
+    h.audd_script = [metadata_for(8), later, later]
+    await h.play(3, 90)
+    assert h.engine.passage.metadata["title"] == "Song 3"

@@ -727,7 +727,7 @@ class SongPart(Part):
         a compilation track) agrees. Otherwise ask once more; a second answer for the same track of
         the record playing replaces the name with it, any other keeps the doubt for the play.
         """
-        named = await self.record.on_playing_record(hit)
+        named = await self.record.on_playing_record(passage, hit)
         if not self.is_current(passage) or passage.metadata is not metadata:
             return
         if named is not None and any(

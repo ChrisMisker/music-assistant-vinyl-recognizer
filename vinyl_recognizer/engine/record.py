@@ -352,32 +352,40 @@ class RecordPart(Part):
         )
         return True
 
-    async def on_playing_record(self, hit: dict[str, Any]) -> CollectionTrack | None:
+    async def on_playing_record(
+        self, passage: Passage, hit: dict[str, Any]
+    ) -> CollectionTrack | None:
         """
         Return the track of the record playing that a service answer names, or None.
 
         The record playing is the one identified last (record_release); found as attach_record
-        finds a track, by name or else by a similar title on that record. Before any record is
-        known (the first track of a session), a track of any record in the collection counts
-        (2026-12-24: The War on Drugs for the Bee Gees' Message To You on The Many Faces Of). A
+        finds a track, by name or else by a similar title on that record. When the passage's own
+        name is not on that record (the first track of a session, or another record put on since:
+        2026-12-24, The War on Drugs for the Bee Gees' Message To You on The Many Faces Of, five
+        minutes after another Bee Gees record), a track of any record in the collection counts. A
         guessed record does not count: it was found from the services' own names.
         """
         records, release = self.collection, self.record_release
         if records is None:
             return None
         title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
-        found = [
+        named = [
             track
             for track in await records.in_collection(
                 str(hit.get("artist") or ""),
                 title,
                 float(length) if isinstance(length, int | float) and length > 0 else None,
             )
-            if release is None or track.release_id == release
+            if not track.guessed
         ]
-        if not found and release is not None:
-            found = await records.on_record(release, title)
-        return next((track for track in found if not track.guessed), None)
+        if release is not None:
+            if playing := [t for t in named if t.release_id == release] or [
+                t for t in await records.on_record(release, title) if not t.guessed
+            ]:
+                return playing[0]
+            if any(t.release_id == release for t in passage.record_tracks):
+                return None  # the record playing backs the passage's own name
+        return named[0] if named else None
 
     async def spanned_prediction(
         self, passage: Passage, hit: dict[str, Any], window_end: float
