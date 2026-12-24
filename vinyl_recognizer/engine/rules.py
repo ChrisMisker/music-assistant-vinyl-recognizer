@@ -204,6 +204,13 @@ RECORD_HANDOVER_MAX_SECONDS = 600.0
 # ... but after the last track of a side (as the record says) this much silence already confirms
 # it: the turntable may be stopped soon after it (12 s, the side end until 2026-12-10)
 RECORD_LAST_TRACK_SILENCE_SECONDS = 12.0
+# Python's full garbage collection pauses all of Music Assistant (~0.3 s on the HA Blue, ~1 s on an
+# HA Green, quiet_gc.py). It waits for a silence that is expected to last (0.3, 2026-12-24: after
+# WITHDRAW_AFTER_SILENCE_SECONDS it fell into the soft intro of Dirty Old Town and onto the start
+# of From Both Sides Now, gaps of 12-25 s within a side): this much silence after the side's last
+# track (as the record says); RECORD_SIDE_END_SILENCE_SECONDS while a record plays and its side has
+# not ended; WITHDRAW_AFTER_SILENCE_SECONDS without a record (Record.full_collection_silence)
+FULL_GC_AFTER_LAST_TRACK_SECONDS = 3.0
 # A predicted passage is not identified: local lookups go on (a local hit on another track wins),
 # AudD is not asked, and its lookup windows are kept (up to this many, ~10 minutes) to be learned
 # under the predicted track only once a real gap confirms it at the expected length.

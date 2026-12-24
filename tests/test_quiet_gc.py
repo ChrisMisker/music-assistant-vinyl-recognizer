@@ -123,3 +123,14 @@ def test_tracked_objects_counts_the_process_heap() -> None:
     gc.collect()
     assert tracked_objects() >= before + 5000
     assert keep
+
+
+def test_the_engine_decides_how_long_the_silence_must_be_for_the_full_collection() -> None:
+    collector = _holding()
+    # after a side's last track: at once (3 s), instead of the light one
+    assert collector.choose(3.0, quiet=True, full_after=3.0, now=1000.0) == FULL
+    collector = _holding()
+    # a record plays and its side has not ended: 12 s is not enough, 30 s is
+    assert collector.choose(3.0, quiet=True, full_after=30.0, now=1000.0) == LIGHT
+    assert collector.choose(12.0, quiet=True, done=LIGHT, full_after=30.0, now=1000.0) is None
+    assert collector.choose(30.0, quiet=True, done=LIGHT, full_after=30.0, now=1000.0) == FULL

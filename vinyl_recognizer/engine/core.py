@@ -285,6 +285,10 @@ class RecognitionEngine:
             return
         self.in_background(self.record.attach_record(passage, None))
 
+    def full_collection_silence(self) -> float:
+        """Return how long the current silence must last for a full garbage collection."""
+        return self.record.full_collection_silence()
+
     @property
     def base_speed_percent(self) -> float:
         """Return the AudD speed correction in use (the Speed part's), for the provider's log."""

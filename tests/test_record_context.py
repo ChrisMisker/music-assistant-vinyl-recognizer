@@ -221,6 +221,22 @@ async def test_a_quiet_intro_shown_early_then_plays_as_the_predicted_track(
     assert _songs_sent_to_audd(h) == {1}
 
 
+async def test_the_full_garbage_collection_waits_for_the_sides_end(make_harness: Any) -> None:
+    # quiet_gc: a gap within a side may last 12-25 s; after the side's last track one is expected
+    h = make_harness(audd_known={1, 3}, durations={1: 60.0, 3: 30.0}, records=FakeRecords(RECORD))
+    assert h.engine.full_collection_silence() == rules.WITHDRAW_AFTER_SILENCE_SECONDS  # no record
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    assert h.engine.full_collection_silence() == rules.RECORD_SIDE_END_SILENCE_SECONDS
+    await h.quiet(SIDE_END)
+    assert h.engine.full_collection_silence() == rules.WITHDRAW_AFTER_SILENCE_SECONDS  # side ended
+    await h.play(3, 30)  # side A's last track
+    await h.quiet(GAP)
+    assert h.engine.full_collection_silence() == rules.FULL_GC_AFTER_LAST_TRACK_SECONDS
+    await h.play(4, 5)  # the next side starts: no longer expected
+    assert h.engine.full_collection_silence() != rules.FULL_GC_AFTER_LAST_TRACK_SECONDS
+
+
 async def test_a_long_silence_without_a_prediction_shows_the_placeholder(
     make_harness: Any,
 ) -> None:

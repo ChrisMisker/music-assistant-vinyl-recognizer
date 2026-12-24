@@ -1066,6 +1066,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         silence this long (0 in the music). Light or full: QuietCollector.choose decides.
         """
         silences = [engine.segment.gap.silence_seconds for engine in self._engines.values()]
+        # the longest silence any source still needs (quiet_gc: short after a side's last track)
+        full_after = max(
+            (engine.full_collection_silence() for engine in self._engines.values()),
+            default=None,
+        )
         if ended_silence_seconds is not None:
             silences.append(ended_silence_seconds)
         quiet = (
@@ -1078,6 +1083,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             quiet=quiet,
             done=self._gc_done_in_gap.get(session_id),
             at_session_end=ended_silence_seconds is not None,
+            full_after=full_after,
         )
         if kind is None:
             return

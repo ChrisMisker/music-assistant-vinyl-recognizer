@@ -24,9 +24,10 @@ than the players' ~1 s buffer, and a vinyl gap of 3-5 s let it run into the next
   only what was made since the last freeze is walked (0.7 ms on the Mac for a track's worth of new
   objects, against 98 ms for the full walk of the same heap), then freeze again. That keeps the
   unfrozen part small, which the full walk in every gap did before.
-- FULL, thawed, only in a long silence (the record ended, the provider passes the engine's
-  WITHDRAW_AFTER_SILENCE_SECONDS) and at most once per MIN_INTERVAL_SECONDS: frees the cyclic
-  garbage among frozen objects too (on the Green ~300-1,000 objects per collection). At the end of
+- FULL, thawed, only in a long silence and at most once per MIN_INTERVAL_SECONDS: frees the cyclic
+  garbage among frozen objects too (on the Green ~300-1,000 objects per collection). How long the
+  silence must be, the engine says (0.3, RecognitionEngine.full_collection_silence): 3 s after a
+  side's last track, the side's end (30 s) while a record plays, else the withdraw time (12 s). At the end of
   a session only when it ended in such a silence: a player switch or a reconnect ends a session in
   the middle of the music, and the next one starts seconds later (0.3 session, 2026-12-24).
 """
@@ -81,32 +82,34 @@ class QuietCollector:
         else:  # the last session ended during a light collection (heap still frozen)
             gc.unfreeze()
 
-    def wants_full(self, silence_seconds: float, now: float | None = None) -> bool:
+    def wants_full(
+        self, silence_seconds: float, now: float | None = None, full_after: float | None = None
+    ) -> bool:
         """Return whether a silence this long may have the full collection now."""
         now = time.monotonic() if now is None else now
-        return (
-            silence_seconds >= self.full_silence_seconds
-            and now - self._last_full >= self.min_interval
-        )
+        needed = self.full_silence_seconds if full_after is None else full_after
+        return silence_seconds >= needed and now - self._last_full >= self.min_interval
 
-    def choose(
+    def choose(  # noqa: PLR0913 - the facts of the silence, all keyword-only but the length
         self,
         silence_seconds: float,
         *,
         quiet: bool,
         done: Kind | None = None,
         at_session_end: bool = False,
+        full_after: float | None = None,
         now: float | None = None,
     ) -> Kind | None:
         """
         Return which collection to run now, or None.
 
         silence_seconds: the shortest silence of our sources (or of the session that ended);
-        quiet: no source of ours is in the music; done: what already ran in this silence.
+        quiet: no source of ours is in the music; done: what already ran in this silence;
+        full_after: the silence a full collection needs now (the engines'), None: the default.
         """
         if self.running or not quiet or done == FULL:
             return None
-        if self.wants_full(silence_seconds, now):
+        if self.wants_full(silence_seconds, now, full_after):
             return FULL
         # a light collection only with the heap frozen (thawed, it would walk everything)
         if done is None and not at_session_end and self.holding:

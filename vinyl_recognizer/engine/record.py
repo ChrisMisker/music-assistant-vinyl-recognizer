@@ -119,6 +119,8 @@ class RecordPart(Part):
         # shown during a long silence instead of the placeholder (a quiet intro), until the side
         # ends or the music resumes
         self.shown_in_silence: CollectionTrack | None = None
+        # the record_epoch whose gap followed the side's last track (a long silence is expected)
+        self.side_end_epoch: int | None = None
         self.record_release: int | None = None  # the record identified last (a tie breaker)
         # the record tracks the passage before the current one could be (an order tie breaker)
         self.previous_record_tracks: tuple[CollectionTrack, ...] = ()
@@ -193,6 +195,20 @@ class RecordPart(Part):
             if self.shown_in_silence is not None:
                 self.shown_in_silence = None
                 self.play.withdraw_shown_track("the side ended")
+
+    def full_collection_silence(self) -> float:
+        """
+        Return how long the current silence must last for a full garbage collection (quiet_gc.py).
+
+        Short after the side's last track (the side has ended), the side's end while a record plays
+        (a gap of 12-25 s within a side would get the pause at the next track's start), the
+        withdraw time without a record.
+        """
+        if self.side_end_epoch == self.record_epoch and self.engine.passage is None:
+            return rules.FULL_GC_AFTER_LAST_TRACK_SECONDS
+        if self.previous_record_tracks or self.next_prediction is not None:
+            return rules.RECORD_SIDE_END_SILENCE_SECONDS
+        return rules.WITHDRAW_AFTER_SILENCE_SECONDS
 
     def show_waiting_prediction(self) -> bool:
         """
@@ -690,7 +706,7 @@ class RecordPart(Part):
         if records is None:
             return
         try:
-            following = await self._following(records, tracks, ended, source_id)
+            following = await self._following(records, tracks, ended, source_id, epoch)
             shown = None if following is None else await records.for_display(following)
             if following is not None and shown is None:
                 self.logger.info(
@@ -728,6 +744,7 @@ class RecordPart(Part):
         tracks: tuple[CollectionTrack, ...],
         ended: tuple[float, tuple[float, bool] | None] | None,
         source_id: str,
+        epoch: int,
     ) -> CollectionTrack | None:
         """Return the one track that follows these on the record, or None (logged why)."""
         fitting = list(tracks)
@@ -746,6 +763,8 @@ class RecordPart(Part):
         following = [await self._next_music(records, track) for track in fitting]
         nexts = [track for track in following if track is not None]
         if len(nexts) < len(following):
+            if epoch == self.record_epoch:
+                self.side_end_epoch = epoch  # the side's end: a long silence follows
             self.logger.info(
                 "RECORD CONTEXT: %s %s was the last track of the side: the next side waits "
                 "for a recognition (passage %s)",
