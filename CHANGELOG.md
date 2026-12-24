@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.5 (unreleased)
+## 0.2.5 (2026-12-24)
 
 **No more dropouts at track changes on lighter hardware.** To keep Python's memory clean-up out of the music, Vinyl
 Recognizer ran a full clean-up in every silence between tracks. On a Home Assistant Blue that takes about 0.3 s, but
