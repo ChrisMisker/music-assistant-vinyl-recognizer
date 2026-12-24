@@ -48,6 +48,26 @@ switching to the USB setup above.
 - A turntable **without a built-in preamp** needs a phono preamp in between.
 - Per the vendor, while the line-in streams the device itself outputs audio only optically.
 
+### A Raspberry Pi with a sound card: sendspin-cli
+
+[sendspin-cli](https://github.com/Sendspin/sendspin-cpp-cli#installation) turns a Raspberry Pi (or any Linux
+computer, an Apple-silicon Mac or a Windows PC) into a Sendspin player, and with `--input` also into a Sendspin
+**source**: it streams a sound card's input to Music Assistant. That gives you more choice than an ESP32: any USB
+sound card or audio interface with a line input (or a phono input, or a USB turntable itself) that Linux supports,
+and the same Pi can play music in that room too.
+
+- **Install** on Raspberry Pi OS with the project's guided installer (it shows every command that needs root and
+  asks first):
+  `curl -fsSL https://raw.githubusercontent.com/Sendspin/sendspin-cpp-cli/main/scripts/get_started_linux.sh | bash`
+  (or download the `.deb` from its releases). Prefer to read a script before running it: download it, read it, then
+  run it, as its README shows.
+- **The input:** `sendspin-cli -l` lists the sound devices; start the player with `--input hw:1,0` (your card) or
+  `--input default`. It captures at 48 kHz, stereo, 16-bit where the card supports it. See the project's README for
+  the config file and the systemd service.
+- **Pairing:** Music Assistant has to pair with the player once; on Home Assistant OS,
+  `--pairing-token-endpoint 172.30.32.1:8930` lets Music Assistant pair by itself (see the project's README).
+- The same tips apply as below: line level (a phono preamp for a turntable without one) and no clipping.
+
 ### A computer with a line-in: VBAN
 
 A computer with an audio input (or a USB audio interface) can send that input to Music Assistant

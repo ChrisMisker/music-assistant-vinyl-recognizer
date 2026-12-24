@@ -32,6 +32,8 @@ and runs lighter on small hardware.
   an HA Green, now about a millisecond. Comparing names against a record's tracklist moved off Music Assistant's
   event loop, and the full memory clean-up now waits until a side has really ended, so a quiet intro mid-side never
   gets it.
+- **Hardware guide:** a Raspberry Pi (or another computer) with a sound card can be your turntable's line-in, with
+  sendspin-cli as a Sendspin source. See [Hardware](docs/hardware.md).
 - Under the hood the recognition engine is organized per question (where a song starts and ends, which song, its
   timing, the record, what is shown, what is learned, what is asked). Nothing to set up.
 - **What is sent and stored.** With Shazam: one more request for a newly named song that no record backs (two when

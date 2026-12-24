@@ -127,7 +127,8 @@ now and then). After that, tracks are recognized locally, often within 8 seconds
 - **Music Assistant 2.11 or later** (until 2.11.0 is out: the 2.11 beta or Nightly).
 - A **live audio source that allows audio analysis**, for example the line-in of a *Sendspin*
   device or *VBAN Receiver*. Hardware suggestions (a USB turntable on an ESP32-S3, the Apollo
-  CAST PRO-1, VBAN from a computer): [Hardware](docs/hardware.md).
+  CAST PRO-1, a Raspberry Pi with a sound card running sendspin-cli, VBAN from a computer):
+  [Hardware](docs/hardware.md).
 - Internet access from the Music Assistant server for new music (Shazam, Apple's catalogue for
   track lengths, MusicBrainz to guess records; AudD and Discogs if you use them).
 - Optional: an **AudD API token** ([AudD](docs/audd.md)), a **Discogs personal access token**
