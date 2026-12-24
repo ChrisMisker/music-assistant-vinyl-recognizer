@@ -242,7 +242,8 @@ What is **sent**, and to whom:
   Shazam fingerprint before it is learned (two when the answers disagree). Not with AudD.
 - Known tracks are recognized locally and **not sent anywhere**. A known track whose length or
   position in the song isn't stored yet is sampled once to learn it (sent to Shazam, or to AudD
-  as above).
+  as above). So is a track that plays on past its known length: the service is asked whether it still plays (usually
+  once).
 - **No telemetry.** Nothing else is sent.
 
 What is **stored**, only on your Music Assistant server (in the provider's data folder):

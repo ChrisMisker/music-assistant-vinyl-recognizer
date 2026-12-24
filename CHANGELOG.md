@@ -39,7 +39,9 @@ and runs lighter on small hardware.
 - **What is sent and stored.** With Shazam: one more request for a newly named song that no record backs (two when
   the answers disagree), and one more when an answer contradicts your record (with AudD only the latter, AudD calls
   stay spared). A new session that starts within 20 s of the previous one counts as after a short silence, so a song
-  start the service reports far before it is checked once more (one request). Opening *Probable records* reads those
+  start the service reports far before it is checked once more (one request). A song that is recognized while it
+  already plays longer than its known length is checked until the service confirms it still plays (usually one
+  request; it may be another edit, or the wrong name). Opening *Probable records* reads those
   records from Discogs (at most 10 at a time, like *Played*); saving an older guess reads it again from Discogs or
   MusicBrainz. Stored: for a play on a guessed record, that record's web page and artist (in the play's details).
   The log has a few new lines (an answer held or asked again, the record of the previous session in context).
