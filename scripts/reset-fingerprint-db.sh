@@ -16,7 +16,7 @@ DB_DIR="$MA_DATA_DIR/$PACKAGE"
 
 log "Container: $MA_CONTAINER"
 log "Fingerprint DB files in $DB_DIR:"
-FILES="$(remote "$DOCKER exec '$MA_CONTAINER' sh -c 'ls -la $DB_DIR/fingerprint*.sqlite3* 2>/dev/null'" || true)"
+FILES="$(remote "$DOCKER exec '$MA_CONTAINER' sh -c 'ls -la $DB_DIR/fingerprint*.sqlite3* 2>/dev/null'" </dev/null || true)"
 if [[ -z "$FILES" ]]; then
   log "No fingerprint database found; nothing to do."
   exit 0
