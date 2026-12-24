@@ -578,15 +578,65 @@ async function showTracks() {
   }
   const search = el("input", { type: "search", placeholder: "Search artist or title" });
   const list = el("div");
-  main.append(el("div", { class: "searchbar" }, search), list);
+  // grouped by record (discussion #4): a header per record, its tracks folded away
+  const chips = el("div", { class: "chips" });
+  const drawChips = () => chips.replaceChildren(...[["record", "By record"], ["all", "All tracks"]]
+    .map(([value, label]) => el("button", { class: value === tracksView ? "on" : "",
+      onclick: () => { tracksView = value; drawChips(); render(); } }, label)));
+  drawChips();
+  main.append(el("div", { class: "searchbar" }, chips, search), list);
   const render = () => {
     const q = search.value.trim().toLowerCase();
-    list.replaceChildren(...data.tracks
-      .filter((t) => !q || `${t.artist} ${t.title}`.toLowerCase().includes(q))
-      .map(trackRow));
+    const found = data.tracks.filter((t) => !q || `${t.artist} ${t.title}`.toLowerCase().includes(q));
+    if (tracksView === "all") { list.replaceChildren(...found.map(trackRow)); return; }
+    list.replaceChildren(...trackGroups(found).map((group) => groupRow(group, Boolean(q))));
   };
   search.addEventListener("input", render);
   render();
+}
+
+let tracksView = "record";
+const openGroups = new Set();  // the records unfolded, kept while the tab is open
+
+// the record a learned track belongs to: its (first) record, else the service's album
+function trackGroups(tracks) {
+  const groups = new Map();
+  for (const track of tracks) {
+    const record = (track.records || [])[0];
+    const key = record ? `r${record.release_id}` : track.album ? `a${track.album.toLowerCase()}` : "none";
+    if (!groups.has(key)) {
+      groups.set(key, { key, title: record ? record.title : track.album || "Not on a record",
+        cover: record ? record.cover_url : track.artwork, onRecord: Boolean(record), tracks: [] });
+    }
+    groups.get(key).tracks.push(track);
+  }
+  const ordered = [...groups.values()].filter((g) => g.key !== "none");
+  if (groups.has("none")) ordered.push(groups.get("none"));
+  for (const group of ordered) {
+    if (group.onRecord) {
+      const position = (t) => ((t.records || [])[0] || {}).position || "";
+      group.tracks.sort((a, b) => position(a).localeCompare(position(b), undefined, { numeric: true }));
+    }
+  }
+  return ordered;
+}
+
+function groupRow(group, searching) {
+  const body = el("div", { class: "tracks" });
+  const draw = () => body.replaceChildren(
+    ...(searching || openGroups.has(group.key) ? group.tracks.map(trackRow) : []));
+  const count = group.tracks.length === 1 ? "1 learned track" : `${group.tracks.length} learned tracks`;
+  const header = el("div", { class: "row", style: "cursor: pointer",
+    onclick: () => {
+      if (openGroups.has(group.key)) openGroups.delete(group.key); else openGroups.add(group.key);
+      draw();
+    } },
+    cover(group.cover),
+    el("div", { class: "grow" },
+      el("div", { class: "name" }, group.title),
+      el("div", { class: "meta" }, group.onRecord ? count : `${count} · the service's album`)));
+  draw();
+  return el("div", {}, header, body);
 }
 
 function trackRow(track) {
