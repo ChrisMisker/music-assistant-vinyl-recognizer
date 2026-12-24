@@ -1,63 +1,125 @@
-"""Tests for running the full garbage collection in a silence (MA-independent)."""
+"""Tests for running the garbage collection in a silence (MA-independent)."""
 
 from __future__ import annotations
 
 import gc
+from collections.abc import Iterator
 
-from vinyl_recognizer.quiet_gc import QuietCollector
+import pytest
+
+from vinyl_recognizer.quiet_gc import FULL, LIGHT, QuietCollector, tracked_objects
+
+FULL_SILENCE = 12.0  # the provider passes the engine's WITHDRAW_AFTER_SILENCE_SECONDS
 
 
-def test_collects_only_when_quiet_and_not_too_often() -> None:
-    collector = QuietCollector(min_interval=120.0)
-    assert not collector.due(quiet=False, now=1000.0)  # a source is in the music
-    assert collector.due(quiet=True, now=1000.0)
-    collector.collect(now=1000.0)
-    assert not collector.due(quiet=True, now=1060.0)  # too soon after the last one
-    assert collector.due(quiet=True, now=1120.0)
+@pytest.fixture(autouse=True)
+def _thawed() -> Iterator[None]:
+    """Never leave the pytest process frozen for later tests."""
+    yield
+    gc.unfreeze()
+
+
+def _holding() -> QuietCollector:
+    collector = QuietCollector(full_silence_seconds=FULL_SILENCE, min_interval=120.0)
+    collector.hold()  # a session runs
+    return collector
+
+
+def test_a_short_gap_gets_a_light_collection() -> None:
+    collector = _holding()
+    assert collector.choose(2.0, quiet=True, now=1000.0) is None  # not yet a gap of 3 s
+    assert collector.choose(3.0, quiet=True, now=1000.0) == LIGHT
+    assert collector.choose(5.0, quiet=True, done=LIGHT, now=1000.0) is None  # once per silence
+
+
+def test_a_long_silence_gets_the_full_collection_at_most_every_two_minutes() -> None:
+    collector = _holding()
+    assert collector.choose(12.0, quiet=True, done=LIGHT, now=1000.0) == FULL
     collector.running = True
-    assert not collector.due(quiet=True, now=2000.0)  # one at a time
+    collector.collect(FULL, now=1000.0)
+    collector.collected()
+    assert collector.choose(30.0, quiet=True, done=FULL, now=1001.0) is None  # done in this one
+    # the next silence: too soon for another full one, so a light one
+    assert collector.choose(12.0, quiet=True, now=1060.0) == LIGHT
+    assert collector.choose(12.0, quiet=True, done=LIGHT, now=1060.0) is None
+    assert collector.choose(12.0, quiet=True, done=LIGHT, now=1120.0) == FULL
+
+
+def test_no_collection_in_the_music_or_while_one_runs() -> None:
+    collector = _holding()
+    assert collector.choose(30.0, quiet=False, now=1000.0) is None  # a passage is open
+    collector.running = True
+    assert collector.choose(30.0, quiet=True, now=1000.0) is None  # one at a time
+
+
+def test_a_session_end_gets_the_full_collection_only_in_a_long_silence() -> None:
+    collector = _holding()
+    collector.release()  # the last session ended: the heap is thawed
+    # a player switch or a reconnect in the music: nothing (the next session starts at once)
+    assert collector.choose(0.0, quiet=True, at_session_end=True, now=1000.0) is None
+    # in a short gap: nothing either (a light one would walk the thawed heap whole)
+    assert collector.choose(4.0, quiet=True, at_session_end=True, now=1000.0) is None
+    assert collector.choose(12.0, quiet=True, at_session_end=True, now=1000.0) == FULL
+    assert collector.choose(12.0, quiet=True, done=FULL, at_session_end=True, now=1200.0) is None
+
+
+def test_no_light_collection_without_a_session() -> None:
+    collector = QuietCollector(full_silence_seconds=FULL_SILENCE)
+    assert collector.choose(5.0, quiet=True, now=1000.0) is None  # not holding: heap thawed
+
+
+def test_a_light_collection_keeps_the_heap_frozen() -> None:
+    collector = _holding()
+    frozen = gc.get_freeze_count()
+    assert frozen > 0
+    keep = [[i] for i in range(1000)]  # made after the freeze
+    collector.running = True
+    collector.collect(LIGHT)
+    assert gc.get_freeze_count() == frozen  # the frozen heap was not thawed or walked
+    collector.collected()
+    assert gc.get_freeze_count() >= frozen + len(keep)  # and the new objects are frozen too
+    assert not collector.running
+
+
+def test_a_full_collection_thaws_and_freezes_again() -> None:
+    collector = _holding()
+    collector.running = True
+    collector.collect(FULL)  # walks everything, thawed
+    assert gc.get_freeze_count() == 0
+    collector.collected()  # and freezes again afterwards
+    assert gc.get_freeze_count() > 0
+    collector.release()  # the last session ended: the normal collector again
+    assert gc.get_freeze_count() == 0
+
+
+def test_hold_and_release_wait_for_a_collection_in_flight() -> None:
+    collector = QuietCollector(full_silence_seconds=FULL_SILENCE, min_interval=0.0)
+    collector.running = True  # a collection runs in a worker thread
+    collector.hold()
+    assert gc.get_freeze_count() == 0  # not frozen under it
+    collector.collected()
+    assert gc.get_freeze_count() > 0  # frozen once it is done
+    collector.running = True
+    collector.collect(FULL)
+    collector.release()  # thawing under it is left to it
+    collector.collected()
+    assert gc.get_freeze_count() == 0
+
+
+def test_the_last_session_ending_during_a_light_collection_thaws_the_heap() -> None:
+    collector = _holding()
+    collector.running = True
+    collector.collect(LIGHT)  # the heap stays frozen while it runs
+    collector.release()  # the session ends under it
+    assert gc.get_freeze_count() > 0
+    collector.collected()
+    assert gc.get_freeze_count() == 0  # not left frozen without a session
 
 
 def test_tracked_objects_counts_the_process_heap() -> None:
-    from vinyl_recognizer.quiet_gc import tracked_objects  # noqa: PLC0415
-
     gc.collect()  # garbage from earlier tests would vanish in between
     before = tracked_objects()
     keep = [[i] for i in range(5000)]  # lists are tracked
     gc.collect()
     assert tracked_objects() >= before + 5000
     assert keep
-
-
-def test_the_heap_stays_frozen_while_a_session_runs() -> None:
-    collector = QuietCollector(min_interval=0.0)
-    try:
-        collector.hold()  # a session started: Python's own collections skip what exists now
-        assert gc.get_freeze_count() > 0
-        collector.running = True
-        collector.collect()  # the quiet collection walks everything, thawed
-        assert gc.get_freeze_count() == 0
-        collector.collected()  # and freezes again afterwards
-        assert gc.get_freeze_count() > 0
-        assert not collector.running
-        collector.release()  # the last session ended: the normal collector again
-        assert gc.get_freeze_count() == 0
-    finally:
-        gc.unfreeze()
-
-
-def test_hold_and_release_wait_for_a_collection_in_flight() -> None:
-    collector = QuietCollector(min_interval=0.0)
-    try:
-        collector.running = True  # a quiet collection runs in a worker thread
-        collector.hold()
-        assert gc.get_freeze_count() == 0  # not frozen under it
-        collector.collected()
-        assert gc.get_freeze_count() > 0  # frozen once it is done
-        collector.running = True
-        collector.collect()
-        collector.release()  # thawing under it is left to it
-        collector.collected()
-        assert gc.get_freeze_count() == 0
-    finally:
-        gc.unfreeze()
