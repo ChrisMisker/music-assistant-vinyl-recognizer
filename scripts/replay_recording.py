@@ -250,6 +250,14 @@ def _empty_collection(db: FingerprintDatabase) -> None:
         conn.execute("DELETE FROM discogs_state")
 
 
+def _remove_releases(db: FingerprintDatabase, release_ids: tuple[int, ...]) -> None:
+    """Take records out of the collection: as if they were never added to Discogs."""
+    with db.transaction() as conn:
+        for release_id in release_ids:
+            conn.execute("DELETE FROM discogs_tracks WHERE release_id=?", (release_id,))
+            conn.execute("DELETE FROM discogs_releases WHERE release_id=?", (release_id,))
+
+
 async def _replay(  # noqa: PLR0913 - the replay's whole setup
     files: list[Path],
     db: FingerprintDatabase,
@@ -258,6 +266,7 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     options: dict[str, Any],
     *,
     collection: Path | None = None,
+    without: tuple[int, ...] = (),
     service: Any = None,
     previous: tuple[Handover, datetime] | None = None,
     guess: tuple[Any, Any] | None = None,
@@ -267,7 +276,10 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     current: dict[str, RecognitionEngine] = {}
     guesser = guess[0] if guess is not None else None
     if collection is not None or guesser is not None:
-        options = {**options, **await _record_options(db, collection, guesser, current)}
+        options = {
+            **options,
+            **await _record_options(db, collection, guesser, current, without),
+        }
     rate, channels = _segment_format(files[0])
     fmt = PcmFormat(rate, channels, 2, "s16le")
     start = datetime.strptime(files[0].name[:15], "%Y%m%d-%H%M%S")  # noqa: DTZ007
@@ -324,6 +336,7 @@ async def _record_options(
     collection: Path | None,
     guesser: Any,
     current: dict[str, RecognitionEngine],
+    without: tuple[int, ...] = (),
 ) -> dict[str, Any]:
     """Return the engine options of the record context: a collection and/or guessed records."""
     if collection is None:
@@ -331,6 +344,8 @@ async def _record_options(
         store = CollectionStore(db)
     else:
         store = await asyncio.to_thread(load_collection, db, collection)
+    if without:
+        await asyncio.to_thread(_remove_releases, db, without)
     if guesser is not None:
         # a guess looks the playing passage up again, as the provider's _records_changed
         guesser._on_ready = lambda: current["engine"].records_changed()  # noqa: PLW0108, SLF001
@@ -477,6 +492,15 @@ def _parse_args() -> argparse.Namespace:
         "tracks: [[position, artist, title, duration]]}} (never asks Discogs)",
     )
     parser.add_argument(
+        "--without-release",
+        type=int,
+        action="append",
+        default=[],
+        metavar="ID",
+        help="take this Discogs release out of the collection (repeatable): a record played "
+        "but not in Discogs; the play history still knows it",
+    )
+    parser.add_argument(
         "--guess",
         action="store_true",
         help="record context as without Discogs: guess the records from MusicBrainz searches "
@@ -592,6 +616,7 @@ def main() -> None:
                     oracle,
                     options,
                     collection=args.collection,
+                    without=tuple(args.without_release),
                     service=service,
                     previous=previous,
                     guess=guess,

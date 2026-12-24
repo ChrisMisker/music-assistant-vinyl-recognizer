@@ -590,6 +590,15 @@ def _parse_args() -> argparse.Namespace:
         "folder); at most 2 jobs, so Shazam is asked gently",
     )
     parser.add_argument(
+        "--without-release",
+        type=int,
+        action="append",
+        default=[],
+        metavar="ID",
+        help="take this Discogs release out of the collection (replay_recording.py "
+        "--without-release; repeatable); tagged '-without<ID>'",
+    )
+    parser.add_argument(
         "--guess",
         action="store_true",
         help="guess records from MusicBrainz searches, as without Discogs (replay_recording.py "
@@ -627,12 +636,14 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
         tag += f"-{args.service}"
     if args.guess:
         tag += "-guess"
+    tag += "".join(f"-without{release}" for release in args.without_release)
     base_tag = tag  # runs of the same kind without rules switched off: the default baseline
     if args.off:
         tag += "-off-" + "-".join(args.off)
     extra = (
         *(("--service", args.service) if args.service else ()),
         *(("--guess",) if args.guess else ()),
+        *(arg for release in args.without_release for arg in ("--without-release", str(release))),
         *(arg for rule in args.off for arg in ("--off", rule)),
     )
     return tag, base_tag, extra
