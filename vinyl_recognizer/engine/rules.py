@@ -139,7 +139,10 @@ MAX_TITLE_CHECKS_PER_PASSAGE = 1
 MAX_UNANSWERED_TITLE_CHECKS = 3
 # A second opinion (a free service's name the record does not back, Song.ask_second_opinion) that
 # names another song asks once more; this many answers against it keep the name unlearned for the
-# play (2026-12-24 case library: the tie-breaker kept The Ronettes' Sleigh Ride against a cover).
+# play (2026-12-24 case library: the tie-breaker kept The Ronettes' Sleigh Ride against a cover),
+# or, when they name the same track of the record playing, replace it with that track (2026-12-24:
+# Freemasons for S&G's For Emily, The War on Drugs for the Bee Gees, Coldplay's O for Always In My
+# Head; the Discogs tracklist is the truth, a service's lone name is not).
 SECOND_OPINION_ANSWERS_AGAINST = 2
 # The same far timecode is also a real needle drop (Olivia Dean, 2026-11-24: needle at 2:09, AudD
 # right, but the next track played 2.5 min under the old name because no gap came). So AudD is

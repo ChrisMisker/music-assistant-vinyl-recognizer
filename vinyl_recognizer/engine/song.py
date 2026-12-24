@@ -13,8 +13,9 @@ identify then makes it the passage's song: timing from the Timeline part, the re
 Play part, the record from the Record part.
 
 Doubt: a name that came with an implausible position is checked once more (check_title); so is,
-with a free service, a service's name the record does not back (ask_second_opinion: another song
-then only keeps the doubt, it never renames). No answer keeps the doubt and asks again a few times
+with a free service, a service's name the record does not back (ask_second_opinion: the record
+playing decides what another answer means: its same track agrees, two answers for another of its
+tracks rename, any other song only keeps the doubt). No answer keeps the doubt and asks again a few times
 (_title_check_unanswered); until it is settled the early windows are not learned
 (_end_title_doubt).
 
@@ -596,10 +597,10 @@ class SongPart(Part):
                 self.play.reshow(passage, passage.metadata)
             return
         if passage.second_opinion:
-            self._second_opinion_against(passage, hit, old_metadata)
+            await self._second_opinion_against(passage, hit, old_metadata, window_end)
             return
-        start = self.timeline.start_from_timecode(passage, window_end, hit_timecode(hit))
-        if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:
+        start = self._plausible_start(passage, hit, window_end)
+        if start is None:
             self.logger.info(
                 "AudD now names it %s, but not at a plausible position either: keeping %s "
                 "(passage %s)",
@@ -609,6 +610,26 @@ class SongPart(Part):
             )
             await self._end_title_doubt(passage)
             return
+        await self._rename(passage, old_id, old_metadata, hit, start)
+
+    def _plausible_start(
+        self, passage: Passage, hit: dict[str, Any], window_end: float
+    ) -> float | None:
+        """Return the song start an answer's timecode gives, or None when it is implausible."""
+        start = self.timeline.start_from_timecode(passage, window_end, hit_timecode(hit))
+        if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:
+            return None
+        return start
+
+    async def _rename(
+        self,
+        passage: Passage,
+        old_id: int,
+        old_metadata: dict[str, Any],
+        hit: dict[str, Any],
+        start: float,
+    ) -> None:
+        """Make a check's answer the passage's song: its learned windows move along."""
         if (named := await self.adopt_named_song(passage, old_id, hit)) is None:
             return
         new_id, metadata = named
@@ -696,12 +717,38 @@ class SongPart(Part):
         passage.title_checks_left = 0
         passage.title_doubted = False
 
-    def _second_opinion_against(
-        self, passage: Passage, hit: dict[str, Any], metadata: dict[str, Any]
+    async def _second_opinion_against(
+        self, passage: Passage, hit: dict[str, Any], metadata: dict[str, Any], window_end: float
     ) -> None:
-        """Another song in the second opinion: ask once more; two such answers keep the doubt."""
+        """
+        Another name in the second opinion: the record playing decides what it means.
+
+        The same track of the record playing under another name (a cover act, a karaoke edition of
+        a compilation track) agrees. Otherwise ask once more; a second answer for the same track of
+        the record playing replaces the name with it, any other keeps the doubt for the play.
+        """
+        named = await self.record.on_playing_record(hit)
+        if not self.is_current(passage) or passage.metadata is not metadata:
+            return
+        if named is not None and any(
+            (track.release_id, track.track_index) == (named.release_id, named.track_index)
+            for track in passage.record_tracks
+        ):
+            self.logger.info(
+                "AudD names it %s: %s %s on %s, as %s is: agreed (passage %s)",
+                describe(hit),
+                named.position,
+                named.title,
+                named.release_title,
+                describe(metadata),
+                passage.short_id,
+            )
+            await self._end_title_doubt(passage)
+            return
         passage.second_opinion_against += 1
+        first = passage.second_opinion_other
         if passage.second_opinion_against < rules.SECOND_OPINION_ANSWERS_AGAINST:
+            passage.second_opinion_other = hit
             passage.title_checks_left = 1
             self.logger.info(
                 "AudD names it %s, not %s: asking once more, not learned meanwhile (passage %s)",
@@ -709,6 +756,24 @@ class SongPart(Part):
                 describe(metadata),
                 passage.short_id,
             )
+            return
+        if (
+            named is not None
+            and first is not None
+            and same_song(first, hit)
+            and passage.track_id is not None
+            and (start := self._plausible_start(passage, hit, window_end)) is not None
+        ):
+            self.logger.info(
+                "AudD names it %s again, %s %s on %s playing: not %s (passage %s)",
+                describe(hit),
+                named.position,
+                named.title,
+                named.release_title,
+                describe(metadata),
+                passage.short_id,
+            )
+            await self._rename(passage, passage.track_id, metadata, hit, start)
             return
         self.logger.info(
             "AudD names it %s, not %s, again: %s stays shown but is not learned (passage %s)",

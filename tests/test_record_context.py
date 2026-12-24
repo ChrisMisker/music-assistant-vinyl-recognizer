@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.conftest import Harness, metadata_for
+from tests.conftest import PLAYING, Harness, metadata_for
 from vinyl_recognizer.collection import (
     CollectionStore,
     CollectionTrack,
@@ -1113,3 +1113,58 @@ async def test_a_silent_stretch_on_the_tracklist_is_not_predicted(make_harness: 
     await h.quiet(GAP)
     await h.play(3, 1)
     assert _titles(h)[-1] == ("Song 3", True)
+
+
+async def test_another_act_for_the_same_track_of_the_record_agrees(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # I Write The Songs: Shazam named Paco, then a karaoke edition; Discogs: C1 David Johnson
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        durations={1: 60.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+        audd_script=[PLAYING, {**metadata_for(1), "artist": "Karaoke Act"}],
+    )
+    await h.play(1, 55)
+    passage = h.engine.passage
+    assert passage.second_opinion
+    assert not passage.title_doubted
+    assert any(p == passage.id for _, p in h.references())
+    assert any("as Artist 1 - Song 1 is: agreed" in m for m in _messages(caplog))
+
+
+async def test_two_answers_for_another_track_of_the_record_playing_rename(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Freemasons' Discopolis for S&G's For Emily: Discogs has For Emily, the services' lone
+    # first name is not on the record
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(SIDE_END)
+    later = {**metadata_for(4), "audd_timecode": "00:40", "duration_seconds": 50.0}
+    h.audd_script = [metadata_for(8), later, later]
+    await h.play(4, 90)
+    passage = h.engine.passage
+    assert passage.metadata["title"] == "Song 4"
+    assert h.published[-1]["title"] == "Song 4"
+    assert any("again, B1 Song 4 on The Record playing" in m for m in _messages(caplog))
+
+
+async def test_two_answers_for_a_song_on_no_record_keep_the_name_unlearned(
+    make_harness: Any,
+) -> None:
+    # Percy Sledge named Dice twice: Dice is on none of the records
+    h = make_harness(
+        durations={1: 60.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+        audd_script=[PLAYING, metadata_for(8), metadata_for(8)],
+    )
+    await h.play(1, 58)
+    passage = h.engine.passage
+    assert passage.metadata["title"] == "Song 1"
+    assert passage.title_doubted

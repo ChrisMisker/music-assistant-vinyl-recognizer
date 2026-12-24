@@ -352,6 +352,29 @@ class RecordPart(Part):
         )
         return True
 
+    async def on_playing_record(self, hit: dict[str, Any]) -> CollectionTrack | None:
+        """
+        Return the track of the record playing that a service answer names, or None.
+
+        The record playing is the one identified last (record_release); found as attach_record
+        finds a track, by name or else by a similar title on that record. A guessed record does
+        not count: it was found from the services' own names.
+        """
+        records, release = self.collection, self.record_release
+        if records is None or release is None:
+            return None
+        title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
+        found = [
+            track
+            for track in await records.in_collection(
+                str(hit.get("artist") or ""),
+                title,
+                float(length) if isinstance(length, int | float) and length > 0 else None,
+            )
+            if track.release_id == release
+        ] or await records.on_record(release, title)
+        return next((track for track in found if not track.guessed), None)
+
     async def spanned_prediction(
         self, passage: Passage, hit: dict[str, Any], window_end: float
     ) -> dict[str, Any]:

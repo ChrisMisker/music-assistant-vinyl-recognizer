@@ -54,9 +54,11 @@ class Passage:
     title_doubted: bool = False  # until a title check answers: windows kept, not learned
     title_checks_unanswered: int = 0
     # doubted because the record does not back a service's name (Song.ask_second_opinion): an
-    # answer naming another song keeps the doubt and asks once more; the name is never replaced
+    # answer naming another song keeps the doubt and asks once more; replaced only by a track of
+    # the record playing that two answers named
     second_opinion: bool = False
     second_opinion_against: int = 0  # answers that named another song
+    second_opinion_other: dict[str, Any] | None = None  # the first answer that named another song
     # the exact song start (passage time) of the play this passage continues without a gap: a
     # gap's length is measured from it, not from this part's own local position
     play_song_start_at: float | None = None
