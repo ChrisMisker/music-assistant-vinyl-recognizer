@@ -67,6 +67,7 @@ and the same Pi can play music in that room too.
 - **Pairing:** Music Assistant has to pair with the player once; on Home Assistant OS,
   `--pairing-token-endpoint 172.30.32.1:8930` lets Music Assistant pair by itself (see the project's README).
 - The same tips apply as below: line level (a phono preamp for a turntable without one) and no clipping.
+- Not tested by the developer.
 
 ### A computer with a line-in: VBAN
 
