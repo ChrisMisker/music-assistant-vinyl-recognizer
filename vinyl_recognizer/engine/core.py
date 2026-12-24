@@ -241,6 +241,7 @@ class RecognitionEngine:
                 self.play.shown_passage_id is not None
                 and self.segment.gap.in_gap
                 and self.segment.gap.silence_seconds >= rules.WITHDRAW_AFTER_SILENCE_SECONDS
+                and not self.record.show_waiting_prediction()  # the next track of the record
             ):
                 self.play.withdraw_shown_track(
                     f"{rules.WITHDRAW_AFTER_SILENCE_SECONDS:.0f}s of silence"

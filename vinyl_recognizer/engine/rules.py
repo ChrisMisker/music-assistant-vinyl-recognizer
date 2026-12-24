@@ -91,6 +91,9 @@ PLACEHOLDER = "placeholder"
 # gaps between tracks keep it, so the title does not flicker. 12 s (30 s until 0.12, user's choice
 # 2026-12-04): of 565 track changes within a side in the recordings, the silence lasted >= 12 s in
 # 6 % (Coldplay True Love -> Midnight ~23 s); those show the source for a few seconds instead.
+# With the next track of the record predicted, that track is shown instead (0.3, 2026-12-24: a
+# soft intro of 20 s+ counted as silence, Roger Whittaker's Dirty Old Town) until the music
+# resumes or RECORD_SIDE_END_SILENCE_SECONDS end the side (Record.show_waiting_prediction).
 WITHDRAW_AFTER_SILENCE_SECONDS = 12.0
 # A track recognized locally without a stored length gets one extra AudD request (from
 # AUDD_FIRST_ATTEMPT_SECONDS into the passage, at most this many per passage) just to learn its

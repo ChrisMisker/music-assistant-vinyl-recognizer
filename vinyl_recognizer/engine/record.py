@@ -116,6 +116,9 @@ class RecordPart(Part):
         # discarded; the prediction prepared during the current gap waits here
         self.record_epoch = 0
         self.next_prediction: CollectionTrack | None = None
+        # shown during a long silence instead of the placeholder (a quiet intro), until the side
+        # ends or the music resumes
+        self.shown_in_silence: CollectionTrack | None = None
         self.record_release: int | None = None  # the record identified last (a tie breaker)
         # the record tracks the passage before the current one could be (an order tie breaker)
         self.previous_record_tracks: tuple[CollectionTrack, ...] = ()
@@ -187,6 +190,37 @@ class RecordPart(Part):
                 self.next_prediction.title,
             )
             self.next_prediction = None
+            if self.shown_in_silence is not None:
+                self.shown_in_silence = None
+                self.play.withdraw_shown_track("the side ended")
+
+    def show_waiting_prediction(self) -> bool:
+        """
+        After WITHDRAW_AFTER_SILENCE_SECONDS: show the track predicted to follow, if any.
+
+        A soft intro can count as silence for 20 s or more (Roger Whittaker's Dirty Old Town):
+        the track that follows on the record is then a better guess than the source's
+        placeholder. Only shown: no passage, nothing on the Played page, nothing learned; the
+        music resuming applies the prediction as usual, the side's end withdraws it.
+        """
+        if (track := self.next_prediction) is None:
+            return False
+        report = self._display({"artist": track.artist, "title": track.title, "uri": None}, track)
+        report[rules.PREDICTED] = True
+        report["elapsed_seconds"] = 0.0
+        if (played := self.played_length(track)) is not None:
+            report["playback_duration_seconds"] = played
+        if self.play.show_between_passages(report):
+            self.shown_in_silence = track
+            self.logger.info(
+                "RECORD CONTEXT: %.0fs of silence: showing the next track %s %s - %s until the "
+                "music resumes or the side ends",
+                self.segment.gap.silence_seconds,
+                track.position,
+                report.get("artist"),
+                track.title,
+            )
+        return True
 
     async def check_prediction(
         self, passage: Passage, pcm: bytes, query: Fingerprints, window_end: float
@@ -535,6 +569,7 @@ class RecordPart(Part):
 
     def apply_waiting_prediction(self, passage: Passage) -> None:
         """Apply the prediction prepared during the gap to the passage that just opened."""
+        self.shown_in_silence = None
         if (prediction := self.next_prediction) is not None:
             self.next_prediction = None
             self.apply_prediction(passage, prediction)

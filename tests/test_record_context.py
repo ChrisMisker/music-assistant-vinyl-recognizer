@@ -22,6 +22,7 @@ from vinyl_recognizer.collection import (
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.engine import rules, same_audio_votes
 from vinyl_recognizer.engine.rules import PREDICTED
+from vinyl_recognizer.history import PlayRecord
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -184,9 +185,50 @@ async def test_after_the_side_ends_the_next_side_waits_for_a_recognition(
     h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
     await h.play(1, 60)
     await h.quiet(SIDE_END)
+    shown_before = len(h.published)
     await h.play(2, 30)
-    assert not any(predicted for _, predicted in _titles(h))
+    assert not any(predicted for _, predicted in _titles(h)[shown_before:])
     assert 2 in _songs_sent_to_audd(h)
+
+
+async def test_a_long_silence_shows_the_next_track_until_the_side_ends(
+    make_harness: Any,
+) -> None:
+    # a soft intro counts as silence: the next track of the record beats the placeholder
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(int(rules.WITHDRAW_AFTER_SILENCE_SECONDS))
+    assert _titles(h)[-1] == ("Song 2", True)
+    assert h.cleared == 0
+    await h.quiet(int(rules.RECORD_SIDE_END_SILENCE_SECONDS - rules.WITHDRAW_AFTER_SILENCE_SECONDS))
+    assert h.cleared == 1  # the side ended: the source's placeholder
+    await h.quiet(30)
+    assert h.cleared == 1
+    assert [p.title for p in h.plays if isinstance(p, PlayRecord)] == ["Song 1"]
+
+
+async def test_a_quiet_intro_shown_early_then_plays_as_the_predicted_track(
+    make_harness: Any,
+) -> None:
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 60)
+    await h.quiet(int(rules.WITHDRAW_AFTER_SILENCE_SECONDS) + 6)  # the soft intro
+    assert _titles(h)[-1] == ("Song 2", True)
+    await h.play(2, 40)
+    await h.quiet(GAP)
+    assert h.cleared == 0  # never the placeholder in between
+    assert [p.title for p in h.plays if isinstance(p, PlayRecord)] == ["Song 1", "Song 2"]
+    assert _songs_sent_to_audd(h) == {1}
+
+
+async def test_a_long_silence_without_a_prediction_shows_the_placeholder(
+    make_harness: Any,
+) -> None:
+    h = make_harness(audd_known={3}, durations={3: 30.0}, records=FakeRecords(RECORD))
+    await h.play(3, 30)  # the side's last track: nothing follows
+    await h.quiet(int(rules.WITHDRAW_AFTER_SILENCE_SECONDS))
+    assert h.cleared == 1
+    assert _titles(h)[-1] == ("Song 3", False)
 
 
 async def test_the_last_track_of_a_side_predicts_nothing(make_harness: Any) -> None:

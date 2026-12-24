@@ -378,6 +378,15 @@ class PlayPart(Part):
         if self.play_log is not None:
             self.play_log(PlayUpdate(passage_id, changes))
 
+    def show_between_passages(self, report: dict[str, Any]) -> bool:
+        """Report a track while no passage is open (a predicted one in a long silence)."""
+        self.shown_passage_id = None  # no passage of ours is shown: nothing to withdraw at 12 s
+        if self.publish(report):
+            return True
+        self.logger.info("Music Assistant declined our metadata; recognition stopped")
+        self.engine.stopped = True
+        return False
+
     def withdraw_shown_track(self, reason: str) -> None:
         """Report the source placeholder instead of the track shown so far."""
         self.shown_passage_id = None
