@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..history import MIN_UNKNOWN_SECONDS, PlayRecord, PlayUpdate
+from ..history import CUT_SHORT, MIN_UNKNOWN_SECONDS, PARTS, PlayRecord, PlayUpdate
 from . import rules
 from .base import Part
 from .names import describe, nonempty_text
@@ -321,12 +321,14 @@ class PlayPart(Part):
             return
         if (part_of := passage.continues) is not None and part_of[2] == passage.track_id:
             # a part of an earlier play: that entry grows (from its start to this part's end)
+            seconds = passage.started_wall + passage.seconds - part_of[1]
             self.play_log(
                 PlayUpdate(
                     part_of[0],
                     {
-                        "seconds": round(passage.started_wall + passage.seconds - part_of[1], 1),
-                        "parts": [passage.id],
+                        "seconds": round(seconds, 1),
+                        PARTS: [passage.id],
+                        CUT_SHORT: self.timeline.cut_short(passage, seconds),
                     },
                 )
             )
@@ -342,6 +344,7 @@ class PlayPart(Part):
             "service": self.service.service_name,
             "song_start_exact": passage.song_start_exact,
             "after_gap": passage.after_gap,
+            CUT_SHORT: passage.track_id is not None and self.timeline.cut_short(passage),
         }
         if passage.song_start_at is not None and passage.track_end_at is not None:
             details["length_seconds"] = round(passage.track_end_at - passage.song_start_at, 1)

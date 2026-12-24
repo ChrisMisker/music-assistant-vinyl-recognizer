@@ -867,6 +867,14 @@ class RecordPart(Part):
                     ):
                         candidates = on_record
                         break
+                else:
+                    if any(not from_play_history(r) for r in preferred):
+                        # a record plays (predicted, or in context): a side from the play
+                        # history is only the fallback without one. The name stays off any
+                        # record: it may be this record's track under another name, placed
+                        # afterwards (Roger Whittaker A6 "Early In The Morning" named "Early
+                        # One Morning", 2026-12-24: a needle drop's side predicted A5 in A7)
+                        candidates = [t for t in candidates if not t.from_history]
                 if not self.is_current(passage):
                     return
             candidates = await self._in_play_order(records, candidates, passage.short_id)

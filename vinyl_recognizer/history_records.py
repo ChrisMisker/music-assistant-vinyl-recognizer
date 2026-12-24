@@ -4,7 +4,8 @@ Records from the play history: the order a track was played in before.
 When a recognized track is on none of the user's records (no Discogs, or a record that is not in
 it) and on no guessed record either, the side it was played on last time becomes a record of its
 own: the plays of one source in a row, each recognized, at most HISTORY_RUN_GAP_SECONDS apart (a
-side change or a pause ends it). The engine's record context then predicts the next track from
+side change or a pause ends it), and none cut short before them (a needle lifted or moved:
+history.CUT_SHORT; 0.3, 2026-12-24). The engine's record context then predicts the next track from
 it exactly as from a guessed record (guess.py): CollectionTrack.guessed, so a prediction is
 confirmed by a recognition (a local hit, or a service check), never by its length alone, and
 nothing is renamed backwards from it. It is not a record: nothing of it is stored as a play's
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING
 
 from .collection import CollectionTrack, similar_title
 from .database import track_key
+from .history import CUT_SHORT
 
 if TYPE_CHECKING:
     from .database import FingerprintDatabase
@@ -65,11 +67,13 @@ class PlayedRecords:
                 return []
             rows = conn.execute(
                 "SELECT p.id, p.started_at, p.seconds, p.track_id, p.artist, p.title, p.album, "
-                "p.artwork, p.source, json_extract(t.metadata_json, ?) FROM plays p LEFT JOIN "
+                "p.artwork, p.source, json_extract(t.metadata_json, ?), "
+                "json_extract(p.details_json, ?) FROM plays p LEFT JOIN "
                 "tracks t ON t.id = p.track_id WHERE p.started_at BETWEEN ? AND ? "
                 "ORDER BY p.started_at",
                 (
                     "$.duration_seconds",  # the learned length (a measured one once adopted)
+                    f"$.{CUT_SHORT}",  # stopped before the song's end: the side ends after it
                     anchor[1] - HISTORY_WINDOW_SECONDS,
                     anchor[1] + HISTORY_WINDOW_SECONDS,
                 ),
@@ -130,6 +134,7 @@ Row = tuple[
     str | None,
     str | None,
     object,
+    object,
 ]
 
 
@@ -141,7 +146,8 @@ def _side(rows: list[Row], anchor_id: int) -> list[Row]:
     at = next(i for i, row in enumerate(same) if row[0] == anchor_id)
 
     def close(earlier: Row, later: Row) -> bool:
-        return later[1] - (earlier[1] + earlier[2]) <= HISTORY_RUN_GAP_SECONDS
+        # a play cut short (a needle lifted or moved) says nothing about what came next
+        return not earlier[10] and later[1] - (earlier[1] + earlier[2]) <= HISTORY_RUN_GAP_SECONDS
 
     first = at
     while first > 0 and same[first - 1][3] is not None and close(same[first - 1], same[first]):

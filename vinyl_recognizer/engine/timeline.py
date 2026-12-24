@@ -507,6 +507,27 @@ class TimelinePart(Part):
         else:
             self.logger.info("Track %d: observed length %.0fs noted", track_id, seconds)
 
+    def cut_short(self, passage: Passage, seconds: float | None = None) -> bool:
+        """
+        Return whether a closed play clearly stopped before its song's end (a needle lifted).
+
+        Judged as the record context judges a play (RecordPart.played_its_length): against the
+        expected end, a measured length may end RECORD_LENGTH_TOLERANCE_SECONDS early, any other
+        RECORD_NOMINAL_EARLY_SECONDS; without a start and a length, a play (seconds: of all its
+        parts) shorter than NEIGHBOUR_MIN_SECONDS is a fragment. The play history's sides do not
+        run on past such a play (history_records; Roger Whittaker, 2026-12-24: a 13 s needle drop
+        in A6 right before A5 made A5 "the next track" of A6).
+        """
+        if passage.song_start_at is not None and passage.track_end_at is not None:
+            early = (
+                rules.RECORD_LENGTH_TOLERANCE_SECONDS
+                if length_measured(passage.metadata)
+                else rules.RECORD_NOMINAL_EARLY_SECONDS
+            )
+            return passage.seconds < passage.track_end_at - early
+        played = passage.seconds if seconds is None else seconds
+        return played < rules.NEIGHBOUR_MIN_SECONDS
+
     def end_at(self, passage: Passage, seconds: float) -> None:
         """Let the play end at seconds (passage time): the gapless guard ends it there."""
         passage.track_end_at = seconds

@@ -92,6 +92,9 @@ _UPDATABLE = frozenset(
 # details_json["parts"]: the passages that continued this play after a quiet moment (engine
 # REJOIN_*); a PlayUpdate with "parts" adds to the list, and forgetting the play forgets them too
 PARTS = "parts"
+# details_json["cut_short"]: the play clearly stopped before its song's end (engine
+# TimelinePart.cut_short: a needle lifted or moved); a side of the play history ends after it
+CUT_SHORT = "cut_short"
 
 
 class HistoryStore:
@@ -118,13 +121,16 @@ class HistoryStore:
         changes = {k: v for k, v in update.changes.items() if k in _UPDATABLE}
         parts = [str(p) for p in update.changes.get(PARTS) or []]
         with self._db.transaction() as db:
-            if parts and (
+            if (parts or CUT_SHORT in update.changes) and (
                 row := db.execute(
                     "SELECT details_json FROM plays WHERE passage_id=?", (update.passage_id,)
                 ).fetchone()
             ):
                 details = json.loads(row[0] or "{}")
-                details[PARTS] = [*details.get(PARTS, []), *parts]
+                if parts:
+                    details[PARTS] = [*details.get(PARTS, []), *parts]
+                if CUT_SHORT in update.changes:
+                    details[CUT_SHORT] = bool(update.changes[CUT_SHORT])
                 changes["details_json"] = json.dumps(details, ensure_ascii=False)
             if not changes:
                 return

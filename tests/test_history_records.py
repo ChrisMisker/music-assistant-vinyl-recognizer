@@ -10,7 +10,7 @@ from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.discogs import CollectionItem, DiscogsRelease, DiscogsTrack
 from vinyl_recognizer.engine.record import RecordPart
 from vinyl_recognizer.engine.rules import PREDICTED
-from vinyl_recognizer.history import HistoryStore, PlayRecord
+from vinyl_recognizer.history import CUT_SHORT, HistoryStore, PlayRecord, PlayUpdate
 from vinyl_recognizer.history_records import HISTORY_RUN_GAP_SECONDS, PlayedRecords
 
 if TYPE_CHECKING:
@@ -29,11 +29,12 @@ def _played(
     seconds: float = 60.0,
     source: str | None = None,
     album: str | None = "Some Album",
+    cut_short: frozenset[int] = frozenset(),
 ) -> float:
     """Store plays of these songs in a row (None: an unrecognized passage); return the end."""
     history = HistoryStore(db)
     at = start
-    for song in songs:
+    for index, song in enumerate(songs):
         track_id = db.upsert_track(metadata_for(song)) if song is not None else None
         history.add(
             PlayRecord(
@@ -45,6 +46,7 @@ def _played(
                 title=f"Song {song}" if song is not None else None,
                 album=album,
                 source=source,
+                details={CUT_SHORT: index in cut_short},
             )
         )
         at += seconds + gap
@@ -93,6 +95,31 @@ def test_a_pause_another_source_or_an_unknown_track_ends_the_side(tmp_path: Path
     assert played.find("Artist 3", "Song 3") == []  # alone on its side: nothing to predict
     assert played.find("Artist 5", "Song 5") == []  # after an unknown track
     assert played.find("Artist 9", "Song 9") == []  # never played
+
+
+def test_a_play_cut_short_ends_the_side_after_it(tmp_path: Path) -> None:
+    # Roger Whittaker (2026-12-24): 13 s of A6, the needle moved back to A5; A6 later played
+    # in full: A5 is not "the track after A6"
+    db = FingerprintDatabase(tmp_path / "fp.sqlite3")
+    _played(db, [6, 5, 1, 2], cut_short=frozenset({0, 2}))
+    played = PlayedRecords(db)
+    assert played.find("Artist 6", "Song 6") == []  # alone on its side
+    (five,) = played.find("Artist 5", "Song 5")
+    assert played.preceding(five) is None
+    assert played.following(five).title == "Song 1"  # type: ignore[union-attr]
+    (one,) = played.find("Artist 1", "Song 1")
+    assert played.following(one) is None  # cut short: what came next says nothing
+
+
+def test_a_later_part_decides_whether_a_play_was_cut_short(tmp_path: Path) -> None:
+    db = FingerprintDatabase(tmp_path / "fp.sqlite3")
+    _played(db, [1, 2], cut_short=frozenset({0}))
+    assert PlayedRecords(db).find("Artist 1", "Song 1") == []
+    # its second part (after a quiet moment) ran to the song's end
+    HistoryStore(db).update(PlayUpdate(f"p{WEEK_AGO:.0f}", {"parts": ["q"], CUT_SHORT: False}))
+    played = PlayedRecords(db)
+    (one,) = played.find("Artist 1", "Song 1")
+    assert played.following(one).title == "Song 2"  # type: ignore[union-attr]
 
 
 def test_one_song_in_parts_is_one_track(tmp_path: Path) -> None:
@@ -184,4 +211,17 @@ async def test_a_record_found_beats_the_side_played_before(
     await h.quiet(GAP)
     await h.play(2, 40)
     assert h.published[-1]["album"] == "The Record"
+    h.engine.close()
+
+
+async def test_a_play_stopped_before_its_end_is_marked_cut_short(make_harness: Any) -> None:
+    h = make_harness(audd_known={1, 2, 3}, durations={1: 60.0, 2: 90.0, 3: 30.0})
+    await h.play(1, 60)  # to its end
+    await h.quiet(GAP)
+    await h.play(2, 50)  # the needle lifted 40 s before the end
+    await h.quiet(GAP)
+    await h.play(3, 30)
+    await h.quiet(GAP)
+    marks = {p.title: p.details.get(CUT_SHORT) for p in h.plays if isinstance(p, PlayRecord)}
+    assert marks == {"Song 1": False, "Song 2": True, "Song 3": False}
     h.engine.close()

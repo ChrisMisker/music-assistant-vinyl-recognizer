@@ -789,6 +789,57 @@ async def test_a_name_that_contradicted_the_prediction_is_moved_to_the_predicted
     assert [(h.db.track_metadata(t) or {}).get("title") for t in learned] == ["Song 2"]
 
 
+class _HistoryFallback(FakeRecords):
+    """As RecordLookup: the sides of the play history only for a track on no record."""
+
+    async def candidates(
+        self, artist: str, title: str, length_seconds: float | None = None
+    ) -> list[CollectionTrack]:
+        """Return the record's tracks, else the play history's."""
+        found = await super().candidates(artist, title, length_seconds)
+        return [t for t in found if not t.from_history] or found
+
+
+async def test_a_name_off_the_record_playing_takes_no_side_from_the_play_history(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Roger Whittaker A6 (2026-12-24, an empty database): predicted "Early In The Morning",
+    # Shazam named "Early One Morning" twice; that name was on a side of tonight's play history
+    # (a 13 s needle drop before A5), which then predicted A5 again during A7. The record that
+    # plays decides: the name stays off any record and is placed afterwards
+    caplog.set_level(logging.INFO)
+    record = [SIDE_A[0], replace(SIDE_A[1], duration_seconds=70.0), *SIDE_A[2:], RECORD[3]]
+    history = [
+        replace(
+            _track(index, f"H{index + 1}", song, None),
+            release_id=-17,
+            release_title="",
+            title=title,
+            guessed=True,
+            from_history=True,
+        )
+        for index, (song, title) in enumerate([(8, "Song 2 Short"), (1, "Song 1")])
+    ]
+    h = make_harness(
+        audd_known={1, 3},
+        durations={1: 60.0, 3: 30.0},
+        records=_HistoryFallback([*record, *history]),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.audd_script = [{**metadata_for(8), "title": "Song 2 Short"}] * 2
+    await h.play(2, 70)  # predicted A2; the service names another title (two checks)
+    named = h.engine.passage.id
+    assert h.published[-1]["title"] == "Song 2 Short"
+    assert not h.engine.passage.record_tracks  # not H1 of the side played before
+    await h.quiet(GAP)
+    await h.play(3, 30)
+    assert ("Song 1", True) not in _titles(h)  # H2 of that side was never predicted
+    assert _updates(h, named).get("position") == "A2"
+    assert any("after all" in r.getMessage() for r in caplog.records)
+
+
 async def test_one_answer_against_the_prediction_is_held_until_a_second_agrees(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
