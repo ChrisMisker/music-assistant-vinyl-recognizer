@@ -387,11 +387,11 @@ def _handover_at(previous: tuple[Handover, datetime] | None, start: datetime) ->
     Return the previous session's handover as the provider would give it at start, or None.
 
     The previous session of the folder ended some seconds before this one began; the engine
-    measures that age on its own wall clock, so the handover's end moves to now - that gap.
+    runs on the recording's clock, so the handover ends at the previous session's end.
     """
-    if previous is None or (gap := (start - previous[1]).total_seconds()) < 0:
+    if previous is None or (start - previous[1]).total_seconds() < 0:
         return None
-    return replace(previous[0], ended_wall=time.time() - gap)
+    return replace(previous[0], ended_wall=previous[1].timestamp())
 
 
 def _shazam_options(options: dict[str, Any], service: Any) -> dict[str, Any]:
