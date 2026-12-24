@@ -727,7 +727,7 @@ class SongPart(Part):
         a compilation track) agrees. Otherwise ask once more; a second answer for the same track of
         the record playing replaces the name with it, any other keeps the doubt for the play.
         """
-        named = await self.record.on_playing_record(passage, hit)
+        named = await self.record.on_playing_record(hit)
         if not self.is_current(passage) or passage.metadata is not metadata:
             return
         if named is not None and any(
@@ -765,7 +765,7 @@ class SongPart(Part):
             and (start := self._plausible_start(passage, hit, window_end)) is not None
         ):
             self.logger.info(
-                "AudD names it %s again, %s %s on %s: not %s (passage %s)",
+                "AudD names it %s again, %s %s on %s playing: not %s (passage %s)",
                 describe(hit),
                 named.position,
                 named.title,
