@@ -6,9 +6,9 @@ AudD, Shazam was measured separately):
 
 | Situation | Title appears after | Requests to a service |
 |---|---|---|
-| **A track you have never played** | with Shazam from about **12 seconds** (measured on samples; not yet over whole sessions); with AudD alone usually **24–33 seconds**; on some records 1–2.5 minutes, or later while Shazam is turning requests away | usually 1; on some records 2–5 |
+| **A track you have never played** | with Shazam from about **12 seconds** (measured on samples; not yet over whole sessions); with AudD alone usually **24–33 seconds**; on some records 1–2.5 minutes, or later while Shazam is turning requests away | usually 1, with Shazam 2 (a second look before it is learned, unless your record backs the name); on some records 2–5 |
 | **A track you have played before** (recognized locally) | often **4–8 seconds**, usually within **20 seconds** (e.g. 100 minutes of one LP, four sides: every track after 4–19 s, no request) | 0 |
-| **The next track on a side, with Discogs** | as soon as it starts, when the previous track ended where the record says | with Shazam 1 check the first time (0 once learned); with AudD alone 0 |
+| **The next track on a side, with Discogs** | as soon as it starts, when the previous track ended where the record says (during a long quiet intro already in the silence) | with Shazam 1 check the first time (0 once learned); with AudD alone 0 |
 | **The needle dropped in the middle of a known track** | 8–25 seconds; the position in the song up to about 10 seconds later | 0 (once 1, when the position stays uncertain) |
 | **A track no service identifies** | not shown; the provider keeps trying while it plays | every 30 s at first, then every 90 s; up to 20 per track |
 
@@ -25,6 +25,10 @@ Why it takes this long:
 - Shazam is asked after the first 12 seconds of a new track. AudD often doesn't recognize the
   first part of a track (the intro), so with AudD alone the provider waits until ~24 seconds.
   Both are asked again later if needed.
+- With Shazam, a new name that none of your records backs is shown at once, but learned only when a second answer
+  (about half a minute later) agrees: one stray answer does not teach the provider a wrong name. When your record is
+  known and an answer names a song that is not on the side playing, the record's track stays shown until a second
+  answer agrees.
 - On vinyl, every play sounds slightly different, so local recognition collects evidence over a
   few lookups before it is sure (only evidence that lines up in time with an earlier play
   counts). This avoids showing a wrong title.

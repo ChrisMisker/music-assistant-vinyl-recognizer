@@ -13,26 +13,29 @@ click, but you don't have to.
 
 > **A recognition service discovers. Local fingerprints remember. Music Assistant displays.**
 
-> **Status: beta (0.2.0).**
+> **Status: beta (0.3.0).**
 > Developed and tested on many hours of real vinyl on one setup. Feedback is very welcome.
 >
 > **It requires Music Assistant 2.11 or later.**
+
+## What's new in 0.3
+
+**Steadier names, smarter about your records, three new views on the page.**
+
+- **A doubtful name gets a second look** before it is learned, so one stray answer no longer sticks. A song that
+  contradicts the record playing waits for a second answer too.
+- **Quiet endings and intros stay with their song:** no extra entry for an ambient tail, and during a long quiet
+  intro the next track of the record is shown.
+- **Your play history helps without Discogs:** the order you played tracks in before predicts the next one.
+- **On the page:** *Played* by day, week or month; *Learned tracks* grouped by record; and *Probable records*, the
+  records you play that are not in your collection yet, ready to save or add to Discogs.
+- **Lighter on small hardware**, and a player switch mid-song stays one play.
 
 ## What's new in 0.2.5
 
 **No more dropouts at track changes on lighter hardware.** On a Home Assistant Green, the memory clean-up Vinyl
 Recognizer ran in every pause between tracks could take almost a second and cut into the start of the next track. A
 short pause now gets only a light clean-up; the full one waits until the record has ended.
-
-## What's new in 0.2.4
-
-**Connect Discogs from the page.** The *Connect Discogs* button on *My records* did nothing on a new installation. It
-now opens a small window right on the page: make a token on Discogs, paste it, done.
-
-## What's new in 0.2.3
-
-**No more stutter warning at startup.** Music Assistant's newest versions warned that Vinyl Recognizer held up the
-event loop for a moment when it started. Its code now loads in the background, so the warning is gone.
 
 ## What's new in 0.2
 
@@ -153,16 +156,17 @@ Updates of the provider come through the Marketplace as well. Settings: [Setting
 ## The provider's page
 
 Vinyl Recognizer adds a page to Music Assistant's main menu (*Vinyl Recognizer*; Music Assistant
-2.11 from the Nightly of 19 November 2026 or beta 2.11.0b10). It opens in a new tab, with three
+2.11 from the Nightly of 19 November 2026 or beta 2.11.0b10). It opens in a new tab, with these
 lists:
 
 - **Played:** while a record that is not among yours is guessed, it is shown at the top (keep it with *Save as my
   record* or *Add to Discogs…*). Below: every track played on your inputs, with when, which record and side (with Discogs),
   and how it was recognized (locally, Shazam, AudD, or as the next track on the record).
-  Stretches of music that were not recognized are listed too. *Details* shows more: after how many
+  Stretches of music that were not recognized are listed too. Show *All* (the last year), *Today*, *This week* or
+  *This month*, with the number of plays in it. *Details* shows more: after how many
   seconds, how many requests, what was learned.
-- **Learned tracks:** everything the provider has learned, with how often it was played and how
-  much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps
+- **Learned tracks:** everything the provider has learned, grouped by record (click a record to unfold it; or show
+  all tracks), with how often each was played in the last year and how much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps
   reaching it; if the right name is learned already, the two are merged), or **forget** it: the next play asks a recognition service again. A single play can
   be forgotten from *Played* (it is removed from the list, also one that taught nothing). **Link** a track (or a single play) to a track on one of your records
   when it was not placed on the right one; a linked track takes the record's names (and its cover:
@@ -174,6 +178,10 @@ lists:
   title and its tracklist, one line per track (`A1 Title 3:45`), or type
   artist and album (or the barcode) and press *Fill in* to get the tracklist from MusicBrainz (no account). Your own records are used just like
   Discogs ones and are stored only in the provider's local database.
+- **Probable records** (only shown when there are any): records the provider guessed for tracks you played that are
+  on none of your records, most played first, with the tracks you heard. *Save as my record*, *Add to Discogs…*
+  (with a token, for a record found on Discogs), or *Not mine*: it disappears, and its plays keep the recognition
+  service's names.
 
 Opened through Home Assistant, the page opens in a new tab on Music Assistant's address on your
 home network; if nothing opens, allow pop-ups for your Home Assistant address in the browser.
@@ -214,7 +222,10 @@ What is **sent**, and to whom:
   [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour (each
   one or two requests), plus the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
   MusicBrainz is asked through Music Assistant's own MusicBrainz connection (Music Assistant's MusicBrainz mirror,
-  with its cache); only when that is not available, musicbrainz.org directly.
+  with its cache); only when that is not available, musicbrainz.org directly. When no record is found, the order you
+  played those tracks in before (your own play history) predicts the next one: nothing is sent for that.
+- **Probable records** on the page: opening it reads those records from Discogs again (at most 10 at a time; Discogs'
+  6-hour rule), and *Save as my record* of an older guess reads its tracklist again (Discogs or MusicBrainz).
 - **Add to Discogs** (with a token): opening it asks Discogs for the album's vinyl pressings (a few requests); the
   pressing you pick is added to your Discogs collection. The only write to your Discogs account, only when you press
   the button.
@@ -224,7 +235,10 @@ What is **sent**, and to whom:
 - **Record context** (with Discogs): the next track on the side is shown from your collection
   at once. With Shazam on, **one** Shazam fingerprint of it is sent to check it (no audio), so a
   wrong guess is corrected and nothing is learned under a wrong name; with AudD alone, AudD gets a
-  sample only when the track ends at another length than the record says.
+  sample only when the track ends at another length than the record says. When an answer names a song that is not on
+  the side playing, the service is asked once more before it replaces the predicted track.
+- **A second look** (Shazam only): a newly named track that none of your records backs is checked with **one** more
+  Shazam fingerprint before it is learned (two when the answers disagree). Not with AudD.
 - Known tracks are recognized locally and **not sent anywhere**. A known track whose length or
   position in the song isn't stored yet is sampled once to learn it (sent to Shazam, or to AudD
   as above).
@@ -241,7 +255,8 @@ What is **stored**, only on your Music Assistant server (in the provider's data 
   (one you later add to Discogs is merged into the Discogs copy).
 - In the same database, **what you played**: per track or stretch of music, when it played, on
   which input, what was shown and how it was recognized. It is kept for **one year** and shown
-  only on the provider's page; *Forget play* removes a play from it, with what that play taught.
+  only on the provider's page; *Forget play* removes a play from it, with what that play taught. A play on a guessed
+  record also keeps that record's web page (Discogs or MusicBrainz) and artist, for *Probable records*.
 - `speed_calibration.json` (AudD only) and `noise_floor.json`: a few numbers per source, no audio.
 - Debug options (off by default) keep samples or recordings for troubleshooting; they stay on
   your server and are deleted automatically.

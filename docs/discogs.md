@@ -97,7 +97,10 @@ that has the two tracks one after the other on one side is kept as a candidate.
   again (a compilation that moved on, another record).
 - After three tracks in a row on the only candidate left, the guess is trusted like a record of yours.
 - Searches: at most one a minute and 12 an hour. Candidates are kept in memory only, for at most 6 hours, and
-  **nothing is added to your collection.**
+  **nothing is added to your collection.** Each play on a guessed record keeps that record's id, web page and artist
+  in your play history, so you can come back to it under *Probable records*.
+- **No record found?** Then the order you played those tracks in before, from your own play history, predicts the
+  next track in the same way (shown at once, confirmed by a recognition). Nothing is sent for it.
 - Measured on 182 real sequences of played tracks: after two tracks the right next track was predicted in about 7 of
   10 cases; after three, the right record was found in 6 of 10 and a wrong one in less than 1 of 10 (mostly a box set
   that repeats a studio album: the track names were right anyway).
@@ -110,7 +113,13 @@ that has the two tracks one after the other on one side is kept as a candidate.
     yours (label, catalogue number and country are on the sleeve) and it is added to your Discogs collection, folder
     "Uncategorized". The collection is then read again and tracks already played move to it. This is the only thing
     the provider ever writes to your Discogs account, and only when you press the button.
-- Turn it off with the advanced setting *Guess records that are not in your collection*.
+- **Probable records** (a tab on the page, shown when there are any): every guessed record you played and did not
+  keep yet, with the tracks heard, also after the card on *Played* is gone. The same *Save as my record* and *Add to
+  Discogs…*, plus *Not mine*: the record disappears and its plays keep the recognition service's names. Discogs'
+  names are shown only from a copy read in the last 6 hours (the tab reads up to 10 records each time it opens),
+  else the service's.
+- Turn it off with the advanced setting *Guess records that are not in your collection* (also the play-history
+  predictions).
 - **Without a Discogs token** the records are looked up on MusicBrainz (free, no account): per heard track one search
   with its artist and title, then the tracklists of the best few albums (vinyl editions first). It finds the right
   album less often (5 in 10 after two tracks, against 7 in 10 with Discogs) and may pick a CD edition of it: the order
