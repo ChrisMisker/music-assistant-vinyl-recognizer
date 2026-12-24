@@ -335,10 +335,18 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
 
 
 async def _settle(engine: RecognitionEngine, guesser: Any) -> None:
-    """Wait for the engine's tasks after a chunk (and a record search, as if answered at once)."""
+    """
+    Wait for the engine's tasks after a chunk (and a record search, as if answered at once).
+
+    Its background bookkeeping too (e.g. preparing the next track's prediction at a gap): live it
+    is done within the second; in a silence no lookup awaits anything, so without this it waited
+    for the next passage's first lookup (predictions came 4 s late, a side's end ~28 s late).
+    """
     for task in (engine.task, engine.side_task, getattr(guesser, "_task", None)):
         if task is not None and not task.done():
             await task
+    if pending := [task for task in engine.background if not task.done()]:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _record_options(  # noqa: PLR0913 - every record source of the replay
