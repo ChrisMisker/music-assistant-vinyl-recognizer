@@ -242,6 +242,14 @@ def _copy_collection(db: FingerprintDatabase, source: Path) -> None:
         )
 
 
+def _empty_collection(db: FingerprintDatabase) -> None:
+    """Remove the collection the database copy cached: a replay as if Discogs was never connected."""
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM discogs_tracks")
+        conn.execute("DELETE FROM discogs_releases")
+        conn.execute("DELETE FROM discogs_state")
+
+
 async def _replay(  # noqa: PLR0913 - the replay's whole setup
     files: list[Path],
     db: FingerprintDatabase,
@@ -252,16 +260,14 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     collection: Path | None = None,
     service: Any = None,
     previous: tuple[Handover, datetime] | None = None,
+    guess: tuple[Any, Any] | None = None,
 ) -> tuple[Handover, datetime]:
     """Replay one recording session; return what it hands the next one over, and its end."""
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
-    if collection is not None:
-        store = await asyncio.to_thread(load_collection, db, collection)
-        options = {
-            **options,
-            "records": RecordLookup(store, _NoDiscogs(), asyncio.to_thread),  # type: ignore[arg-type]
-            "check_predictions": True,  # as shipped with Shazam (the default service)
-        }
+    current: dict[str, RecognitionEngine] = {}
+    guesser = guess[0] if guess is not None else None
+    if collection is not None or guesser is not None:
+        options = {**options, **await _record_options(db, collection, guesser, current)}
     rate, channels = _segment_format(files[0])
     fmt = PcmFormat(rate, channels, 2, "s16le")
     start = datetime.strptime(files[0].name[:15], "%Y%m%d-%H%M%S")  # noqa: DTZ007
@@ -289,20 +295,54 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
         logger=logger,
         **options,
     )
+    current["engine"] = engine
     fed = 0
     for path in files:
         for chunk in _segment_chunks(path, fmt.sample_rate):
             engine.feed(chunk)
             fed += 1
             clock.now = start + timedelta(seconds=fed)
-            for task in (engine.task, engine.side_task):
-                if task is not None and not task.done():
-                    await task
+            await _settle(engine, guesser)
     await _drain(engine)
     handover = engine.close()
     if service is not None:
         await service.close()  # its HTTP session belongs to this event loop
+    if guess is not None:
+        await guess[1].close()  # the MusicBrainz client's HTTP session belongs to this loop
     return handover, clock.now
+
+
+async def _settle(engine: RecognitionEngine, guesser: Any) -> None:
+    """Wait for the engine's tasks after a chunk (and a record search, as if answered at once)."""
+    for task in (engine.task, engine.side_task, getattr(guesser, "_task", None)):
+        if task is not None and not task.done():
+            await task
+
+
+async def _record_options(
+    db: FingerprintDatabase,
+    collection: Path | None,
+    guesser: Any,
+    current: dict[str, RecognitionEngine],
+) -> dict[str, Any]:
+    """Return the engine options of the record context: a collection and/or guessed records."""
+    if collection is None:
+        await asyncio.to_thread(_empty_collection, db)  # no Discogs: only guessed records
+        store = CollectionStore(db)
+    else:
+        store = await asyncio.to_thread(load_collection, db, collection)
+    if guesser is not None:
+        # a guess looks the playing passage up again, as the provider's _records_changed
+        guesser._on_ready = lambda: current["engine"].records_changed()  # noqa: PLW0108, SLF001
+    return {
+        "records": RecordLookup(
+            store,
+            _NoDiscogs(),  # type: ignore[arg-type]
+            asyncio.to_thread,
+            guesser=guesser,
+        ),
+        "check_predictions": True,  # as shipped with Shazam (the default service)
+    }
 
 
 async def _drain(engine: RecognitionEngine) -> None:
@@ -437,6 +477,13 @@ def _parse_args() -> argparse.Namespace:
         "tracks: [[position, artist, title, duration]]}} (never asks Discogs)",
     )
     parser.add_argument(
+        "--guess",
+        action="store_true",
+        help="record context as without Discogs: guess the records from MusicBrainz searches "
+        "(guess.py, as the provider with record guessing on); answers cached in "
+        "debug-recordings/regression/musicbrainz_cache.jsonl, so a rerun sends nothing new",
+    )
+    parser.add_argument(
         "--first-attempt",
         type=float,
         default=None,
@@ -512,6 +559,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     began = time.monotonic()
     service = _service(args)
+    guess = _guesser(args, clock)
     previous: tuple[Handover, datetime] | None = None
     with tempfile.TemporaryDirectory() as tmp:
         for started, group in groupby(files, key=lambda p: p.name[:15]):
@@ -546,10 +594,11 @@ def main() -> None:
                     collection=args.collection,
                     service=service,
                     previous=previous,
+                    guess=guess,
                 )
             )
     lines = stream.lines
-    _report_service(service)
+    _report_service(service, guess)
     print(f"Replayed {len(files)} segments in {time.monotonic() - began:.0f}s", file=sys.stderr)
     if args.report:
         from vote_report import parse, report  # noqa: PLC0415
@@ -580,11 +629,35 @@ def _service(args: argparse.Namespace) -> Any:
     return CachedShazam(args.folder / SHAZAM_CACHE)
 
 
-def _report_service(service: Any) -> None:
-    """Say how many Shazam requests were really sent (with --service shazam)."""
+def _guesser(args: argparse.Namespace, clock: _RecordingClock) -> tuple[Any, Any] | None:
+    """Return (record guesser, its cached real MusicBrainz) for --guess, else None."""
+    if not args.guess:
+        return None
+    from musicbrainz_cache import CachedMusicBrainz  # noqa: PLC0415 - only for --guess
+
+    from vinyl_recognizer.guess import MusicBrainzFinder, RecordGuesser  # noqa: PLC0415
+
+    client = CachedMusicBrainz(args.folder.parent / "regression" / "musicbrainz_cache.jsonl")
+    guesser = RecordGuesser(
+        MusicBrainzFinder(client),
+        logging.getLogger("music_assistant.Vinyl Recognizer"),
+        clock=lambda: clock.now.timestamp(),  # noqa: PLW0108 - the recording's time, read late
+    )
+    return guesser, client
+
+
+def _report_service(service: Any, guess: tuple[Any, Any] | None = None) -> None:
+    """Say how many Shazam (and MusicBrainz) requests were really sent."""
     if service is not None:
         print(
             f"Shazam: {service.asked} requests sent, {service.hits} answered from the cache",
+            file=sys.stderr,
+        )
+    if guess is not None:
+        guesser, client = guess
+        print(
+            f"MusicBrainz: {client.asked} requests sent, {client.hits} answered from the cache; "
+            f"{guesser.searches} record searches",
             file=sys.stderr,
         )
 

@@ -590,6 +590,12 @@ def _parse_args() -> argparse.Namespace:
         "folder); at most 2 jobs, so Shazam is asked gently",
     )
     parser.add_argument(
+        "--guess",
+        action="store_true",
+        help="guess records from MusicBrainz searches, as without Discogs (replay_recording.py "
+        "--guess, answers cached); a run with it is tagged '-guess'",
+    )
+    parser.add_argument(
         "--off",
         action="append",
         default=[],
@@ -619,11 +625,14 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
         tag += "-library-" + re.sub(r"[^A-Za-z0-9]+", "", args.library.stem)
     if args.service is not None:
         tag += f"-{args.service}"
+    if args.guess:
+        tag += "-guess"
     base_tag = tag  # runs of the same kind without rules switched off: the default baseline
     if args.off:
         tag += "-off-" + "-".join(args.off)
     extra = (
         *(("--service", args.service) if args.service else ()),
+        *(("--guess",) if args.guess else ()),
         *(arg for rule in args.off for arg in ("--off", rule)),
     )
     return tag, base_tag, extra
