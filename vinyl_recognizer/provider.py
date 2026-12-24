@@ -47,6 +47,7 @@ from .engine.rules import AUDD_FIRST_ATTEMPT_SECONDS, PLACEHOLDER, WITHDRAW_AFTE
 from .fingerprints import DENSITY_DIVISOR, Fingerprints, PcmFormat, fingerprint_window, warm_up
 from .guess import DiscogsFinder, MusicBrainzFinder, RecordGuesser
 from .history import HistoryStore, PlayLog, PlayRecord, PlayUpdate
+from .history_records import PlayedRecords
 from .loopwatch import LoopWatch
 from .musicbrainz import MusicBrainzClient
 from .noise_floor import (
@@ -316,6 +317,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             asyncio.to_thread,
             on_unknown=self._resync_soon,
             guesser=self._guesser,
+            # a side played before, for a record no search finds (the same setting: guessing)
+            played=PlayedRecords(self._db) if self._guesser is not None else None,
         )
         history = HistoryStore(self._db)
         self._play_log = PlayLog(history, asyncio.to_thread, self.logger)

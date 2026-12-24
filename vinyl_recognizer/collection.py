@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from .database import FingerprintDatabase
     from .guess import RecordGuesser
+    from .history_records import PlayedRecords
 
 STATE_USERNAME = "username"
 STATE_SYNCED_ON = "synced_on"  # local date (YYYY-MM-DD) of the last complete sync
@@ -119,6 +120,9 @@ class CollectionTrack:
     # on a record guessed from a Discogs search (guess.py), not in the user's collection, and not
     # trusted yet: its predictions need a recognition, its length alone confirms nothing
     guessed: bool = False
+    # on a side of the play history (history_records.py), not a record: never stored as a play's
+    # record, never shown as one
+    from_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -1053,29 +1057,37 @@ class RecordSource(Protocol):
 class RecordLookup:
     """The collection store and the Discogs client behind the engine's record context."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the record sources, each optional but the collection
         self,
         store: CollectionStore,
         client: DiscogsClient | None,
         run_blocking: Callable[..., Awaitable[Any]],
+        *,
         on_unknown: Callable[[], None] | None = None,
         guesser: RecordGuesser | None = None,
+        played: PlayedRecords | None = None,
     ) -> None:
         """
         Answer from store; refresh a release through client before it is shown (None: own only).
 
         on_unknown is called when a recognized track is on none of the records (resync_for_unknown).
         guesser (guess.py): the records a Discogs search found for tracks on none of the records;
-        they are answered like collection records, flagged as guessed.
+        they are answered like collection records, flagged as guessed. played
+        (history_records.py): for a track on none of them either, the side of the play history
+        it was played on last time, answered the same way.
         """
         self._store = store
         self._client = client
         self._run_blocking = run_blocking
         self._on_unknown = on_unknown
         self._guesser = guesser
+        self._played = played
 
     def _guessed(self, release_id: int) -> bool:
         return self._guesser is not None and self._guesser.has(release_id)
+
+    def _from_history(self, release_id: int) -> bool:
+        return self._played is not None and self._played.has(release_id)
 
     async def candidates(
         self, artist: str, title: str, length_seconds: float | None = None
@@ -1092,7 +1104,9 @@ class RecordLookup:
             self._on_unknown()
         if self._guesser is not None:
             self._guesser.heard_track(artist, title)
-            return self._guesser.lookup(artist, title)
+            found = self._guesser.lookup(artist, title)
+        if not found and self._played is not None:
+            found = await self._run_blocking(self._played.find, artist, title)
         return found
 
     async def in_collection(
@@ -1111,6 +1125,8 @@ class RecordLookup:
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side, None at the end of a side."""
+        if self._played is not None and self._from_history(track.release_id):
+            return self._played.following(track)
         if self._guesser is not None and self._guessed(track.release_id):
             return self._guesser.following(track)
         result: CollectionTrack | None = await self._run_blocking(self._store.next_on_side, track)
@@ -1118,6 +1134,8 @@ class RecordLookup:
 
     async def preceding(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track before this one on the same side, None at the start of a side."""
+        if self._played is not None and self._from_history(track.release_id):
+            return self._played.preceding(track)
         if self._guesser is not None and self._guessed(track.release_id):
             return self._guesser.preceding(track)
         result: CollectionTrack | None = await self._run_blocking(
@@ -1127,6 +1145,8 @@ class RecordLookup:
 
     async def track_at(self, release_id: int, position: str) -> CollectionTrack | None:
         """Return the track at this position of a record (a remembered link), if any."""
+        if self._played is not None and self._from_history(release_id):
+            return self._played.track_at(release_id, position)
         if self._guesser is not None and self._guessed(release_id):
             return self._guesser.track_at(release_id, position)
         result: CollectionTrack | None = await self._run_blocking(
@@ -1141,6 +1161,8 @@ class RecordLookup:
         The exact title first; else a similar one (similar_title: services name a record's
         tracks differently).
         """
+        if self._played is not None and self._from_history(release_id):
+            return self._played.on_record(release_id, title)
         if self._guesser is not None and self._guessed(release_id):
             return self._guesser.on_record(release_id, title)
         found: list[CollectionTrack] = await self._run_blocking(
@@ -1155,6 +1177,8 @@ class RecordLookup:
         Guessed records have no plays: they count how many Discogs users own them, so the most
         owned one is shown while several fit (only shown: no prediction or link from it).
         """
+        if played := [t for t in tracks if t.from_history]:
+            return {t.release_id: 0 for t in played}  # a side played before: no plays as a record
         guessed = [t for t in tracks if self._guessed(t.release_id)]
         if self._guesser is not None and guessed:
             return self._guesser.have_counts(guessed)
@@ -1163,6 +1187,8 @@ class RecordLookup:
 
     async def for_display(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the track as Discogs has it now (refreshed if needed), None if not showable."""
+        if self._played is not None and self._from_history(track.release_id):
+            return self._played.for_display(track)
         if self._guesser is not None and self._guessed(track.release_id):
             return self._guesser.for_display(track)
         if not await refresh_for_display(

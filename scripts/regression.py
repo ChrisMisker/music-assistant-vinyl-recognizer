@@ -590,6 +590,12 @@ def _parse_args() -> argparse.Namespace:
         "folder); at most 2 jobs, so Shazam is asked gently",
     )
     parser.add_argument(
+        "--history",
+        action="store_true",
+        help="record context from the play history (replay_recording.py --history); tagged "
+        "'-history'",
+    )
+    parser.add_argument(
         "--without-release",
         type=int,
         action="append",
@@ -636,6 +642,8 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
         tag += f"-{args.service}"
     if args.guess:
         tag += "-guess"
+    if args.history:
+        tag += "-history"
     tag += "".join(f"-without{release}" for release in args.without_release)
     base_tag = tag  # runs of the same kind without rules switched off: the default baseline
     if args.off:
@@ -643,6 +651,7 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
     extra = (
         *(("--service", args.service) if args.service else ()),
         *(("--guess",) if args.guess else ()),
+        *(("--history",) if args.history else ()),
         *(arg for release in args.without_release for arg in ("--without-release", str(release))),
         *(arg for rule in args.off for arg in ("--off", rule)),
     )

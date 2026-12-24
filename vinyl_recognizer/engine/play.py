@@ -335,6 +335,8 @@ class PlayPart(Part):
         record = passage.record_tracks[0] if len(passage.record_tracks) == 1 else None
         if passage.prediction is not None:
             record = passage.prediction
+        if record is not None and record.from_history:
+            record = None  # a side played before, not a record: the page shows no record for it
         details: dict[str, Any] = {
             "passage": passage.short_id,
             "service": self.service.service_name,

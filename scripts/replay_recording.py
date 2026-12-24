@@ -51,6 +51,7 @@ from vinyl_recognizer.discogs import DiscogsRelease, DiscogsTrack, parse_duratio
 from vinyl_recognizer.engine import GapSettings, Handover, RecognitionEngine
 from vinyl_recognizer.fingerprints import PcmFormat, fingerprint_window
 from vinyl_recognizer.history import HistoryStore, PlayLog
+from vinyl_recognizer.history_records import PlayedRecords
 from vinyl_recognizer.noise_floor import MIN_RUNS, NoiseFloor
 
 SEGMENT_SUFFIXES = (".wav", ".flac")
@@ -268,6 +269,7 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     *,
     collection: Path | None = None,
     without: tuple[int, ...] = (),
+    history: bool = False,
     service: Any = None,
     previous: tuple[Handover, datetime] | None = None,
     guess: tuple[Any, Any] | None = None,
@@ -276,10 +278,11 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
     current: dict[str, RecognitionEngine] = {}
     guesser = guess[0] if guess is not None else None
-    if collection is not None or guesser is not None:
+    if collection is not None or guesser is not None or history:
+        played = PlayedRecords(db) if history else None
         options = {
             **options,
-            **await _record_options(db, collection, guesser, current, without),
+            **await _record_options(db, collection, guesser, current, without, played=played),
         }
     rate, channels = _segment_format(files[0])
     fmt = PcmFormat(rate, channels, 2, "s16le")
@@ -338,12 +341,14 @@ async def _settle(engine: RecognitionEngine, guesser: Any) -> None:
             await task
 
 
-async def _record_options(
+async def _record_options(  # noqa: PLR0913 - every record source of the replay
     db: FingerprintDatabase,
     collection: Path | None,
     guesser: Any,
     current: dict[str, RecognitionEngine],
     without: tuple[int, ...] = (),
+    *,
+    played: PlayedRecords | None = None,
 ) -> dict[str, Any]:
     """Return the engine options of the record context: a collection and/or guessed records."""
     if collection is None:
@@ -362,6 +367,7 @@ async def _record_options(
             _NoDiscogs(),  # type: ignore[arg-type]
             asyncio.to_thread,
             guesser=guesser,
+            played=played,
         ),
         "check_predictions": True,  # as shipped with Shazam (the default service)
     }
@@ -499,6 +505,12 @@ def _parse_args() -> argparse.Namespace:
         "tracks: [[position, artist, title, duration]]}} (never asks Discogs)",
     )
     parser.add_argument(
+        "--history",
+        action="store_true",
+        help="record context from the play history: a track on no record predicts the track "
+        "played after it last time (history_records.py; the provider with record guessing on)",
+    )
+    parser.add_argument(
         "--without-release",
         type=int,
         action="append",
@@ -624,6 +636,7 @@ def main() -> None:
                     options,
                     collection=args.collection,
                     without=tuple(args.without_release),
+                    history=args.history,
                     service=service,
                     previous=previous,
                     guess=guess,

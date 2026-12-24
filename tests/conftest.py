@@ -94,6 +94,7 @@ COLLECTION_SIZED_WORK = (
     ("vinyl_recognizer.collection", "CollectionStore", None),
     ("vinyl_recognizer.collection_index", "CollectionIndex", ("__init__",)),
     ("vinyl_recognizer.guess", "RecordGuesser", ("_read_candidates",)),
+    ("vinyl_recognizer.history_records", "PlayedRecords", ("find",)),  # reads the play history
 )
 
 
