@@ -108,6 +108,7 @@ async def test_the_page_and_an_empty_history(db_path: Path) -> None:
         "can_edit": False,
         "discogs": False,
         "guess": None,
+        "probable": 0,
     }
     missing = await api.handle("GET", "api/nothing", {}, b"", can_edit=True)
     assert missing.status == 404
@@ -932,3 +933,163 @@ async def test_played_shows_a_period_with_its_count(db_path: Path) -> None:
     assert data["count"] == 2
     everything = await _get(api, "api/history", before=str(NOW))
     assert (len(everything["plays"]), everything["count"]) == (4, 4)
+
+
+# --- probable records: guessed records the user played, not saved or added yet ---------------
+
+PROBABLE_LINK = "https://www.discogs.com/release/555"
+
+
+class MasteredDiscogs(AddingDiscogs):
+    """The guessed pressing with its master (all its pressings); can be unreachable."""
+
+    def __init__(self, *, reachable: bool = True) -> None:
+        """Answer (or fail) reading a release."""
+        super().__init__()
+        self.reachable = reachable
+
+    async def release(self, release_id: int) -> DiscogsRelease:
+        """Return the pressing, with master 77."""
+        self.requests.append(f"release {release_id}")
+        if not self.reachable:
+            raise DiscogsError("down")
+        return replace(GUESSED, release_id=release_id, master_id=77)
+
+
+def _probable_api(
+    db_path: Path, discogs: FakeDiscogs | None, musicbrainz: FakeMusicBrainz | None = None
+) -> tuple[PageApi, HistoryStore]:
+    db = FingerprintDatabase(db_path)
+    history = HistoryStore(db)
+    api = PageApi(
+        db,
+        history,
+        CollectionStore(db),
+        discogs,  # type: ignore[arg-type]
+        asyncio.to_thread,
+        list,
+        clock=lambda: NOW,
+        musicbrainz=musicbrainz,  # type: ignore[arg-type]
+    )
+    # the service's names, where they differ from the record's (A2: only the album)
+    services = {
+        "A1": {"artist": "Act", "title": "Song 1 (Remaster)", "album": "Hits", "artwork": None},
+        "A2": {"artist": "Act", "title": "Song Two", "album": "Hits", "artwork": None},
+    }
+    for passage, position, title, ago in (
+        ("p1", "A1", "Song One", 900),
+        ("p2", "A2", "Song Two", 600),
+    ):
+        history.add(
+            PlayRecord(
+                passage,
+                NOW - ago,
+                180.0,
+                artist="Act",
+                title=title,
+                album="Guessed Album",
+                artwork="https://i.discogs.com/555.jpg",
+                release_id=555,
+                position=position,
+                via="shazam",
+                details={
+                    "release_link": PROBABLE_LINK,
+                    "release_artist": "Act",
+                    "service_metadata": services[position],
+                },
+            )
+        )
+    history.add(
+        PlayRecord("p3", NOW - 300, 180.0, artist="Other", title="Not Guessed", via="shazam")
+    )
+    return api, history
+
+
+async def test_probable_records_are_the_guessed_records_played(db_path: Path) -> None:
+    discogs = MasteredDiscogs()
+    api, history = _probable_api(db_path, discogs)
+    assert (await _get(api, "api/history"))["probable"] == 1
+    data = await _get(api, "api/probable")
+    (record,) = data["records"]
+    assert (record["release_id"], record["title"], record["artist"], record["plays"]) == (
+        555,
+        "Guessed Album",
+        "Act",
+        2,
+    )
+    assert (record["source"], record["link"]) == ("Discogs", PROBABLE_LINK)
+    assert [(t["position"], t["title"]) for t in record["tracks"]] == [
+        ("A1", "Song One"),
+        ("A2", "Song Two"),
+    ]
+    assert "service_album" not in record
+    await _get(api, "api/probable")
+    assert discogs.requests.count("release 555") == 1  # a fresh copy is kept 6 hours
+    pressings = await _get(api, "api/probable/555/pressings")
+    assert [p["release_id"] for p in pressings["pressings"]] == [556, 555]  # via its master
+    added = await _send(api, "api/probable/555/add", {"pressing_id": 556})
+    assert added.status == 200, added.payload
+    assert "add me 556" in discogs.requests
+    assert (await _get(api, "api/probable"))["records"] == []
+    (owned,) = [r for r in history.records() if r["release_id"] == 556]
+    assert [t["times_played"] for t in owned["tracks"]] == [1, 1, 0]
+
+
+async def test_a_probable_record_without_discogs_shows_the_services_names(db_path: Path) -> None:
+    api, _ = _probable_api(db_path, MasteredDiscogs(reachable=False))
+    (record,) = (await _get(api, "api/probable"))["records"]
+    assert record["names_from_service"]
+    assert (record["title"], record["cover_url"]) == ("Hits", None)  # never Discogs' cover
+    assert [t["title"] for t in record["tracks"]] == ["Song 1 (Remaster)", "Song Two"]
+
+
+async def test_a_probable_record_saved_or_not_mine(db_path: Path) -> None:
+    api, history = _probable_api(db_path, MasteredDiscogs())
+    saved = await _send(api, "api/probable/555/save", {})
+    assert saved.status == 200, saved.payload
+    own_id = saved.payload["release_id"]
+    (own,) = [r for r in history.records() if r["release_id"] == own_id]
+    assert [t["times_played"] for t in own["tracks"]] == [1, 1, 0]
+    assert history.probable_count() == 0
+    assert (await _send(api, "api/probable/555/save", {})).status == 404  # not probable now
+
+    other_api, other = _probable_api(db_path.with_name("other.sqlite3"), MasteredDiscogs())
+    forgotten = await _send(other_api, "api/probable/555/forget", {})
+    assert forgotten.payload == {"forgotten": 555, "plays": 2}
+    plays = {p["passage_id"]: p for p in other.recent(before=NOW)}
+    assert (plays["p1"]["release_id"], plays["p1"]["title"], plays["p1"]["album"]) == (
+        None,
+        "Song 1 (Remaster)",  # the service's names, not the record's
+        "Hits",
+    )
+    assert (plays["p2"]["album"], plays["p2"]["artwork"]) == ("Hits", None)
+    assert "release_link" not in plays["p1"]["details"]
+    assert other.probable_count() == 0
+
+
+async def test_a_probable_musicbrainz_record_is_read_again_to_save_it(db_path: Path) -> None:
+    musicbrainz = FakeMusicBrainz()
+    api, history = _probable_api(db_path, None, musicbrainz)
+    number = release_number(FakeMusicBrainz.MBID)
+    history.add(
+        PlayRecord(
+            "p4",
+            NOW - 100,
+            180.0,
+            artist="Jim Croce",
+            title="One Less Set Of Footsteps",
+            album="Life And Times",
+            release_id=number,
+            position="A1",
+            details={"release_link": f"https://musicbrainz.org/release/{FakeMusicBrainz.MBID}"},
+        )
+    )
+    records = {r["release_id"]: r for r in (await _get(api, "api/probable"))["records"]}
+    assert records[number]["source"] == "MusicBrainz"
+    assert records[number]["artist"] == "Jim Croce"  # the artist heard (a play before 0.3)
+    assert records[555]["names_from_service"]  # no Discogs: the service's names
+    assert (await _send(api, f"api/probable/{number}/add", {"pressing_id": 1})).status == 400
+    saved = await _send(api, f"api/probable/{number}/save", {})
+    assert saved.status == 200, saved.payload
+    assert f"release {FakeMusicBrainz.MBID}" in musicbrainz.requests
+    assert history.probable_count() == 1  # the Discogs one is left

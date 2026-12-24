@@ -1226,3 +1226,16 @@ async def test_two_answers_for_a_song_on_no_record_keep_the_name_unlearned(
     passage = h.engine.passage
     assert passage.metadata["title"] == "Song 1"
     assert passage.title_doubted
+
+
+async def test_a_play_on_a_guessed_record_keeps_its_page_and_artist(make_harness: Any) -> None:
+    # Probable records (0.3): the page offers a guessed record later, from its plays
+    link = "https://www.discogs.com/release/7"
+    guessed = [replace(t, guessed=True, release_link=link) for t in RECORD]
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(guessed))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    (play,) = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert (play.release_id, play.position) == (7, "A1")
+    assert play.details["release_link"] == link
+    assert play.details["release_artist"] == "Various"

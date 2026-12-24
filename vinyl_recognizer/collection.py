@@ -123,6 +123,9 @@ class CollectionTrack:
     # on a side of the play history (history_records.py), not a record: never stored as a play's
     # record, never shown as one
     from_history: bool = False
+    # the release's page (a guessed record, Discogs or MusicBrainz): kept with its plays, so the
+    # page can offer the record later (Probable records)
+    release_link: str | None = None
 
 
 def from_play_history(release_id: int) -> bool:

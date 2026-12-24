@@ -103,6 +103,8 @@
     <button role="tab" data-tab="history" aria-selected="true">Played</button>
     <button role="tab" data-tab="tracks" aria-selected="false">Learned tracks</button>
     <button role="tab" data-tab="records" aria-selected="false">My records</button>
+    <button role="tab" data-tab="probable" aria-selected="false" hidden
+      title="Records you play that are none of your records">Probable records <span class="badge" id="probable-count"></span></button>
     <label><input type="checkbox" id="details"> Details</label>
   </nav>
 </header>
@@ -325,6 +327,7 @@ async function show(name) {
   try {
     if (name === "history") await showHistory();
     else if (name === "tracks") await showTracks();
+    else if (name === "probable") await showProbable();
     else await showRecords();
   } catch (err) {
     showError(err);
@@ -415,14 +418,19 @@ function guessBox(guess) {
   return box;
 }
 
-async function pressingDialog(candidate) {
+// a guessed record now (the card on Played), or a probable record (its own urls)
+async function pressingDialog(candidate, urls = {
+  list: `api/guess/pressings?release_id=${candidate.release_id}`,
+  add: (pressing) => postJson("api/guess/add", { release_id: candidate.release_id, pressing_id: pressing }),
+  done: () => show("history"),
+}) {
   const dialog = document.getElementById("pressing");
   const select = dialog.querySelector("select");
   document.getElementById("pressing-what").textContent = `${candidate.artist} – ${candidate.title}: reading its pressings…`;
   select.replaceChildren();
   dialog.showModal();
   let data;
-  try { data = await api(`api/guess/pressings?release_id=${candidate.release_id}`); }
+  try { data = await api(urls.list); }
   catch (err) { dialog.close(); window.alert(err.message); return; }
   document.getElementById("pressing-what").textContent = `${candidate.artist} – ${candidate.title}: ${data.pressings.length} vinyl pressings on Discogs`;
   select.replaceChildren(...data.pressings.map((v) => el("option", { value: v.release_id },
@@ -431,9 +439,9 @@ async function pressingDialog(candidate) {
   dialog.onclose = async () => {
     if (dialog.returnValue !== "ok" || !select.value) return;
     try {
-      const added = await postJson("api/guess/add", { release_id: candidate.release_id, pressing_id: Number(select.value) });
+      const added = await urls.add(Number(select.value));
       if (!added.synced) window.alert("Added to Discogs. Your collection is read again later (or press Refresh from Discogs).");
-      show("history");
+      urls.done();
     } catch (err) { window.alert(err.message); }
   };
 }
@@ -473,6 +481,7 @@ async function showHistory() {
 function renderHistory(data) {
   canEdit = data.can_edit;
   discogsOn = data.discogs;
+  probableTab(data.probable);
   historyKey = keyOf(data);
   historyExtended = false;
   main.replaceChildren();
@@ -957,6 +966,72 @@ function tracklistText(full) {
   return full.tracks.map((t) => [t.position,
     t.artist && t.artist !== full.artist ? `${t.artist} - ${t.title}` : t.title,
     t.duration_seconds ? minutes(t.duration_seconds) : ""].filter(Boolean).join(" ")).join("\n");
+}
+
+// ---------------------------------------------------------------- probable records
+
+// the tab shows only when there are probable records (or while it is open)
+function probableTab(count) {
+  const button = document.querySelector('nav button[data-tab="probable"]');
+  button.hidden = !count && tab !== "probable";
+  document.getElementById("probable-count").textContent = count ? String(count) : "";
+  headerHeight();
+}
+
+async function showProbable() {
+  const data = await api("api/probable");
+  canEdit = data.can_edit;
+  discogsOn = data.discogs;
+  probableTab(data.records.length);
+  main.replaceChildren(el("p", { class: "note" },
+    "Records you played that are none of your records, guessed from the tracks heard. " +
+    "Save one as your own record or add your pressing to Discogs: its tracks are then shown from it, " +
+    "with the next track ahead."));
+  if (!data.records.length) {
+    main.append(el("p", { class: "empty" },
+      "No probable records. When tracks play that are on none of your records, the record they come from " +
+      "is looked up, and it shows here."));
+    return;
+  }
+  main.append(...data.records.map((record) => probableRow(record, data.can_save)));
+  if (data.records.some((r) => r.source === "Discogs" && !r.names_from_service)) footer();
+}
+
+function probableRow(record, canSave) {
+  const name = `${record.artist || "Unknown artist"} – ${record.title || "Unknown record"}`;
+  const base = `api/probable/${record.release_id}`;
+  const facts = [record.year, record.plays === 1 ? "played once" : `played ${record.plays}×`,
+    `last played ${new Date(record.last_played * 1000).toLocaleDateString()}`].filter(Boolean);
+  const heard = record.tracks.map((t) => `${t.position ? `${t.position} ` : ""}${t.title || "?"}` +
+    (t.times_played > 1 ? ` (${t.times_played}×)` : ""));
+  const actions = el("div", { class: "record-actions" });
+  if (canEdit) {
+    if (canSave) actions.append(el("button", { class: "small", title: "Keep this record under My records, with its tracklist",
+      onclick: () => confirmAndPost(`Save “${name}” as your own record (under My records)?`, `${base}/save`, (saved) => {
+        if (saved && saved.existing) window.alert("You have this record already (under My records): its plays go there.");
+        show("probable");
+      }) }, "Save as my record"));
+    if (discogsOn && record.source === "Discogs") actions.append(el("button", { class: "small",
+      title: "Add your pressing of it to your Discogs collection",
+      onclick: () => pressingDialog({ ...record, artist: record.artist || "Unknown artist", title: record.title || "Unknown record" }, {
+        list: `${base}/pressings`,
+        add: (pressing) => postJson(`${base}/add`, { pressing_id: pressing }),
+        done: () => show("probable"),
+      }) }, "Add to Discogs…"));
+    actions.append(el("button", { class: "small", title: "Not your record: its plays keep the service's names",
+      onclick: () => confirmAndPost(`“${name}” is not your record? It is removed here; its plays stay on Played, ` +
+        "without the record.", `${base}/forget`, () => show("probable")) }, "Not mine"));
+  }
+  return el("div", { class: "row" },
+    cover(record.cover_url),
+    el("div", { class: "grow" },
+      el("div", { class: "name" }, name),
+      el("div", { class: "meta" }, facts.join(" · "),
+        record.link ? [" · ", el("a", { href: record.link, target: "_blank", rel: "noopener" }, `on ${record.source}`)] : ""),
+      el("div", { class: "meta" }, `Heard: ${heard.join(" · ")}`),
+      record.names_from_service
+        ? el("div", { class: "details" }, "Discogs could not be read just now: the names are the service's.") : "",
+      actions));
 }
 
 // ---------------------------------------------------------------- records

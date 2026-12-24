@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
@@ -237,6 +238,138 @@ class HistoryStore:
             ).fetchone()
         return int(row[0])
 
+    def probable_records(self) -> list[dict[str, Any]]:
+        """
+        Return the records guessed for plays that are none of the user's records, most played first.
+
+        A play keeps the guessed record it was placed on (release id and position; since 0.3 also
+        its page and artist): records the user plays but has not saved or added to Discogs.
+        Per record: its plays, the tracks heard (with the service's names, for when the record's
+        may not be shown), the last play and the names of its latest play.
+        """
+        with self._db.transaction() as db:
+            rows = db.execute(
+                "SELECT release_id, position, artist, title, album, artwork, started_at,"
+                " details_json FROM plays WHERE release_id > 0 AND release_id NOT IN"
+                " (SELECT release_id FROM discogs_releases) ORDER BY started_at DESC"
+            ).fetchall()
+        records: dict[int, dict[str, Any]] = {}
+        for release_id, position, artist, title, album, artwork, started, details_json in rows:
+            details = json.loads(details_json or "{}")
+            service = details.get("service_metadata") or {}
+            record = records.setdefault(
+                int(release_id),
+                {
+                    "release_id": int(release_id),
+                    "title": album,
+                    "artist": details.get("release_artist"),
+                    "cover_url": artwork,
+                    "link": None,
+                    "last_played": float(started),
+                    "plays": 0,
+                    "tracks": {},
+                    # the service's names (stored only where they differ from the shown ones)
+                    "service_album": service.get("album") if service else album,
+                    "service_artwork": service.get("artwork") if service else artwork,
+                },
+            )
+            record["plays"] += 1
+            record["title"] = record["title"] or album
+            record["artist"] = record["artist"] or details.get("release_artist")
+            record["link"] = record["link"] or details.get("release_link")
+            key = str(position or "")
+            track = record["tracks"].setdefault(
+                key,
+                {
+                    "position": position,
+                    "artist": artist,
+                    "title": title,
+                    "times_played": 0,
+                    "service_artist": service.get("artist") if service else artist,
+                    "service_title": service.get("title") if service else title,
+                },
+            )
+            track["times_played"] += 1
+        found = []
+        for record in records.values():
+            tracks = sorted(
+                record.pop("tracks").values(), key=lambda t: _position_order(t["position"])
+            )
+            if not record["artist"]:  # a play from before 0.3: the artist heard most on it
+                names = [t["artist"] for t in tracks if t["artist"]]
+                record["artist"] = max(set(names), key=names.count) if names else None
+            found.append({**record, "tracks": tracks})
+        found.sort(key=lambda r: (-r["plays"], -r["last_played"]))
+        return found
+
+    def probable_count(self) -> int:
+        """Return how many probable records there are (see probable_records)."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT COUNT(DISTINCT release_id) FROM plays WHERE release_id > 0 AND release_id"
+                " NOT IN (SELECT release_id FROM discogs_releases)"
+            ).fetchone()
+        return int(row[0])
+
+    def release_plays(self, release_id: int) -> int:
+        """Return how many plays are placed on a record (a probable one: none of the user's)."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT COUNT(*) FROM plays WHERE release_id=? AND release_id NOT IN"
+                " (SELECT release_id FROM discogs_releases)",
+                (release_id,),
+            ).fetchone()
+        return int(row[0])
+
+    def release_link(self, release_id: int) -> str | None:
+        """Return the page of a guessed record, as its latest play with one keeps it."""
+        with self._db.transaction() as db:
+            row = db.execute(
+                "SELECT json_extract(details_json, '$.release_link') FROM plays"
+                " WHERE release_id=? AND json_extract(details_json, '$.release_link') IS NOT NULL"
+                " ORDER BY started_at DESC LIMIT 1",
+                (release_id,),
+            ).fetchone()
+        return None if row is None else str(row[0])
+
+    def forget_record(self, release_id: int) -> int:
+        """
+        Unlink a guessed record from its plays and learned tracks ("not mine"); return the plays.
+
+        The plays keep the service's names (the record's are Discogs or MusicBrainz content,
+        shown only with the record).
+        """
+        with self._db.transaction() as db:
+            rows = db.execute(
+                "SELECT passage_id, details_json FROM plays WHERE release_id=?", (release_id,)
+            ).fetchall()
+            for passage_id, details_json in rows:
+                details = json.loads(details_json or "{}")
+                for key in ("release_link", "release_artist"):
+                    details.pop(key, None)
+                names = {"album": None, "artwork": None}
+                if service := details.get("service_metadata"):
+                    names = {k: service.get(k) for k in ("artist", "title", "album", "artwork")}
+                assignments = "".join(f", {column}=?" for column in names)
+                db.execute(
+                    f"UPDATE plays SET release_id=NULL, position=NULL, details_json=?{assignments}"  # noqa: S608 - fixed columns
+                    " WHERE passage_id=?",
+                    [json.dumps(details, ensure_ascii=False), *names.values(), passage_id],
+                )
+            linked = db.execute(
+                "SELECT id, metadata_json FROM tracks WHERE json_extract(metadata_json, ?) = ?",
+                (f"$.{DISCOGS_RELEASE_ID}", release_id),
+            ).fetchall()
+            for track_id, metadata_json in linked:
+                metadata = json.loads(str(metadata_json))
+                metadata.pop(DISCOGS_RELEASE_ID, None)
+                metadata.pop(DISCOGS_POSITION, None)
+                db.execute(
+                    "UPDATE tracks SET metadata_json=? WHERE id=?",
+                    (json.dumps(metadata, ensure_ascii=False, separators=(",", ":")), track_id),
+                )
+        return len(rows)
+
     def tracks(self) -> list[dict[str, Any]]:
         """Return every learned track with its plays, size and last play, newest learned first."""
         with self._db.transaction() as db:
@@ -402,6 +535,14 @@ def _learned_length(metadata: dict[str, Any]) -> tuple[float, str] | None:
     if _is_number(value) and float(value) > 0:
         return float(value), "service"
     return None
+
+
+def _position_order(position: str | None) -> tuple[int, str, int, str]:
+    """Sort record positions as on the record: A1, A2, ..., A10, B1, then 1, 2; none last."""
+    text = (position or "").upper()
+    found = re.match(r"([A-Z]*)(\d*)", text)
+    side, number = (found[1], found[2]) if found else ("", "")
+    return (0 if text else 1, side, int(number) if number else 0, text)
 
 
 def _is_number(value: Any) -> TypeIs[float]:

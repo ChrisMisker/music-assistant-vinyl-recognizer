@@ -349,6 +349,10 @@ class PlayPart(Part):
         if passage.metadata and any(passage.metadata.get(k) != shown.get(k) for k in names):
             # the names the service gave, shown on the page when the record's may not be
             details["service_metadata"] = {key: passage.metadata.get(key) for key in names}
+        if record is not None and record.release_link:
+            # a guessed record: its page and artist stay with the play (Probable records)
+            details["release_link"] = record.release_link
+            details["release_artist"] = record.release_artist
         if len(passage.record_tracks) > 1:
             details["records"] = [f"{t.position} {t.release_title}" for t in passage.record_tracks]
         self.play_log(

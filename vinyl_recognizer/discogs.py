@@ -66,6 +66,7 @@ class DiscogsRelease:
     formats: tuple[str, ...]
     cover_url: str | None
     tracks: tuple[DiscogsTrack, ...] = field(default=())
+    master_id: int | None = None  # its master (all its pressings), None without one
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,7 @@ def parse_release(data: dict[str, Any]) -> DiscogsRelease:
         formats=_formats(data.get("formats")),
         cover_url=(primary or {}).get("uri") or None,
         tracks=parse_tracks(data.get("tracklist") or [], artist),
+        master_id=int(data["master_id"]) if data.get("master_id") else None,
     )
 
 

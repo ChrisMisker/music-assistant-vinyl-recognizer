@@ -97,7 +97,7 @@ class _Candidate:
     found_at: float = field(default=0.0)
 
 
-def _record_tracks(release: DiscogsRelease) -> list[CollectionTrack]:
+def _record_tracks(release: DiscogsRelease, link: str | None = None) -> list[CollectionTrack]:
     return [
         CollectionTrack(
             release_id=release.release_id,
@@ -112,6 +112,7 @@ def _record_tracks(release: DiscogsRelease) -> list[CollectionTrack]:
             title=track.title,
             duration_seconds=track.duration_seconds,
             guessed=True,
+            release_link=link,
         )
         for index, track in enumerate(release.tracks)
     ]
@@ -422,7 +423,7 @@ class RecordGuesser:
         candidates = []
         now = self._clock()
         for one in found:
-            tracks = _record_tracks(one.release)
+            tracks = _record_tracks(one.release, one.link)
             if places := placements(tracks, titles):
                 candidates.append(
                     _Candidate(
