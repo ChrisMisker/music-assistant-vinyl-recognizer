@@ -765,7 +765,7 @@ class SongPart(Part):
             and (start := self._plausible_start(passage, hit, window_end)) is not None
         ):
             self.logger.info(
-                "AudD names it %s again, %s %s on %s playing: not %s (passage %s)",
+                "AudD names it %s again, %s %s on %s: not %s (passage %s)",
                 describe(hit),
                 named.position,
                 named.title,

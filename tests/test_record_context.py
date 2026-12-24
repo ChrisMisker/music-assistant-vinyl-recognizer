@@ -1151,7 +1151,7 @@ async def test_two_answers_for_another_track_of_the_record_playing_rename(
     passage = h.engine.passage
     assert passage.metadata["title"] == "Song 4"
     assert h.published[-1]["title"] == "Song 4"
-    assert any("again, B1 Song 4 on The Record playing" in m for m in _messages(caplog))
+    assert any("again, B1 Song 4 on The Record: not" in m for m in _messages(caplog))
 
 
 async def test_two_answers_for_a_song_on_no_record_keep_the_name_unlearned(
@@ -1168,3 +1168,19 @@ async def test_two_answers_for_a_song_on_no_record_keep_the_name_unlearned(
     passage = h.engine.passage
     assert passage.metadata["title"] == "Song 1"
     assert passage.title_doubted
+
+
+async def test_before_any_record_is_known_a_record_of_the_collection_decides(
+    make_harness: Any,
+) -> None:
+    # the first track of a session: Shazam said The War on Drugs, then twice the Bee Gees'
+    # Message To You, which is on The Many Faces Of
+    later = {**metadata_for(3), "audd_timecode": "00:40", "duration_seconds": 120.0}
+    h = make_harness(
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+        audd_script=[metadata_for(8), later, later],
+    )
+    await h.play(3, 90)
+    assert h.engine.passage.metadata["title"] == "Song 3"
+    assert h.published[-1]["title"] == "Song 3"
