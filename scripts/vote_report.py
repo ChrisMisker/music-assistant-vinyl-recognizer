@@ -39,7 +39,7 @@ BETWEEN = re.compile(
 PLACED = re.compile(r"RECORD CONTEXT: .+ after all: .*\(passage (\w{8}), found from")
 # a track found on a record, then shown with the record's names (the line names no passage: the
 # one found on the record last)
-ON_RECORD = re.compile(r"RECORD CONTEXT: .+ is \S+ on .+ \[\d+\] \(passage (\w{8})\)$")
+ON_RECORD = re.compile(r"RECORD CONTEXT: .+ is \S+ on .* \[-?\d+\] \(passage (\w{8})\)$")
 SHOWN = re.compile(r"Reported the record's names: \S+ (.+)$")
 # one history entry for several passages (a quiet moment, a song past its length): logged when a
 # passage joins the play of an earlier one
