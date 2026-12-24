@@ -37,6 +37,10 @@ BETWEEN = re.compile(
     r"RECORD CONTEXT: unidentified passage (\w{8}) lies between .*: it is \S+ (.+?) \(found"
 )
 PLACED = re.compile(r"RECORD CONTEXT: .+ after all: .*\(passage (\w{8}), found from")
+# a track found on a record, then shown with the record's names (the line names no passage: the
+# one found on the record last)
+ON_RECORD = re.compile(r"RECORD CONTEXT: .+ is \S+ on .+ \[\d+\] \(passage (\w{8})\)$")
+SHOWN = re.compile(r"Reported the record's names: \S+ (.+)$")
 # one history entry for several passages (a quiet moment, a song past its length): logged when a
 # passage joins the play of an earlier one
 JOINED = re.compile(r"Passage (\w{8}) is part of the same play as passage (\w{8})")
@@ -67,6 +71,7 @@ class Passage:
     audd_calls: int = 0
     candidates: list[Candidate] = field(default_factory=list)
     record: str | None = None  # predicted / confirmed / between / placed (record context)
+    shown: str | None = None  # the record's names shown for it ("Artist - Title"), if any
     joins: datetime | None = None  # start of the passage whose history entry this one joined
 
 
@@ -76,6 +81,7 @@ class Log:
 
     passages: dict[str, Passage] = field(default_factory=dict)
     versions: list[str] = field(default_factory=list)
+    on_record: str | None = None  # the passage found on a record last
 
     def line(self, when: datetime, text: str) -> None:  # noqa: C901, PLR0912 - flat dispatch per line type
         """Apply one log line."""
@@ -99,6 +105,10 @@ class Log:
             if passage := self.passages.get(identified.group(4)):
                 passage.track, passage.via = identified.group(1), identified.group(2)
                 passage.after = int(identified.group(3))
+        elif on_record := ON_RECORD.search(text):
+            self.on_record = on_record.group(1)
+        elif (shown := SHOWN.search(text)) and (passage := self.passages.get(self.on_record or "")):
+            passage.shown = _without_album(shown.group(1))
         elif record := _record_context(text):
             self._record(when, *record)
         elif hit := AUDD_HIT.search(text):
@@ -149,6 +159,16 @@ def _record_context(text: str) -> tuple[str, str, str | None] | None:
     if found := PLACED.search(text):
         return "placed", found.group(1), None
     return None
+
+
+def _without_album(text: str) -> str:
+    """Return "Artist - Title" of "Artist - Title (Album)": the album is the last bracketed part."""
+    depth = 0
+    for index in range(len(text) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(text[index], 0)
+        if depth == 0:
+            return text[:index].rstrip()
+    return text
 
 
 def _seconds(passage: Passage, when: datetime) -> int:

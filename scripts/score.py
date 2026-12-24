@@ -185,12 +185,13 @@ def score(lines: list[str], songs: list[TruthSong], same: Any = _same) -> list[S
         previous_end = song.music_to
         mine = [p for p in passages if _overlap(p, song) > BOUNDARY_SECONDS]
         for p in mine:
-            if p.track is None:
+            name = _shown(p)
+            if name is None:
                 continue
             length = p.seconds or 0
-            if not song.named(p.track, same):
+            if not song.named(name, same):
                 if _overlap(p, song) * 2 >= length:  # mostly this song's music: a wrong name
-                    result.wrong_names.append(p.track)
+                    result.wrong_names.append(name)
                 continue
             if p.joins is None:
                 result.entries += 1
@@ -200,10 +201,15 @@ def score(lines: list[str], songs: list[TruthSong], same: Any = _same) -> list[S
             if p.passage_id in starts and song.start_known:
                 engine_start = p.started + timedelta(seconds=starts[p.passage_id])
                 result.position_error = (engine_start - song.song_start).total_seconds()
-        if not any(p.track and song.named(p.track, same) for p in mine):
+        if not any((name := _shown(p)) and song.named(name, same) for p in mine):
             result.entries += sum(1 for p in mine if p.track is None and p.joins is None)
         scores.append(result)
     return scores
+
+
+def _shown(passage: Passage) -> str | None:
+    """Return the name a passage showed last: the record's names once it was found on a record."""
+    return passage.shown or passage.track
 
 
 def totals(scores: list[SongScore]) -> dict[str, Any]:
