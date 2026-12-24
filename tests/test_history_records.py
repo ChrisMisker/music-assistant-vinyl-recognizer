@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from tests.conftest import metadata_for
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.discogs import CollectionItem, DiscogsRelease, DiscogsTrack
 from vinyl_recognizer.engine.record import RecordPart
 from vinyl_recognizer.engine.rules import PREDICTED
 from vinyl_recognizer.history import HistoryStore, PlayRecord
@@ -148,3 +149,39 @@ def test_a_side_without_an_album_keeps_the_album_shown(db_path: Path) -> None:
     (one,) = PlayedRecords(db).find("Artist 1", "Song 1")
     now = {"artist": "Artist 1", "title": "Song 1", "album": "Shown Now"}
     assert RecordPart._display(now, one)["album"] == "Shown Now"
+
+
+async def test_a_record_found_beats_the_side_played_before(
+    make_harness: Any, db_path: Path
+) -> None:
+    # song 1 is on no record: the side played before is the record in context; song 2 is on a
+    # record of the collection (or a guessed one): that record is shown, not the side
+    db = FingerprintDatabase(db_path)
+    _played(db, [1, 3, 2])
+    store = CollectionStore(db)
+    store.replace_collection(
+        [CollectionItem(77, "The Record", "Various", 1979, ("Vinyl", "LP"), None, "2026-01-01")]
+    )
+    store.save_tracklist(
+        DiscogsRelease(
+            77,
+            "The Record",
+            "Various",
+            1979,
+            ("Vinyl", "LP"),
+            None,
+            (
+                DiscogsTrack("A1", "A", "Artist 2", "Song 2", 40.0),
+                DiscogsTrack("A2", "A", "Artist 3", "Song 3", 30.0),
+            ),
+        )
+    )
+    lookup = RecordLookup(store, None, _inline, played=PlayedRecords(db))
+    h = make_harness(
+        records=lookup, audd_known={1, 2}, durations={1: 60.0, 2: 40.0}, check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    assert h.published[-1]["album"] == "The Record"
+    h.engine.close()

@@ -125,6 +125,11 @@ class CollectionTrack:
     from_history: bool = False
 
 
+def from_play_history(release_id: int) -> bool:
+    """Return whether a release id is a side from the play history (history_records: below 0)."""
+    return release_id < 0
+
+
 @dataclass(frozen=True)
 class UnconfirmedPlay:
     """

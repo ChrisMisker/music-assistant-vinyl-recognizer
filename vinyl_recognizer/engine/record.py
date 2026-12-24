@@ -27,7 +27,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..collection import UnconfirmedPlay, same_artist, similar_title
+from ..collection import UnconfirmedPlay, from_play_history, same_artist, similar_title
 from ..database import (
     ALIASES,
     DISCOGS_POSITION,
@@ -799,6 +799,9 @@ class RecordPart(Part):
             preferred = [predicted.release_id] if predicted is not None else []
             if self.record_release is not None and self.record_release not in preferred:
                 preferred.append(self.record_release)
+            if any(not t.from_history for t in candidates):
+                # a record found beats a side from the play history in context (only a fallback)
+                preferred = [r for r in preferred if not from_play_history(r)]
             if same := [track for track in candidates if track.release_id in preferred]:
                 candidates = same  # the record in context decides between records
             else:

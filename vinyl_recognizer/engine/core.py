@@ -278,7 +278,7 @@ class RecognitionEngine:
             or self.stopped
             or passage is None
             or not passage.identified
-            or passage.record_tracks
+            or any(not t.from_history for t in passage.record_tracks)  # a side played before: again
             or passage.metadata is None
         ):
             return
