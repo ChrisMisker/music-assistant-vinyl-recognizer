@@ -133,6 +133,29 @@ def _quote(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# where a service's credit of several acts splits: "Bruno Mars, Anderson .Paak & Silk Sonic"
+_CREDIT_SPLIT = re.compile(
+    r"\s*(?:&|,|\+|/|\b(?:and|feat|featuring|ft|with|vs|x)\b\.?)\s*", re.IGNORECASE
+)
+
+
+def artist_query(artist: str) -> str:
+    """
+    Return the artist part of a recording search: the credit, or any of its acts.
+
+    A service credits a collaboration as one line ("Bruno Mars, Anderson .Paak & Silk Sonic")
+    where MusicBrainz credits the album to one act ("Silk Sonic"), and the line alone found only
+    compilations (2026-12-24): the album never came in. A single act gives the phrase alone.
+    """
+    acts = [artist]
+    for part in _CREDIT_SPLIT.split(artist):
+        if len(part := part.strip()) > 1 and part.casefold() not in {a.casefold() for a in acts}:
+            acts.append(part)
+    if len(acts) == 1:
+        return f"artist:{_quote(artist)}"
+    return "artist:(" + " OR ".join(_quote(a) for a in acts) + ")"
+
+
 def _credit(names: list[dict[str, Any]] | None) -> str:
     return "".join(
         f"{c.get('name') or (c.get('artist') or {}).get('name') or ''}{c.get('joinphrase') or ''}"
@@ -391,7 +414,7 @@ class MusicBrainzClient:
         found = parse_placements(
             await self._get(
                 "/recording",
-                {"query": f"{query} AND artist:{_quote(artist)}", "limit": SEARCH_LIMIT},
+                {"query": f"{query} AND {artist_query(artist)}", "limit": SEARCH_LIMIT},
             )
             if artist
             else {}

@@ -16,6 +16,7 @@ from vinyl_recognizer.musicbrainz import (
     MusicBrainzClient,
     MusicBrainzError,
     Placement,
+    artist_query,
     is_musicbrainz_number,
     parse_barcode,
     parse_editions,
@@ -329,3 +330,17 @@ async def test_musicbrainz_itself_when_music_assistants_is_missing_or_fails() ->
 
 def _raise_attribute_error() -> None:
     raise AttributeError("metadata")  # an MA without mass.metadata.musicbrainz
+
+
+def test_a_credit_of_several_acts_is_searched_by_each_act() -> None:
+    # Silk Sonic, 2026-12-24: Shazam's credit line found only compilations, never the album
+    assert artist_query("Silk Sonic") == 'artist:"Silk Sonic"'
+    assert artist_query("Bruno Mars, Anderson .Paak & Silk Sonic") == (
+        'artist:("Bruno Mars, Anderson .Paak & Silk Sonic" OR "Bruno Mars" OR "Anderson .Paak"'
+        ' OR "Silk Sonic")'
+    )
+    assert (
+        artist_query("Peabo Bryson Feat. Roberta Flack")
+        == 'artist:("Peabo Bryson Feat. Roberta Flack" OR "Peabo Bryson" OR "Roberta Flack")'
+    )
+    assert artist_query('Nat "King" Cole') == 'artist:"Nat \\"King\\" Cole"'
