@@ -1064,3 +1064,52 @@ async def test_a_short_bump_as_the_needle_goes_down_hands_the_side_start_on(
     await h.quiet(17)
     await h.play(1, 5)
     assert h.engine.passage.opens_side
+
+
+async def test_an_answer_spanning_the_predicted_track_names_it(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Coldplay Ghost Stories, 2026-12-11): Shazam knew B4.1-B4.3 as one track."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    # Song 3 (A3) from the start of the passage, as long as A2 + A3 on the record (40 + 30 s)
+    spanning = {**metadata_for(3), "audd_timecode": "00:24", "duration_seconds": 70.0}
+    h.audd_script = [spanning]
+    await h.play(2, 30)
+    passage = h.engine.passage
+    assert passage.identified
+    assert passage.metadata["title"] == "Song 2"
+    assert h.published[-1]["title"] == "Song 2"
+    assert any("which spans A2 Song 2 up to A3 Song 3" in m for m in _messages(caplog))
+
+
+async def test_an_answer_for_a_later_track_of_another_length_is_that_track(
+    make_harness: Any,
+) -> None:
+    # a skipped track: the answer's length is its own, not the predicted track's and more
+    h = make_harness(
+        audd_known={1}, durations={1: 60.0}, records=FakeRecords(RECORD), check_predictions=True
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.audd_script = [{**metadata_for(3), "audd_timecode": "00:24", "duration_seconds": 30.0}]
+    await h.play(3, 30)
+    assert h.engine.passage.metadata["title"] == "Song 3"
+
+
+async def test_a_silent_stretch_on_the_tracklist_is_not_predicted(make_harness: Any) -> None:
+    # Ghost Stories B4.2 "(silence)" between Fly On and the hidden O
+    record = [
+        SIDE_A[0],
+        replace(SIDE_A[1], title="(Silence)", artist=""),
+        SIDE_A[2],
+    ]
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords(record))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(3, 1)
+    assert _titles(h)[-1] == ("Song 3", True)

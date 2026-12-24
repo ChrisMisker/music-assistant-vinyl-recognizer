@@ -4,9 +4,11 @@ Record: which record, side and track, and what comes next.
 Only with a collection (Discogs or own records).
 
 1. place an identified song on a record (attach_record): play order, side start, recent plays.
-2. predict the next track during the gap (prepare_prediction) and show it as not confirmed yet
-   when the next passage opens (apply_prediction).
-3. confirm the prediction, first rung that answers: the service names it (check_prediction) >
+2. predict the next track during the gap (prepare_prediction; a silent stretch on the tracklist is
+   skipped, _next_music) and show it as not confirmed yet when the next passage opens
+   (apply_prediction).
+3. confirm the prediction, first rung that answers: the service names it (check_prediction; an
+   answer spanning it up to a later track of its side names it too, spanned_prediction) >
    it ended at its length on the record (record_context_at_gap) > the next track follows it
    (_confirm_by_neighbour) > the side ended after it (_confirm_at_side_end).
 4. drop the prediction: it runs past its record length (past_record_length), another song is
@@ -20,6 +22,7 @@ Only with a collection (Discogs or own records).
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -36,11 +39,11 @@ from ..database import (
 from ..fingerprints import Fingerprints, density_subset
 from ..history import OUTCOME_CONFIRMED, OUTCOME_NOT_CONFIRMED, OUTCOME_PREDICTED
 from ..musicbrainz import is_musicbrainz_number
-from ..recognition import NoMatch
+from ..recognition import NoMatch, hit_timecode
 from . import rules
 from .base import Part
 from .evidence import same_audio_votes
-from .names import describe
+from .names import describe, same_song
 from .service import ServiceFailed
 from .timeline import LENGTH_RECORD, TrackLength, length_measured, positive_number
 
@@ -48,6 +51,10 @@ if TYPE_CHECKING:
     from ..collection import CollectionTrack, RecordSource
     from .core import RecognitionEngine
     from .passage import Passage
+
+
+# a "track" that is only a silent stretch (Discogs: "(Silence)", "[silence]", "Silence")
+SILENCE_TITLE = re.compile(r"\W*silence\W*", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -345,6 +352,74 @@ class RecordPart(Part):
         )
         return True
 
+    async def spanned_prediction(
+        self, passage: Passage, hit: dict[str, Any], window_end: float
+    ) -> dict[str, Any]:
+        """
+        Return the answer, or the predicted track when the answer spans it (a hidden track).
+
+        A service sometimes knows a side's last tracks as one: Shazam's "O (Hidden Track)", 467 s
+        = B4.1 Fly On 227 s + B4.2 silence 151 s + B4.3 O 84 s (Coldplay, Ghost Stories,
+        2026-12-11; Fly On was shown and learned as O). An answer naming a later track of the
+        predicted track's side, whose song starts with the passage and whose length is the
+        record's from the predicted track up to that track, names the predicted track.
+        """
+        predicted, records = passage.prediction, self.collection
+        length, timecode = hit.get("duration_seconds"), hit_timecode(hit)
+        if (
+            predicted is None
+            or records is None
+            or predicted.guessed
+            or not positive_number(length)
+            or timecode is None
+            or same_song(hit, {"artist": predicted.artist, "title": predicted.title})
+            or abs(window_end - timecode + passage.intro_seconds)
+            > rules.CONTINUATION_TOLERANCE_SECONDS
+        ):
+            return hit
+        named = [
+            track
+            for track in await records.on_record(predicted.release_id, str(hit.get("title") or ""))
+            if track.side == predicted.side and track.track_index > predicted.track_index
+        ]
+        if not named:
+            return hit
+        total = 0.0
+        track: CollectionTrack | None = predicted
+        while track is not None and track.track_index <= named[0].track_index:
+            if (played := self.played_length(track)) is None:
+                return hit
+            total += played
+            track = await records.following(track)
+        if abs(total - float(length)) > rules.RECORD_LENGTH_TOLERANCE_SECONDS:
+            return hit
+        self.logger.info(
+            "RECORD CONTEXT: %s names %s (%.0fs), which spans %s %s up to %s %s on %s: "
+            "taken as %s %s (passage %s)",
+            self.service.service_name,
+            describe(hit),
+            float(length),
+            predicted.position,
+            predicted.title,
+            named[0].position,
+            named[0].title,
+            predicted.release_title,
+            predicted.position,
+            predicted.title,
+            passage.short_id,
+        )
+        taken = {
+            key: value
+            for key, value in hit.items()
+            if key not in {"isrc", "apple_music_id", "spotify_id", "deezer_id", "uri", "song_link"}
+        }
+        taken.update(
+            artist=predicted.artist or hit.get("artist"),
+            title=predicted.title,
+            duration_seconds=self.played_length(predicted),
+        )
+        return taken
+
     def past_record_length(self, passage: Passage) -> None:
         """
         Drop a prediction that plays well past its length on the record: recognize it instead.
@@ -608,7 +683,7 @@ class RecordPart(Part):
                     source_id,
                 )
                 return None
-        following = [await records.following(track) for track in fitting]
+        following = [await self._next_music(records, track) for track in fitting]
         nexts = [track for track in following if track is not None]
         if len(nexts) < len(following):
             self.logger.info(
@@ -628,6 +703,19 @@ class RecordPart(Part):
             )
             return None
         return nexts[0]
+
+    @staticmethod
+    async def _next_music(records: RecordSource, track: CollectionTrack) -> CollectionTrack | None:
+        """
+        Return the next track on the side that is music: Discogs lists a silent stretch as a track.
+
+        Ghost Stories B4.2 "(silence)" (151 s before the hidden B4.3, 2026-12-11) would have been
+        shown as the next track.
+        """
+        following = await records.following(track)
+        while following is not None and SILENCE_TITLE.fullmatch(following.title):
+            following = await records.following(following)
+        return following
 
     def apply_prediction(self, passage: Passage, track: CollectionTrack) -> None:
         """Show the predicted track for a passage that has just started (not identified yet)."""

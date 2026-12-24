@@ -2584,3 +2584,20 @@ async def test_a_session_long_after_the_previous_one_starts_a_side(
     await second.play(1, 60, start=90)
     await second.quiet(GAP)
     assert len([p for p in second.plays if isinstance(p, PlayRecord)]) == 1  # a new play
+
+
+async def test_quiet_audio_after_a_quiet_moment_is_not_counted_as_silence(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Coldplay Oceans, 2026-12-11): an ambient tail below the resume level."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 300})
+    await h.play(1, 30)
+    await h.quiet(QUIET_MOMENT)
+    await h.quiet(30, level=300)  # quiet music of the same song, below the resume level
+    h.now += 30.0 + QUIET_MOMENT + 30.0
+    await h.play(1, 80, start=30 + QUIET_MOMENT + 30)
+    await h.quiet(GAP)
+    records = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert len(records) == 1  # one history entry, though the gap lasted longer than 20 s
+    assert messages(caplog, "is part of the same play as passage")

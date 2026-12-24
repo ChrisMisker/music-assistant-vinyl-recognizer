@@ -300,7 +300,8 @@ class SongPart(Part):
             return None
         if await self.holds_back(passage, hit) or not self.is_current(passage):
             return None  # one answer against the record: asked again
-        return hit
+        hit = await self.record.spanned_prediction(passage, hit, window_end)
+        return hit if self.is_current(passage) else None
 
     async def holds_back(self, passage: Passage, hit: dict[str, Any]) -> bool:
         """

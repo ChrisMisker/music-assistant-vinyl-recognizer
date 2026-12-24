@@ -8,8 +8,8 @@ refusal by Music Assistant stops recognizing (the source has metadata of its own
 The Played page: one entry per song play (log_play, play_outcome); parts join it, first rung
 that answers:
 1. the same song going on across a soft boundary (join_after_soft_boundary).
-2. the same song after a quiet moment, at the same song position (continues_play,
-   _join_last_entry).
+2. the same song after a quiet moment (silence only: quiet audio below the resume level is the
+   song's), at the same song position (continues_play, _join_last_entry).
 note_closed remembers the closed play that the next passage is judged against; hand_over/take_over
 carry it to the next session of the same source (a player switch restarts the session mid-song:
 Lover's Cross, 2026-12-21).
@@ -156,7 +156,10 @@ class PlayPart(Part):
             or last[0] != track_id
             or chain[0] != track_id
             or not passage.after_gap
-            or passage.opened_at - self.segment.last_close_at > rules.REJOIN_MAX_SILENCE_SECONDS
+            # silence only: quiet audio before the passage (an ambient outro below the resume
+            # level, Coldplay Oceans 2026-12-11) is music of the same song, not a pause
+            or passage.opened_at - passage.intro_seconds - self.segment.last_close_at
+            > rules.REJOIN_MAX_SILENCE_SECONDS
         ):
             return None
         began = passage.opened_at + start  # where this part puts the song start
