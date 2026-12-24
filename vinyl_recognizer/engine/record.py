@@ -301,12 +301,14 @@ class RecordPart(Part):
 
         Discogs writes names as they are printed on the record. A compilation track without its
         own artist on Discogs gets the release artist ("Various"): then the known artist stays.
+        A side from the play history whose play had no album keeps the current album.
         """
         shown = dict(metadata)
         if artist_key(track.artist) not in {"", "various"}:
             shown["artist"] = track.artist
         shown["title"] = track.title
-        shown["album"] = track.release_title
+        if track.release_title:
+            shown["album"] = track.release_title
         if track.cover_url:
             shown["artwork"] = track.cover_url
         return shown

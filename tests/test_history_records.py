@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from tests.conftest import metadata_for
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
+from vinyl_recognizer.engine.record import RecordPart
 from vinyl_recognizer.engine.rules import PREDICTED
 from vinyl_recognizer.history import HistoryStore, PlayRecord
 from vinyl_recognizer.history_records import HISTORY_RUN_GAP_SECONDS, PlayedRecords
@@ -26,6 +27,7 @@ def _played(
     gap: float = 4.0,
     seconds: float = 60.0,
     source: str | None = None,
+    album: str | None = "Some Album",
 ) -> float:
     """Store plays of these songs in a row (None: an unrecognized passage); return the end."""
     history = HistoryStore(db)
@@ -40,7 +42,7 @@ def _played(
                 track_id=track_id,
                 artist=f"Artist {song}" if song is not None else None,
                 title=f"Song {song}" if song is not None else None,
-                album="Some Album",
+                album=album,
                 source=source,
             )
         )
@@ -138,3 +140,11 @@ async def test_a_side_played_before_predicts_the_next_track(
     # not a record: the play history stores no record for these plays
     assert [p.release_id for p in h.plays if hasattr(p, "release_id")] == [None, None]
     h.engine.close()
+
+
+def test_a_side_without_an_album_keeps_the_album_shown(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    _played(db, [1, 2], album=None)
+    (one,) = PlayedRecords(db).find("Artist 1", "Song 1")
+    now = {"artist": "Artist 1", "title": "Song 1", "album": "Shown Now"}
+    assert RecordPart._display(now, one)["album"] == "Shown Now"
