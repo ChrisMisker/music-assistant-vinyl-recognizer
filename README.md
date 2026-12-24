@@ -18,6 +18,12 @@ click, but you don't have to.
 >
 > **It requires Music Assistant 2.11 or later.**
 
+## What's new in 0.2.5
+
+**No more dropouts at track changes on lighter hardware.** On a Home Assistant Green, the memory clean-up Vinyl
+Recognizer ran in every pause between tracks could take almost a second and cut into the start of the next track. A
+short pause now gets only a light clean-up; the full one waits until the record has ended.
+
 ## What's new in 0.2.4
 
 **Connect Discogs from the page.** The *Connect Discogs* button on *My records* did nothing on a new installation. It
@@ -27,12 +33,6 @@ now opens a small window right on the page: make a token on Discogs, paste it, d
 
 **No more stutter warning at startup.** Music Assistant's newest versions warned that Vinyl Recognizer held up the
 event loop for a moment when it started. Its code now loads in the background, so the warning is gone.
-
-## What's new in 0.2.2
-
-**Quiet turntables work from the first record.** On a source with a low input level, the music was often taken for
-silence (the page said *Silence* while a record played) until the noise level between tracks had been learned. Now
-the silence detection follows the level of the music from the start.
 
 ## What's new in 0.2
 

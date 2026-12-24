@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.5 (unreleased)
+
+**No more dropouts at track changes on lighter hardware.** To keep Python's memory clean-up out of the music, Vinyl
+Recognizer ran a full clean-up in every silence between tracks. On a Home Assistant Blue that takes about 0.3 s, but
+on a Home Assistant Green it took close to a second: longer than the players' buffer. When the next track started
+within a few seconds, you heard a short dropout right at its start. Now a short pause gets only a light clean-up of
+what is new (a few milliseconds), and the full clean-up waits for a long silence, when the record has ended. Thanks
+to rywill1322 for the report and the measurements (#5).
+
+- Nothing to set up. It helps every installation; slower hardware notices it most.
+- A player switch or a network reconnect in the middle of a track no longer starts a full clean-up either.
+- Nothing changes in recognition, or in what is sent or stored. The debug log line *Collected garbage in a silence*
+  now says whether it was light or full.
+
 ## 0.2.4 (2026-12-23)
 
 **Connect Discogs right from the page.** Without a Discogs token, *My records* offers a *Connect Discogs* button. It

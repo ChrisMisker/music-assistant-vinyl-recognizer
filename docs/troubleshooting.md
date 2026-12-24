@@ -40,7 +40,7 @@ recognition service name the one in use: `Shazam`, `AudD`, or `Shazam + AudD` (S
 | `Local end check: … plays here, but from …s, not near the end …` | A known track was found after the implied end, but at a position that does not fit a needle drop: ignored. |
 | `The gap at …s fits the end AudD's timecode implied` | After a needle drop, the silence came where AudD's position said the track would end: the position was right and is stored. |
 | `Track …: observed length …s noted` / `… adopted` | A track's length was measured on your record; once two measurements agree it replaces AudD's length (needed on records without silence between tracks). |
-| `Event loop stalled … ms` | Only with input recording or debug logging on: Music Assistant's main loop was late; the line names what the provider was doing. Stalls during the silence between tracks are harmless. |
+| `Event loop stalled … ms` | Only with input recording or debug logging on: Music Assistant's main loop was late; the line names what the provider was doing. `gc light in a silence` (every pause, a few ms) and `gc full in a silence` (once the record has ended, up to ~1 s on slower hardware) are the provider's memory clean-up, timed to fall in a silence. |
 | `Speed calibration: AudD missed at …; trying the same sample at up to N other speeds` | The source is not calibrated yet: the same sample goes to AudD at other speeds (once). |
 | `Speed calibration: AudD named … from -2.00% to -1.00%: estimate -1.50%` | The speed AudD needs for this turntable was found; it is stored and used from now on. |
 | `Speed calibration: AudD hit at …: estimate … -> …` | Every identification by AudD refines the learned speed a little. |
