@@ -53,6 +53,10 @@ class Passage:
     title_checks_left: int = 0  # AudD's title came with an implausible timecode: ask again
     title_doubted: bool = False  # until a title check answers: windows kept, not learned
     title_checks_unanswered: int = 0
+    # doubted because the record does not back a service's name (Song.ask_second_opinion): an
+    # answer naming another song keeps the doubt and asks once more; the name is never replaced
+    second_opinion: bool = False
+    second_opinion_against: int = 0  # answers that named another song
     # the exact song start (passage time) of the play this passage continues without a gap: a
     # gap's length is measured from it, not from this part's own local position
     play_song_start_at: float | None = None

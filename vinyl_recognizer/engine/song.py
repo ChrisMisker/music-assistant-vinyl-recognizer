@@ -12,9 +12,11 @@ Ladder (recognize, every lookup of an unidentified passage):
 identify then makes it the passage's song: timing from the Timeline part, the report from the
 Play part, the record from the Record part.
 
-Doubt: a name that came with an implausible position is checked once more (check_title); no
-answer keeps the doubt and asks again a few times (_title_check_unanswered); until it is
-settled the early windows are not learned (_end_title_doubt).
+Doubt: a name that came with an implausible position is checked once more (check_title); so is,
+with a free service, a service's name the record does not back (ask_second_opinion: another song
+then only keeps the doubt, it never renames). No answer keeps the doubt and asks again a few times
+(_title_check_unanswered); until it is settled the early windows are not learned
+(_end_title_doubt).
 
 Names are compared only with names.same_song ("the same song?") and names.same_recording
 ("the same recording?").
@@ -262,6 +264,9 @@ class SongPart(Part):
             )
             if not self.is_current(passage):
                 return
+        # with a prediction the record backs the answer: the predicted track, or a track of the side
+        # playing (a skipped one); one on no side was held for a second answer (holds_back)
+        backed = passage.prediction is not None
         self.identify(
             passage,
             track_id,
@@ -271,6 +276,8 @@ class SongPart(Part):
             song_start_exact=exact,
             duration=duration,
         )
+        if not backed:
+            self.ask_second_opinion(passage, metadata)
         await self.memory.settle(passage)
         # Learn every lookup window of this passage, including the one AudD identified.
         if not passage.early_windows or passage.early_windows[-1][0] != window_end:
@@ -588,6 +595,9 @@ class SongPart(Part):
             if agreed and self.is_current(passage) and passage.metadata is not None:
                 self.play.reshow(passage, passage.metadata)
             return
+        if passage.second_opinion:
+            self._second_opinion_against(passage, hit, old_metadata)
+            return
         start = self.timeline.start_from_timecode(passage, window_end, hit_timecode(hit))
         if start is None or start < -rules.LOCAL_START_PRIOR_SECONDS:
             self.logger.info(
@@ -646,6 +656,34 @@ class SongPart(Part):
         """Use the stored metadata of the passage's track (a check filled in a field)."""
         passage.metadata = metadata
 
+    def ask_second_opinion(self, passage: Passage, metadata: dict[str, Any]) -> None:
+        """
+        Doubt a service's name that no record prediction backs: one more answer a little later.
+
+        A free service only (Shazam: requests are not counted; AudD's are paid). Measured on the
+        case library (2026-12-24, docs/measurements/2026-12-24-second-check): a second answer ~45 s
+        later caught Careless Whisper for I'm Your Man and Freemasons for For Emily, but also said
+        Dice for Percy Sledge twice in a row: so it only doubts (nothing learned until an answer
+        agrees), it never renames. A part of a play named before, or a name already in doubt, has
+        its own checks.
+        """
+        if (
+            not self.record.check_predictions
+            or passage.continues is not None
+            or passage.title_doubted
+            or not self.is_current(passage)
+        ):
+            return
+        self.doubt_title(passage)
+        passage.second_opinion = True
+        self.logger.info(
+            "Asking %s once more about %s a little later: the record does not back it; not "
+            "learned until then (passage %s)",
+            self.service.service_name,
+            describe(metadata),
+            passage.short_id,
+        )
+
     @staticmethod
     def doubt_title(passage: Passage) -> None:
         """Doubt the passage's name: check it with the service, learn nothing early meanwhile."""
@@ -657,6 +695,28 @@ class SongPart(Part):
         """Take the doubt away without a title check (another check confirmed the name)."""
         passage.title_checks_left = 0
         passage.title_doubted = False
+
+    def _second_opinion_against(
+        self, passage: Passage, hit: dict[str, Any], metadata: dict[str, Any]
+    ) -> None:
+        """Another song in the second opinion: ask once more; two such answers keep the doubt."""
+        passage.second_opinion_against += 1
+        if passage.second_opinion_against < rules.SECOND_OPINION_ANSWERS_AGAINST:
+            passage.title_checks_left = 1
+            self.logger.info(
+                "AudD names it %s, not %s: asking once more, not learned meanwhile (passage %s)",
+                describe(hit),
+                describe(metadata),
+                passage.short_id,
+            )
+            return
+        self.logger.info(
+            "AudD names it %s, not %s, again: %s stays shown but is not learned (passage %s)",
+            describe(hit),
+            describe(metadata),
+            describe(metadata),
+            passage.short_id,
+        )
 
     def _title_check_unanswered(self, passage: Passage, metadata: dict[str, Any]) -> None:
         """No answer is no confirmation: keep the doubt and ask again later (a few times)."""

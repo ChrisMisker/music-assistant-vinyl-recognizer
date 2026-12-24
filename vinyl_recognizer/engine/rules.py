@@ -137,6 +137,10 @@ MAX_TITLE_CHECKS_PER_PASSAGE = 1
 # at the service's cadence, at most this many times in all; a passage that ends still in doubt is
 # not learned.
 MAX_UNANSWERED_TITLE_CHECKS = 3
+# A second opinion (a free service's name the record does not back, Song.ask_second_opinion) that
+# names another song asks once more; this many answers against it keep the name unlearned for the
+# play (2026-12-24 case library: the tie-breaker kept The Ronettes' Sleigh Ride against a cover).
+SECOND_OPINION_ANSWERS_AGAINST = 2
 # The same far timecode is also a real needle drop (Olivia Dean, 2026-11-24: needle at 2:09, AudD
 # right, but the next track played 2.5 min under the old name because no gap came). So AudD is
 # asked once more when its own timecode says the song ended: the sample then starts this many

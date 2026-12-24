@@ -2601,3 +2601,63 @@ async def test_quiet_audio_after_a_quiet_moment_is_not_counted_as_silence(
     records = [p for p in h.plays if isinstance(p, PlayRecord)]
     assert len(records) == 1  # one history entry, though the gap lasted longer than 20 s
     assert messages(caplog, "is part of the same play as passage")
+
+
+def _learned_for(h: Any, passage_id: str) -> int:
+    return sum(1 for _, p in h.references() if p == passage_id)
+
+
+async def test_a_free_service_name_is_learned_once_a_second_answer_agrees(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 120}, check_predictions=True)
+    await h.play(1, 30)
+    passage = h.engine.passage
+    assert passage.identified
+    assert passage.title_doubted
+    assert _learned_for(h, passage.id) == 0  # nothing learned before the second answer
+    await h.play(1, 60, start=30)
+    assert messages(caplog, "once more about Artist 1 - Song 1")
+    assert not passage.title_doubted
+    assert _learned_for(h, passage.id) > 0
+
+
+async def test_two_answers_against_a_free_service_name_keep_it_unlearned(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Percy Sledge named Dice twice: the shown name stays, nothing is learned, nothing renamed."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        durations={1: 150},
+        check_predictions=True,
+        audd_script=[PLAYING, metadata_for(8), metadata_for(8)],
+    )
+    await h.play(1, 120)
+    passage = h.engine.passage
+    assert passage.metadata["title"] == "Song 1"
+    assert h.published[-1]["title"] == "Song 1"
+    assert passage.title_doubted
+    assert _learned_for(h, passage.id) == 0
+    assert messages(caplog, "again: Artist 1 - Song 1 stays shown but is not learned")
+
+
+async def test_a_tie_breaker_for_the_first_name_lets_it_be_learned(make_harness: Any) -> None:
+    # Sleigh Ride: one sample named a cover, the next one the Ronettes again
+    h = make_harness(
+        durations={1: 150}, check_predictions=True, audd_script=[PLAYING, metadata_for(8), PLAYING]
+    )
+    await h.play(1, 120)
+    passage = h.engine.passage
+    assert not passage.title_doubted
+    assert _learned_for(h, passage.id) > 0
+
+
+async def test_a_paid_service_name_gets_no_second_opinion(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(durations={1: 120})  # AudD: no free prediction checks
+    await h.play(1, 40)
+    assert not h.engine.passage.title_doubted
+    assert not messages(caplog, "once more about")
