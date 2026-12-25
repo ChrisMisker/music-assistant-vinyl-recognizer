@@ -70,7 +70,8 @@
     .row:has(> .actions:not(:empty)) > .grow { flex: 1 1 0; }
     .row:has(> .actions:not(:empty)) > .actions { order: 1; flex-basis: 100%; padding-left: 60px; }
   }
-  @media (max-width: 560px) { .tracks { margin-left: 0; } .disc { padding: 4px 10px 6px; } }
+  /* on a phone an opened record uses the full width (the rule must win over .tracks below) */
+  @media (max-width: 600px) { main .tracks { margin-left: 0; } .disc { padding: 4px 10px 6px; } }
   .side .row:last-child { border-bottom: 0; }
   .badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 9px;
     border: 1px solid var(--line); margin-left: 4px; }
