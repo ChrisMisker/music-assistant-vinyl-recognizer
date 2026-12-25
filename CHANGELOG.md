@@ -35,6 +35,11 @@ and runs lighter on small hardware.
   - *Probable records*: records the provider guessed for tracks you played that are on none of your records. Save
     one as your own record, add your pressing to Discogs, or dismiss it with *Not mine*. The tab only appears when
     there is something to show.
+  - An opened record (*My records*, and *Learned tracks* by record) shows its sides as headings: "Side A", or
+    "Disc 2 · Side C" on a set of more than one disc (counted from the side letters, two sides per disc). *Played*
+    keeps the short position (A1).
+  - Covers load faster: the page asks Apple Music and the Cover Art Archive for small images, the size it shows them
+    at (about 7 KB instead of 160 KB from Apple). Music Assistant still gets the large cover.
   - In a recent Music Assistant the page opens inside the Music Assistant app (also over Remote Access). *Learned
     tracks* and *My records* now load in parts, so a large library or collection works there too.
 - **Needle moves are seen sooner.** Lifting the needle and putting it down elsewhere often leaves a silence of just

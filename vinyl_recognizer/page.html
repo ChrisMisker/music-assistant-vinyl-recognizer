@@ -39,6 +39,8 @@
   .time { color: var(--muted); font-size: 13px; text-align: right; white-space: nowrap; }
   .day { margin: 18px 0 2px; font-size: 13px; font-weight: 600; color: var(--muted);
     text-transform: uppercase; letter-spacing: .04em; }
+  .side { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .tracks .side:first-child { margin-top: 2px; }
   .badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 9px;
     border: 1px solid var(--line); margin-left: 4px; }
   .badge.ok { color: var(--ok); border-color: currentColor; }
@@ -275,11 +277,44 @@ async function loadRecords() {
   return { ...first, records };
 }
 
+// The page shows covers at 48 px: ask Apple and the Cover Art Archive for a small one (2026-12-25,
+// discussion #4: Apple 163 -> 7 KB). Only for the page: the stored and reported cover stays large.
+function smallCover(url) {
+  if (/^https:\/\/[^/]*\.mzstatic\.com\//.test(url)) {  // .../600x600cc.jpg: the size is in the name
+    return url.replace(/\/\d+x\d+([a-z]{0,2})\.(jpe?g|png|webp)$/i, "/100x100$1.$2");  // 2x for sharp screens
+  }
+  if (/^https:\/\/coverartarchive\.org\//.test(url)) return url.replace(/\/front(-\d+)?$/, "/front-250");
+  return url;
+}
 function cover(url) {
   // a cover that does not load (e.g. an album without any cover scan) shows as an empty square
-  return url ? el("img", { class: "cover", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+  return url ? el("img", { class: "cover", src: smallCover(url), alt: "", loading: "lazy", referrerpolicy: "no-referrer",
                            onerror: (e) => e.target.replaceWith(el("div", { class: "cover" })) })
              : el("div", { class: "cover" });
+}
+// "Disc 1 · Side A" headings in an opened record (2026-12-25, discussion #4). The disc follows from
+// the side letter (A/B = 1, C/D = 2, ...; an auto-coupled set, A/D on one disc, is numbered wrong);
+// "Disc" only when the tracks shown span more than one disc. No headings unless every position
+// starts with a side letter (an own record numbered 1, 2, 3 has none).
+function sideOf(position) {
+  const match = /^([A-Z])(\d|$)/i.exec((position || "").trim());
+  return match ? match[1].toUpperCase() : null;
+}
+function withSides(items, posOf, rowOf) {
+  const sides = items.map((item) => sideOf(posOf(item)));
+  if (!items.length || sides.includes(null)) return items.map(rowOf);
+  const disc = (side) => Math.floor((side.charCodeAt(0) - 65) / 2) + 1;
+  const discs = new Set(sides.map(disc)).size;
+  const rows = [];
+  let last = null;
+  items.forEach((item, i) => {
+    if (sides[i] !== last) {
+      last = sides[i];
+      rows.push(el("div", { class: "side" }, discs > 1 ? `Disc ${disc(last)} · Side ${last}` : `Side ${last}`));
+    }
+    rows.push(rowOf(item));
+  });
+  return rows;
 }
 // a record track's length: the record's own; else what was learned, marked as such
 const LENGTH_HINTS = {
@@ -663,8 +698,9 @@ function trackGroups(tracks) {
 
 function groupRow(group, searching) {
   const body = el("div", { class: "tracks" });
-  const draw = () => body.replaceChildren(
-    ...(searching || openGroups.has(group.key) ? group.tracks.map(trackRow) : []));
+  const position = (t) => ((t.records || [])[0] || {}).position;
+  const rows = () => (group.onRecord ? withSides(group.tracks, position, trackRow) : group.tracks.map(trackRow));
+  const draw = () => body.replaceChildren(...(searching || openGroups.has(group.key) ? rows() : []));
   const count = group.tracks.length === 1 ? "1 learned track" : `${group.tracks.length} learned tracks`;
   const header = el("div", { class: "row", style: "cursor: pointer",
     onclick: () => {
@@ -1167,7 +1203,7 @@ function recordRow(record) {
           } }, "Refresh tracklist");
         actions.append(again);
       }
-      tracks.replaceChildren(...full.tracks.map((t) => el("div", { class: "row" },
+      tracks.replaceChildren(...withSides(full.tracks, (t) => t.position, (t) => el("div", { class: "row" },
         el("div", { class: "pos" }, t.position),
         el("div", { class: "grow" },
           el("div", {}, t.artist && t.artist !== full.artist ? `${t.artist} – ${t.title}` : t.title),
