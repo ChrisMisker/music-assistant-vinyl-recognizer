@@ -244,6 +244,37 @@ async function api(path, options = {}) {
   return data;
 }
 
+// Learned tracks and records come a part at a time: inside the Music Assistant app each answer
+// may be at most 1 MiB. A tracks answer sends each record once (records: id -> title, cover).
+async function loadTracks() {
+  let first = null;
+  const tracks = [];
+  const records = {};
+  for (;;) {
+    const data = await api(`api/tracks?offset=${tracks.length}`);
+    first = first || data;
+    Object.assign(records, data.records || {});
+    tracks.push(...data.tracks);
+    if (!data.tracks.length || tracks.length >= data.total) break;
+  }
+  for (const track of tracks) {
+    track.records = (track.records || []).map((r) => ({ ...(records[r.release_id] || {}), ...r }));
+  }
+  return { ...first, tracks };
+}
+
+async function loadRecords() {
+  let first = null;
+  const records = [];
+  for (;;) {
+    const data = await api(`api/records?offset=${records.length}`);
+    first = first || data;
+    records.push(...data.records);
+    if (!data.records.length || records.length >= data.total) break;
+  }
+  return { ...first, records };
+}
+
 function cover(url) {
   // a cover that does not load (e.g. an album without any cover scan) shows as an empty square
   return url ? el("img", { class: "cover", src: url, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
@@ -576,7 +607,7 @@ function playRow(play) {
 // ---------------------------------------------------------------- learned tracks
 
 async function showTracks() {
-  const data = await api("api/tracks");
+  const data = await loadTracks();
   canEdit = data.can_edit;
   main.replaceChildren();
   main.append(el("p", { class: "meta" },
@@ -808,7 +839,7 @@ async function linkDialog(what, path, linked, done) {
   document.getElementById("link-what").textContent = what;
   document.getElementById("link-unlink").hidden = !linked;
   let records;
-  try { records = (await api("api/records")).records; } catch (err) { window.alert(err.message); return; }
+  try { records = (await loadRecords()).records; } catch (err) { window.alert(err.message); return; }
   if (!records.length) {
     window.alert("No records yet: add one under My records (or set up Discogs).");
     return;
@@ -1037,7 +1068,7 @@ function probableRow(record, canSave) {
 // ---------------------------------------------------------------- records
 
 async function showRecords() {
-  const data = await api("api/records");
+  const data = await loadRecords();
   canEdit = data.can_edit;
   discogsOn = data.discogs;
   main.replaceChildren();

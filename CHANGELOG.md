@@ -24,6 +24,8 @@ and runs lighter on small hardware.
   - *Probable records*: records the provider guessed for tracks you played that are on none of your records. Save
     one as your own record, add your pressing to Discogs, or dismiss it with *Not mine*. The tab only appears when
     there is something to show.
+  - In a recent Music Assistant the page opens inside the Music Assistant app (also over Remote Access). *Learned
+    tracks* and *My records* now load in parts, so a large library or collection works there too.
 - **Needle moves are seen sooner.** Lifting the needle and putting it down elsewhere often leaves a silence of just
   2 to 3 seconds. Those were easy to miss, so the old title could stay up for the rest of the new song. Now such a
   short silence starts a new song, and a play you cut short no longer makes your play history think the record went

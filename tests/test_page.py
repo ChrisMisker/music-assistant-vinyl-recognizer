@@ -8,6 +8,7 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from vinyl_recognizer import page as page_module
 from vinyl_recognizer.collection import (
     STATE_LIST_READ_AT,
     STATE_USERNAME,
@@ -30,6 +31,8 @@ from vinyl_recognizer.page import PageApi
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
+
+    import pytest
 
 NOW = 2_000_000_000.0
 
@@ -149,6 +152,20 @@ async def test_rename_and_forget_need_the_right_to_edit(db_path: Path) -> None:
     assert [t["id"] for t in (await _get(api, "api/tracks"))["tracks"]] == [other]
 
 
+async def test_learned_tracks_come_a_part_at_a_time(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # inside the Music Assistant app an answer may be at most 1 MiB (2026-12-25)
+    monkeypatch.setattr(page_module, "LIST_PAGE_SIZE", 2)
+    api, db = _api(db_path)
+    ids = {db.upsert_track({"artist": "Artist", "title": f"Song {n}"}) for n in range(5)}
+    parts = [await _get(api, "api/tracks", offset=str(offset)) for offset in (0, 2, 4)]
+    assert [len(p["tracks"]) for p in parts] == [2, 2, 1]
+    assert {p["total"] for p in parts} == {5}
+    assert {t["id"] for p in parts for t in p["tracks"]} == ids
+    assert (await _get(api, "api/tracks", offset="nonsense"))["offset"] == 0
+
+
 async def test_records_are_read_again_when_their_copy_is_older_than_six_hours(
     db_path: Path,
 ) -> None:
@@ -207,9 +224,11 @@ async def test_learned_tracks_show_the_record_they_are_on(db_path: Path) -> None
     store.set_state(**{STATE_USERNAME: "me", STATE_LIST_READ_AT: str(NOW)})
     store.replace_collection([await anext(discogs.collection("me"))])
     store.save_tracklist(await discogs.release(7))
-    tracks = {t["id"]: t for t in (await _get(api, "api/tracks"))["tracks"]}
+    data = await _get(api, "api/tracks")
+    tracks = {t["id"]: t for t in data["tracks"]}
     (record,) = tracks[track]["records"]
-    assert (record["title"], record["release_id"]) == ("Best Of", 7)
+    assert record["release_id"] == 7
+    assert data["records"]["7"]["title"] == "Best Of"  # each record once per answer
     assert tracks[track]["artwork"] == "https://example.invalid/single.jpg"
     assert tracks[other]["records"] == []
     # the test clock is years ahead of the tracklist's CURRENT_TIMESTAMP: too old for a position

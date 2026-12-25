@@ -184,8 +184,10 @@ lists:
   (with a token, for a record found on Discogs), or *Not mine*: it disappears, and its plays keep the recognition
   service's names.
 
-Opened through Home Assistant, the page opens in a new tab on Music Assistant's address on your
-home network; if nothing opens, allow pop-ups for your Home Assistant address in the browser.
+In a recent Music Assistant (2.12 Nightly from 25 December 2026 on) the page opens inside the Music Assistant app,
+also through Home Assistant and over Remote Access. In older versions, opened through Home Assistant, it opens in a
+new tab on Music Assistant's address on your home network; if nothing opens there, allow pop-ups for your Home
+Assistant address in the browser.
 
 ## Shazam: unofficial
 

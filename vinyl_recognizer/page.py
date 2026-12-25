@@ -7,8 +7,10 @@ response. The page runs sandboxed in its own origin and calls these sub-paths of
 
 - ``""``: the page (page.html)
 - ``api/history?before=<unix time>``: the latest plays, and what plays now
-- ``api/tracks``, ``api/tracks/<id>``: learned tracks; one track's learned plays
-- ``api/records``, ``api/records/<id>``: the Discogs collection; one record's tracks
+- ``api/tracks?offset=<n>``, ``api/tracks/<id>``: learned tracks, a part at a time (each record
+  once per answer, in ``records``); one track's learned plays
+- ``api/records?offset=<n>``, ``api/records/<id>``: the collection, a part at a time; one
+  record's tracks
 - POST ``api/tracks/<id>/rename`` (JSON ``{artist, title}``), ``api/tracks/<id>/forget``,
   ``api/plays/<passage id>/forget``: only for a user who may change provider settings
 - POST ``api/tracks/<id>/link``, ``api/plays/<passage id>/link`` (JSON ``{release_id,
@@ -69,6 +71,10 @@ if TYPE_CHECKING:
 
 PAGE_FILE = Path(__file__).with_name("page.html")
 HISTORY_PAGE_SIZE = 50
+# Learned tracks and records go to the page a part at a time: inside the Music Assistant app the
+# page's requests are relayed with at most 1 MiB per answer (frontend #3764, 2026-12-25). Measured
+# on 212 tracks / 35 records: ~450 bytes per track once each record is sent once, ~364 per record.
+LIST_PAGE_SIZE = 400
 MAX_HISTORY_PAGE_SIZE = 200
 # releases refreshed for one history page at most (Discogs allows 60 requests a minute)
 MAX_REFRESHES_PER_PAGE = 10
@@ -160,13 +166,13 @@ class PageApi:
         if path == "api/history":
             return PageResponse(200, await self._history_page(query, can_edit=can_edit))
         if path == "api/tracks":
-            return PageResponse(200, {**await self._tracks(), "can_edit": can_edit})
+            return PageResponse(200, {**await self._tracks(_offset(query)), "can_edit": can_edit})
         if found := _TRACK.fullmatch(path):
             track_id = int(found[1])
             plays = await self._run_blocking(self._history.track_plays, track_id)
             return PageResponse(200, {"track_id": track_id, "plays": plays})
         if path == "api/records":
-            return PageResponse(200, {**await self._records(), "can_edit": can_edit})
+            return PageResponse(200, {**await self._records(_offset(query)), "can_edit": can_edit})
         if found := _RECORD.fullmatch(path):
             return await self._record(int(found[1]))
         if path == "api/guess/pressings":
@@ -826,7 +832,7 @@ class PageApi:
                 fresh.add(release_id)
         return fresh
 
-    async def _tracks(self) -> dict[str, Any]:
+    async def _tracks(self, offset: int = 0) -> dict[str, Any]:
         tracks = await self._run_blocking(self._history.tracks)
         # the records a track is on: Discogs content, shown only from a copy at most 6 h old
         showable = (
@@ -849,11 +855,28 @@ class PageApi:
             track["records"] = records
         size = await self._run_blocking(_file_size, self._db.path)
         landmarks = sum(t["landmarks"] for t in tracks) or 1
-        for track in tracks:
+        part = tracks[offset : offset + LIST_PAGE_SIZE]
+        shown: dict[str, dict[str, Any]] = {}
+        for track in part:
             track["bytes"] = round(size * track["landmarks"] / landmarks)
-        return {"tracks": tracks, "database_bytes": size}
+            # each record once per answer: per track only which one and where (the size limit)
+            refs = []
+            for record in track["records"]:
+                shown[str(record["release_id"])] = {
+                    "title": record["title"],
+                    "cover_url": record["cover_url"],
+                }
+                refs.append({"release_id": record["release_id"], "position": record["position"]})
+            track["records"] = refs
+        return {
+            "tracks": part,
+            "records": shown,
+            "offset": offset,
+            "total": len(tracks),
+            "database_bytes": size,
+        }
 
-    async def _records(self) -> dict[str, Any]:
+    async def _records(self, offset: int = 0) -> dict[str, Any]:
         discogs = self._discogs is not None and self._collection is not None
         showable = discogs and await refresh_collection_list(
             self._discogs,  # type: ignore[arg-type]
@@ -873,6 +896,8 @@ class PageApi:
                 await self._run_blocking(self._collection_store().own_duplicates)
             )
         }
+        total = len(records)
+        records = records[offset : offset + LIST_PAGE_SIZE]
         for record in records:
             if showable and record["release_id"] in also:
                 record["also_on_discogs"] = also[record["release_id"]]
@@ -887,6 +912,8 @@ class PageApi:
             "discogs": discogs,
             "unavailable": discogs and not showable,
             "records": records,
+            "offset": offset,
+            "total": total,
             "can_connect": self._connect_discogs is not None,
         }
 
@@ -994,6 +1021,14 @@ def _unix(text: str | None) -> float | None:
         return datetime.fromisoformat(f"{text}+00:00").timestamp()
     except ValueError:
         return None
+
+
+def _offset(query: dict[str, str]) -> int:
+    """Return the first item a list request asks for (api/tracks, api/records); 0 when unclear."""
+    try:
+        return max(0, int(query.get("offset") or 0))
+    except ValueError:
+        return 0
 
 
 def _file_size(path: Path) -> int:
