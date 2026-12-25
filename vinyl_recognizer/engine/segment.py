@@ -49,7 +49,7 @@ from .play import ClosedPlay
 from .timeline import TrackLength, local_song_start, song_length
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from contextlib import AbstractContextManager
 
     from ..database import LocalLookup
@@ -101,8 +101,18 @@ class GapDetector:
             return self.noise_floor.resume_dbfs
         return self.settings.resume_dbfs
 
-    def update(self, level_dbfs: float, chunk_seconds: float) -> GapEvent | None:
-        """Feed one chunk level; return a transition if one happened."""
+    def update(
+        self, level_dbfs: float, chunk_seconds: float, parts: Sequence[float] = ()
+    ) -> GapEvent | None:
+        """
+        Feed one chunk level; return a transition if one happened.
+
+        parts: the levels of equal parts of the chunk (GAP_PARTS_PER_CHUNK). Outside a gap the
+        silence is counted in parts, across chunk boundaries (a 2.25 s silence is a gap); audio
+        resumes only with a whole chunk at the resume level.
+        """
+        if parts and not self.in_gap and level_dbfs > self.silence_dbfs:
+            return self._update_parts(parts, chunk_seconds / len(parts))
         if level_dbfs <= self.silence_dbfs:
             self.silence_seconds += chunk_seconds
             self.intro_seconds = 0.0
@@ -120,6 +130,21 @@ class GapDetector:
         elif not self.in_gap:
             # In-between level while playing: a quiet moment, not silence.
             self.silence_seconds = 0.0
+        return None
+
+    def _update_parts(self, parts: Sequence[float], part_seconds: float) -> GapEvent | None:
+        """Count the silence in a chunk that is not silent as a whole: its quiet parts in a row."""
+        for level in parts:
+            if level <= rules.DROPOUT_DBFS:
+                continue  # digital zeros: a dropout pauses the count (gap_event)
+            if level > self.silence_dbfs:
+                self.silence_seconds = 0.0
+                continue
+            self.silence_seconds += part_seconds
+            self.intro_seconds = 0.0
+            if self.silence_seconds >= self.settings.min_gap_seconds:
+                self.in_gap = True
+                return GapEvent.GAP
         return None
 
 
@@ -189,7 +214,9 @@ class SegmentPart(Part):
             self.last_close_at = self.engine.stream_seconds
         return self.engine.stream_seconds - self.last_close_at
 
-    def gap_event(self, level: float, chunk_seconds: float) -> GapEvent | None:
+    def gap_event(
+        self, level: float, chunk_seconds: float, parts: Sequence[float] = ()
+    ) -> GapEvent | None:
         """Update the gap detector, treating a short run of digital zeros as a dropout."""
         if level <= rules.DROPOUT_DBFS and not self.gap.in_gap:
             self.dropout_seconds += chunk_seconds
@@ -209,7 +236,7 @@ class SegmentPart(Part):
                 self.engine.passage.short_id if self.engine.passage else "-",
             )
             self.dropout_seconds = 0.0
-        return self.gap.update(level, chunk_seconds)
+        return self.gap.update(level, chunk_seconds, parts)
 
     def open_passage(self, reason: str) -> Passage:
         """Open a new passage at the current stream time and make it the engine's open passage."""

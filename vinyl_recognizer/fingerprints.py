@@ -124,6 +124,25 @@ def pcm_to_mono_s16(pcm: bytes, fmt: PcmFormat) -> np.ndarray:
     return mono
 
 
+def pcm_levels(pcm: bytes, fmt: PcmFormat, parts: int) -> tuple[float, tuple[float, ...]]:
+    """Return the RMS level of a PCM chunk and of `parts` equal parts of it, in dBFS."""
+    if not pcm:
+        return SILENCE_FLOOR_DBFS, ()
+    samples = pcm_to_mono_s16(pcm, fmt).astype(np.float32)
+    if not samples.size:
+        return SILENCE_FLOOR_DBFS, ()
+    squares = np.square(samples)
+    usable = samples.size // parts * parts
+    means = squares[:usable].reshape(parts, -1).mean(axis=1) if usable else np.empty(0)
+    return _dbfs(float(np.mean(squares))), tuple(_dbfs(float(m)) for m in means)
+
+
+def _dbfs(mean_square: float) -> float:
+    if mean_square <= 0:
+        return SILENCE_FLOOR_DBFS
+    return max(SILENCE_FLOOR_DBFS, 20.0 * math.log10(math.sqrt(mean_square) / 32767.0))
+
+
 def pcm_dbfs(pcm: bytes, fmt: PcmFormat) -> float:
     """Return the RMS level of a PCM chunk in dBFS."""
     if not pcm:

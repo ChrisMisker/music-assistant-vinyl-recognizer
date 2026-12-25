@@ -79,6 +79,33 @@ def test_gap_detector_measures_a_quiet_intro() -> None:
     assert gap.intro_seconds == 5
 
 
+def test_gap_detector_counts_a_silence_in_parts_of_chunks() -> None:
+    # Roger Whittaker (2026-12-24): a needle moved with 2.25 s of silence, spread over three
+    # chunks; only one of them was quiet as a whole, so no gap was seen
+    gap = GapDetector(GapSettings(silence_dbfs=-45, resume_dbfs=-35, min_gap_seconds=2))
+    music, quiet = -20.0, -60.0
+    assert gap.update(-26, 1, (music, music, music, quiet)) is None  # 0.25 s
+    assert gap.update(-60, 1, (quiet,) * 4) is None  # 1.25 s
+    assert gap.update(-26, 1, (quiet, quiet, quiet, music)) is GapEvent.GAP  # 2.0 s
+    assert gap.silence_seconds == 2.0
+    # resuming is judged per whole chunk: a crackle in one part does not end the gap
+    assert gap.update(-40, 1, (quiet, -20.0, quiet, quiet)) is None
+    assert gap.in_gap
+    assert gap.update(-30, 1, (music,) * 4) is GapEvent.RESUME
+
+
+def test_gap_detector_parts_reset_on_music_and_pause_on_zeros() -> None:
+    gap = GapDetector(GapSettings(silence_dbfs=-45, resume_dbfs=-35, min_gap_seconds=2))
+    music, quiet, zeros = -20.0, -60.0, -120.0
+    gap.update(-26, 1, (music, quiet, quiet, quiet))
+    assert gap.update(-26, 1, (quiet, music, quiet, quiet)) is None  # music in between
+    assert gap.silence_seconds == 0.5
+    # digital zeros (a dropout) neither count nor reset
+    assert gap.update(-30, 1, (zeros, zeros, quiet, quiet)) is None
+    assert gap.silence_seconds == 1.0
+    assert gap.update(-26, 1, (quiet, quiet, quiet, quiet)) is GapEvent.GAP
+
+
 def _candidate(track: int, votes: int, ratio: float) -> QueryMatch:
     return QueryMatch(track, 1, "p" * 32, votes, 0, votes, ratio)
 

@@ -16,6 +16,7 @@ from vinyl_recognizer.fingerprints import (
     fingerprint_window,
     panako_fingerprint,
     pcm_dbfs,
+    pcm_levels,
     pcm_to_mono_s16,
     pcm_to_wav,
     resample_s16,
@@ -95,6 +96,12 @@ def test_f32le_nan_and_inf_are_zeroed() -> None:
 
 def test_dbfs_levels() -> None:
     fmt = PcmFormat(44100, 1, 4, "f32le")
+    tone = _tone(0.1, amplitude=0.5).astype("<f4")
+    chunk = np.concatenate([tone, np.zeros_like(tone)]).tobytes()
+    whole, parts = pcm_levels(chunk, fmt, 2)
+    assert whole == pytest.approx(pcm_dbfs(chunk, fmt), abs=0.01)
+    assert parts[0] == pytest.approx(pcm_dbfs(tone.tobytes(), fmt), abs=0.01)
+    assert parts[1] == -120.0
     assert pcm_dbfs(np.zeros(4410, dtype="<f4").tobytes(), fmt) == -120.0
     assert pcm_dbfs(b"", fmt) == -120.0
     full_sine = pcm_dbfs(_tone(0.1, amplitude=1.0).astype("<f4").tobytes(), fmt)

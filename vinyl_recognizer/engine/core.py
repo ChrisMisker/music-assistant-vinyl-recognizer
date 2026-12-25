@@ -30,7 +30,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..fingerprints import PANAKO_FRAME_SECONDS, Fingerprints, PcmFormat, pcm_dbfs
+from ..fingerprints import PANAKO_FRAME_SECONDS, Fingerprints, PcmFormat, pcm_levels
 from ..speed_calibration import SpeedCalibration, wall_clock
 from . import rules
 from .memory import MemoryPart
@@ -220,10 +220,10 @@ class RecognitionEngine:
         chunk_seconds = len(chunk) / self.fmt.bytes_per_second
         self.stream_seconds += chunk_seconds
         # Classify the chunk BEFORE it is buffered: a gap must be a hard boundary.
-        level = pcm_dbfs(chunk, self.fmt)
+        level, parts = pcm_levels(chunk, self.fmt, rules.GAP_PARTS_PER_CHUNK)
         if self.speed.noise_floor is not None:
             self.speed.feed_noise_floor(self.speed.noise_floor, level, chunk_seconds)
-        event = self.segment.gap_event(level, chunk_seconds)
+        event = self.segment.gap_event(level, chunk_seconds, parts)
         if event is GapEvent.GAP:
             self.segment.close_passage(level, chunk_seconds)
         elif event is GapEvent.RESUME:

@@ -71,6 +71,14 @@ OBSERVED_TAIL_LENGTH_TOLERANCE_SECONDS = 6.0
 # adopting needs two observations within the tolerance. A rule that ignored gaps far before the
 # expected end (2026-11-19) blocked a real correction (Barry White, 188 s twice, AudD 280 s) in the
 # overnight ablation, so it was removed again (2026-11-20).
+# A gap is counted in parts of a chunk (0.3, 2026-12-24): with whole 1 s chunks a silence needed
+# about 3 s to fill two quiet chunks, so 2-3 s silences went unseen. Roger Whittaker, a needle
+# moved twice (2.25 s and 2.5 s of silence): A8 showed as A5 for 116 s, A3 as A7 for 61 s. Over
+# the 52 checked recordings (truth.json), quarter-chunk parts found 7 more gaps: 5 real track
+# changes (Olivia Dean, gapless-ish sides), 0 inside a song, 2 at a session's edge. Audio
+# resuming is still judged per whole chunk: a crackle in the lead-in groove must not open a
+# passage (with quarters there, 35 gaps at silences' edges and 3 inside songs).
+GAP_PARTS_PER_CHUNK = 4
 DROPOUT_DBFS = SILENCE_FLOOR_DBFS + 1
 # Stream dropouts: the Sendspin input sometimes delivers ~2 s of exact digital zeros in the middle
 # of a track (5x on 2026-11-19 morning). A turntable never produces exact zeros (the needle and
