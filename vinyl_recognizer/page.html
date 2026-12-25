@@ -39,8 +39,25 @@
   .time { color: var(--muted); font-size: 13px; text-align: right; white-space: nowrap; }
   .day { margin: 18px 0 2px; font-size: 13px; font-weight: 600; color: var(--muted);
     text-transform: uppercase; letter-spacing: .04em; }
-  .side { margin: 10px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
-  .tracks .side:first-child { margin-top: 2px; }
+  /* an opened record: a card per disc, its sides next to each other */
+  .disc { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px 6px;
+    margin: 6px 0 12px; }
+  .disc-head { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 8px 0;
+    border-bottom: 1px solid var(--line); }
+  .disc-head .meta { margin-left: auto; font-weight: 400; }
+  .disc-icon { width: 20px; height: 20px; border-radius: 50%; flex: none;
+    background: radial-gradient(circle, var(--card) 0 8%, var(--accent) 9% 34%, var(--muted) 35% 100%); }
+  .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); column-gap: 32px; }
+  .sides.stacked { grid-template-columns: 1fr; }
+  .side-head { display: flex; align-items: center; gap: 8px; padding: 10px 0 4px; font-size: 12px;
+    font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .side-letter { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    background: var(--accent); color: var(--card); font-size: 12px; font-weight: 700; letter-spacing: 0; }
+  .side-time { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; }
+  .disc .row { padding: 6px 0; }
+  .disc .pos { width: 22px; }
+  @media (max-width: 560px) { .tracks { margin-left: 0; } .disc { padding: 4px 10px 6px; } }
+  .side .row:last-child { border-bottom: 0; }
   .badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 9px;
     border: 1px solid var(--line); margin-left: 4px; }
   .badge.ok { color: var(--ok); border-color: currentColor; }
@@ -292,29 +309,38 @@ function cover(url) {
                            onerror: (e) => e.target.replaceWith(el("div", { class: "cover" })) })
              : el("div", { class: "cover" });
 }
-// "Disc 1 · Side A" headings in an opened record (2026-12-25, discussion #4). The disc follows from
-// the side letter (A/B = 1, C/D = 2, ...; an auto-coupled set, A/D on one disc, is numbered wrong);
-// "Disc" only when the tracks shown span more than one disc. No headings unless every position
-// starts with a side letter (an own record numbered 1, 2, 3 has none).
+// An opened record by disc and side (2026-12-25, discussion #4): a card per disc, "Disc 2" on a set
+// of more than one, its sides next to each other (stacked when narrow), each under a round label
+// with its letter and the side's playing time. The disc follows from the side letter (A/B = 1,
+// C/D = 2, ...; an auto-coupled set, A/D on one disc, is numbered wrong). No grouping unless every
+// position starts with a side letter: an own record numbered 1, 2, 3 stays a plain list.
 function sideOf(position) {
   const match = /^([A-Z])(\d|$)/i.exec((position || "").trim());
   return match ? match[1].toUpperCase() : null;
 }
-function withSides(items, posOf, rowOf) {
+function byDisc(items, posOf, rowOf, { stacked = false, lengthOf = null } = {}) {
   const sides = items.map((item) => sideOf(posOf(item)));
-  if (!items.length || sides.includes(null)) return items.map(rowOf);
-  const disc = (side) => Math.floor((side.charCodeAt(0) - 65) / 2) + 1;
-  const discs = new Set(sides.map(disc)).size;
-  const rows = [];
-  let last = null;
+  if (!items.length || sides.includes(null)) return items.map((item) => rowOf(item, posOf(item)));
+  const discOf = (side) => Math.floor((side.charCodeAt(0) - 65) / 2) + 1;
+  const discs = new Map();  // disc -> side -> items, in the record's order
   items.forEach((item, i) => {
-    if (sides[i] !== last) {
-      last = sides[i];
-      rows.push(el("div", { class: "side" }, discs > 1 ? `Disc ${disc(last)} · Side ${last}` : `Side ${last}`));
-    }
-    rows.push(rowOf(item));
+    const disc = discs.get(discOf(sides[i])) || discs.set(discOf(sides[i]), new Map()).get(discOf(sides[i]));
+    (disc.get(sides[i]) || disc.set(sides[i], []).get(sides[i])).push(item);
   });
-  return rows;
+  const playing = (list) => (lengthOf && list.every((item) => lengthOf(item))
+    ? list.reduce((sum, item) => sum + lengthOf(item), 0) : null);
+  const number = (item) => (posOf(item) || "").trim().slice(1);  // A1 -> 1: the side says A
+  return [...discs].map(([disc, bySide]) => {
+    const all = [...bySide.values()].flat();
+    const head = discs.size > 1 && el("div", { class: "disc-head" }, el("span", { class: "disc-icon" }),
+      `Disc ${disc}`, playing(all) && el("span", { class: "meta" }, minutes(playing(all))));
+    return el("div", { class: "disc" }, head,
+      el("div", { class: stacked ? "sides stacked" : "sides" }, [...bySide].map(([side, list]) =>
+        el("div", { class: "side" },
+          el("div", { class: "side-head" }, el("span", { class: "side-letter" }, side), `Side ${side}`,
+            playing(list) && el("span", { class: "side-time" }, minutes(playing(list)))),
+          list.map((item) => rowOf(item, number(item)))))));
+  });
 }
 // a record track's length: the record's own; else what was learned, marked as such
 const LENGTH_HINTS = {
@@ -699,7 +725,8 @@ function trackGroups(tracks) {
 function groupRow(group, searching) {
   const body = el("div", { class: "tracks" });
   const position = (t) => ((t.records || [])[0] || {}).position;
-  const rows = () => (group.onRecord ? withSides(group.tracks, position, trackRow) : group.tracks.map(trackRow));
+  const rows = () => (group.onRecord ? byDisc(group.tracks, position, (t) => trackRow(t), { stacked: true })
+    : group.tracks.map((t) => trackRow(t)));
   const draw = () => body.replaceChildren(...(searching || openGroups.has(group.key) ? rows() : []));
   const count = group.tracks.length === 1 ? "1 learned track" : `${group.tracks.length} learned tracks`;
   const header = el("div", { class: "row", style: "cursor: pointer",
@@ -1203,15 +1230,15 @@ function recordRow(record) {
           } }, "Refresh tracklist");
         actions.append(again);
       }
-      tracks.replaceChildren(...withSides(full.tracks, (t) => t.position, (t) => el("div", { class: "row" },
-        el("div", { class: "pos" }, t.position),
+      tracks.replaceChildren(...byDisc(full.tracks, (t) => t.position, (t, shown) => el("div", { class: "row" },
+        el("div", { class: "pos" }, shown),
         el("div", { class: "grow" },
           el("div", {}, t.artist && t.artist !== full.artist ? `${t.artist} – ${t.title}` : t.title),
           el("div", { class: "details" }, t.times_played ? `played ${t.times_played}× on this record` : "")),
         trackLength(t),
         el("div", { class: t.learned_track_id ? "learned" : "notlearned",
           title: t.learned_track_id ? "Learned: recognized locally" : "Not learned yet" },
-          t.learned_track_id ? "✓" : "–"))), actions);
+          t.learned_track_id ? "✓" : "–")), { lengthOf: (t) => (!t.length_source || t.length_source === "record" ? t.length_seconds : null) }), actions);
     } catch (err) {
       tracks.replaceChildren(el("div", { class: "error" }, err.message));
     }
