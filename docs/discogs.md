@@ -95,6 +95,10 @@ other records ("Another Love", "I Know"): when none of the records found has the
 search adds the artist. (Not first, because compilations are credited to "Various".) Every record
 that has the two tracks one after the other on one side is kept as a candidate.
 
+When a record the search found is **in your collection** (the same pressing, or one with the same artist and title)
+and its tracklist was not read yet, that tracklist is read (at most two of your copies) and the record is used as
+your own record: no guess, no card. This finds a record of yours filed under another artist than the songs on it.
+
 - While the candidates agree on what comes next, the **next track is shown as it starts**, like a record from your
   collection. Unlike your own records, a guessed track is always confirmed by a recognition (a local match, or one
   Shazam/AudD check) before it is learned: the length alone is not trusted.
@@ -163,8 +167,10 @@ shows "Also in your Discogs collection" with a button to use the Discogs record 
 ## Limits
 
 - A record filed under another artist than the song that plays (a song by Love Unlimited Orchestra on
-  a record filed under Barry White; a guest act on someone else's album; a cover) is not found until its tracklist was read, and its next tracks
-  are not shown ahead. Open the record once under *My records* to have its tracklist read.
+  a record filed under Barry White; a guest act on someone else's album; a cover) is not found by the first song
+  until its tracklist was read. With record guessing on (the default), two songs in a row usually find it: the
+  guess finds your record, its tracklist is read and it is used as your record (see below). The first song or two
+  are then not shown ahead. Opening the record once under *My records* has its tracklist read at once.
 - A record whose Discogs entry has no track lengths still gets its names and cover, but the next
   track is predicted less often.
 - After a side ends (30 seconds of silence, the record turned over) nothing is predicted: the first track

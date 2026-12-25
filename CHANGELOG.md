@@ -22,6 +22,10 @@ and runs lighter on small hardware.
   run into each other, a later sample often names a song the first ones missed. Every sample now goes at your
   turntable's own speed: Shazam matches across small speed differences, and the retries 1 % slower and faster that
   AudD needs only cost requests there. The advanced setting *Ask more often* is now for AudD alone.
+- **Your record, filed under another artist, is found.** A song on a record of yours that Discogs files under
+  another artist (a song by a guest act, an orchestra on its leader's best-of) was not found until that record's
+  tracklist was read. Now, after two such songs in a row, the record guess finds your copy, reads its tracklist and
+  uses it as your record.
 - **Your play history helps without Discogs.** When no record is found for the tracks playing, the order you played
   those tracks in before predicts the next one, just like a record's tracklist. It uses your own play history only:
   nothing is sent.
@@ -56,7 +60,8 @@ and runs lighter on small hardware.
   stay spared). A new session that starts within 20 s of the previous one counts as after a short silence, so a song
   start the service reports far before it is checked once more (one request). A song that is recognized while it
   already plays longer than its known length is checked until the service confirms it still plays (usually one
-  request; it may be another edit, or the wrong name). Opening *Probable records* reads those
+  request; it may be another edit, or the wrong name). When a record guess finds a record that is in your collection but not read yet, its
+  tracklist is read (at most two copies; no extra search). Opening *Probable records* reads those
   records from Discogs (at most 10 at a time, like *Played*); saving an older guess reads it again from Discogs or
   MusicBrainz. Stored: for a play on a guessed record, that record's web page and artist (in the play's details).
   Each play also stores whether it was cut short (in the play's details). The log has a few new lines (an answer
