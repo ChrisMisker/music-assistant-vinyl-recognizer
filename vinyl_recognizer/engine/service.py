@@ -40,7 +40,7 @@ class ServicePart(Part):
     Rule switch: clean-sample-wait.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the service's own settings, keyword-only
         self,
         engine: RecognitionEngine,
         *,
@@ -48,12 +48,15 @@ class ServicePart(Part):
         save_sample: Callable[[bytes, dict[str, Any]], Awaitable[None]] | None,
         audd_thorough: bool,
         service_name: str,
+        vary_speed: bool = True,
     ) -> None:
         """Belong to engine; hold this part's own state."""
         super().__init__(engine)
         self.audd = audd
         self.save_sample = save_sample
         self.audd_thorough = audd_thorough
+        # retries go through AUDD_SPEED_PATTERN; off for Shazam, which matches across speeds
+        self.vary_speed = vary_speed
         self.service_name = service_name  # who answers samples, for the logs: Shazam, AudD, ...
         self.service_waiting: Passage | None = None  # an unidentified passage's request in flight
         self.service_busy = False  # any request in flight: no second one meanwhile
@@ -243,6 +246,8 @@ class ServicePart(Part):
         """Return the speed correction (%) for the n-th AudD attempt of a passage (1-based)."""
         if self.speed.calibration is not None:
             return self.speed.calibration.attempt_speed(attempt)
+        if not self.vary_speed:
+            return self.speed.audd_speed_percent
         offset = rules.AUDD_SPEED_PATTERN[(attempt - 1) % len(rules.AUDD_SPEED_PATTERN)]
         return self.speed.audd_speed_percent + offset * rules.AUDD_SPEED_STEP_PERCENT
 

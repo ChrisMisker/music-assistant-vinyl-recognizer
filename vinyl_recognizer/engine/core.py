@@ -125,6 +125,7 @@ class RecognitionEngine:
         frame_seconds: float = PANAKO_FRAME_SECONDS,
         lookup_phases: int = 1,
         audd_thorough: bool = False,
+        vary_speed: bool = True,
         service_name: str = "AudD",
         first_attempt_seconds: float = rules.AUDD_FIRST_ATTEMPT_SECONDS,
         timed: Callable[[str], AbstractContextManager[None]] | None = None,
@@ -147,6 +148,7 @@ class RecognitionEngine:
 
         With speed_calibration the AudD speed is learned (see speed_calibration.py) and
         audd_speed_percent is ignored; without it audd_speed_percent is the fixed correction.
+        vary_speed=False sends every sample at that correction (Shazam: no speed pattern).
         With noise_floor the gap thresholds follow the learned noise floor (see noise_floor.py)
         instead of gap_settings' levels; min_gap_seconds still applies.
         """
@@ -191,6 +193,7 @@ class RecognitionEngine:
             audd=audd,
             save_sample=save_sample,
             audd_thorough=audd_thorough,
+            vary_speed=vary_speed,
             service_name=service_name,
         )
         self.speed = SpeedPart(

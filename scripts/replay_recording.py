@@ -457,6 +457,8 @@ def _shazam_options(options: dict[str, Any], service: Any) -> dict[str, Any]:
         "service_name": "Shazam",
         "check_predictions": True,
         "catalogue_length": service.apple_length,
+        "audd_thorough": True,  # Shazam is asked every 30 s (2026-12-25)
+        "vary_speed": False,  # and without the speed pattern
         "first_attempt_seconds": options.get("first_attempt_seconds", SHAZAM_FIRST_ATTEMPT),
     }
 

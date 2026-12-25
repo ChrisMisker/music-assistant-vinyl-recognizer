@@ -269,7 +269,9 @@ UNCONFIRMED_SHIFT_BIN_SECONDS = 0.3
 # to spare AudD requests (the point of local fingerprints). The cap is high enough (20, ~27 min)
 # that a long unidentified passage on a live or gapless record, which can hold several tracks,
 # keeps a chance every 90 s (the old cap of 8 left the next tracks without AudD, 2026-11-19).
-# "Thorough" (advanced setting, user's testing): every 30 s, cap 40.
+# "Thorough" (advanced setting, user's testing): every 30 s, cap 40. Shazam always runs thorough
+# (2026-12-25, user's choice; measured on 52 folders: +8/+29 requests, ~5 %, named the first track of
+# a gapless live side that the 90 s cadence never named), so the setting is AudD's.
 AUDD_FIRST_ATTEMPT_SECONDS = 24
 AUDD_FAST_ATTEMPTS = 3
 AUDD_FAST_INTERVAL_SECONDS = 30
@@ -283,7 +285,9 @@ AUDD_MIN_INTERVAL_SECONDS = 30
 # ~±0.5-1 % of the one it matches, so no single correction finds them all. Retries therefore go
 # through these offsets (in AUDD_SPEED_STEP_PERCENT steps) from the configured correction: the
 # setting itself every other attempt (a miss from a scratch or a stream hole gets a second chance),
-# slower first (most hits so far were on the slow side). 0 % steps switch it off.
+# slower first (most hits so far were on the slow side). 0 % steps switch it off. AudD only: Shazam
+# samples all go at 0 % (vary_speed=False; 2026-12-25: +1 % samples hit 0 of 29, all-0 % found the
+# same songs with fewer requests and splits).
 AUDD_SPEED_STEP_PERCENT = 1.0
 AUDD_SPEED_PATTERN = (0, -1, 0, 1)
 # Stream-wide exponential backoff, only for real HTTP/network/API failures.

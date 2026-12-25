@@ -15,6 +15,11 @@ and runs lighter on small hardware.
   entry on *Played*, and a "hidden track" after a silence on the same track no longer renames the song before it.
   During a long quiet intro, Music Assistant now shows the next track of the record instead of switching back to
   the source's own title.
+- **Live and gapless records: Shazam keeps trying.** While a song is still unknown, Shazam is now asked every 30
+  seconds for as long as it plays (it slowed down to every 90 seconds after three tries). On a live side, where songs
+  run into each other, a later sample often names a song the first ones missed. Every sample now goes at your
+  turntable's own speed: Shazam matches across small speed differences, and the retries 1 % slower and faster that
+  AudD needs only cost requests there. The advanced setting *Ask more often* is now for AudD alone.
 - **Your play history helps without Discogs.** When no record is found for the tracks playing, the order you played
   those tracks in before predicts the next one, just like a record's tracklist. It uses your own play history only:
   nothing is sent.
@@ -43,7 +48,8 @@ and runs lighter on small hardware.
   sendspin-cli as a Sendspin source. See [Hardware](docs/hardware.md).
 - Under the hood the recognition engine is organized per question (where a song starts and ends, which song, its
   timing, the record, what is shown, what is learned, what is asked). Nothing to set up.
-- **What is sent and stored.** With Shazam: one more request for a newly named song that no record backs (two when
+- **What is sent and stored.** With Shazam: an unknown song is sampled every 30 seconds while it plays (was every
+  90 seconds after three tries; in our tests about 5 % more Shazam requests overall); one more request for a newly named song that no record backs (two when
   the answers disagree), and one more when an answer contradicts your record (with AudD only the latter, AudD calls
   stay spared). A new session that starts within 20 s of the previous one counts as after a short silence, so a song
   start the service reports far before it is checked once more (one request). A song that is recognized while it

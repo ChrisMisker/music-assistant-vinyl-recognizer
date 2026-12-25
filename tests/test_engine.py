@@ -843,6 +843,18 @@ async def test_audd_retries_alternate_the_speed_correction(
     assert messages(caplog, "AudD attempt 2/40 on 12s sample at -4.0%")
 
 
+async def test_without_the_speed_pattern_every_attempt_uses_the_setting(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Shazam matches across speeds: its retries all go at the setting, every 30 s (2026-12-25)."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(samples=[], audd_known=set(), audd_thorough=True, vary_speed=False)
+    await h.play(9, 200)
+    assert h.samples is not None
+    assert [info["speed_correction_percent"] for _, info in h.samples][:6] == [0.0] * 6
+    assert messages(caplog, "AudD attempt 2/40 on 12s sample at +0.0%")
+
+
 async def test_the_timecode_uses_the_speed_of_the_identified_sample(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:

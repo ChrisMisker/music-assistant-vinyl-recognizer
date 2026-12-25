@@ -214,6 +214,7 @@ class Harness:
     audd_speed_percent: float = 0.0
     fast_start_seconds: float = 0.0
     audd_thorough: bool = False
+    vary_speed: bool = True
     divisors: list[int] = field(default_factory=list)
     # speed calibration: AudD answers only for samples whose speed is in this window (None = any)
     audd_window: tuple[float, float] | None = None
@@ -251,6 +252,7 @@ class Harness:
             audd_speed_percent=self.audd_speed_percent,
             fast_start_seconds=self.fast_start_seconds,
             audd_thorough=self.audd_thorough,
+            vary_speed=self.vary_speed,
             frame_seconds=1.0,  # the fake fingerprinter's positions are seconds
             speed_calibration=self.speed_calibration,
             save_calibration=self._save_calibration,

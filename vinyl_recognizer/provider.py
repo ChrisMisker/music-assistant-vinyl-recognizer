@@ -424,13 +424,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 default_value=False,
                 required=False,
                 advanced=True,
-                label="Ask the recognition service more often (live and gapless records)",
+                label="Ask AudD more often (live and gapless records)",
                 description=(
-                    "While music is still unidentified, ask Shazam or AudD every 30 seconds "
-                    "instead of slowing down to every 90 seconds after three tries. Helps on live "
-                    "and gapless records, where tracks run into each other, but uses more "
-                    "requests (about 8 instead of 5 for a 4-minute track the service does not "
-                    "know)."
+                    "Shazam is always asked every 30 seconds while music is still unidentified. "
+                    "With Shazam off, AudD slows down to every 90 seconds after three tries; this "
+                    "asks AudD every 30 seconds too. Helps on live and gapless records, where "
+                    "tracks run into each other, but uses more AudD requests (about 8 instead of "
+                    "5 for a 4-minute track AudD does not know)."
                 ),
             ),
             # what calibration learned, per source (read-only; shown only while it is on)
@@ -891,9 +891,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             save_sample=self._save_sample if self.config.get_value(CONF_SAVE_SAMPLES) else None,
             audd_speed_percent=0.0,
             fast_start_seconds=FAST_START_SECONDS if self._fast_start() else 0.0,
-            # Shazam is free and finds a sample at any turntable speed: ask it every 30 s, and
-            # keep AudD's speed calibration for AudD alone
-            audd_thorough=bool(self.config.get_value(CONF_AUDD_THOROUGH)),
+            # Shazam is free and finds a sample at any turntable speed: ask it every 30 s, without
+            # the speed pattern (measured 2026-12-25: +1 % samples 0 hits of 29, all-0 % finds the
+            # same songs with fewer requests), and keep AudD's speed calibration for AudD alone
+            audd_thorough=self._use_shazam() or bool(self.config.get_value(CONF_AUDD_THOROUGH)),
+            vary_speed=not self._use_shazam(),
             speed_calibration=None if self._use_shazam() else calibration,
             save_calibration=lambda cal: self._store_calibration(calibration_key, cal),
             noise_floor=noise_floor,
