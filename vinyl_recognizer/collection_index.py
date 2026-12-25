@@ -9,7 +9,9 @@ collections. The index is built once (from one read of the tables, in a worker t
 answers with dictionary lookups; the store drops it when the collection changes.
 
 It keeps per track only what the fallbacks compare: its act (key and credited parts, shared
-between the tracks of one artist line), its core title words, its title and its length.
+between the tracks of one artist line), its core title words, its title and its length. It also
+keeps the records whose tracklist was not read yet, by their act: a tracklist is read when a song
+by that act plays (CollectionStore.untracked_by_artist, catalog rule against library sweeps).
 """
 
 from __future__ import annotations
@@ -22,6 +24,10 @@ from .name_keys import ArtistKeys, core_words, make_artist_keys, same_act
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+
+# the record artist Discogs gives a compilation of several acts
+COMPILATION_KEYS = frozenset({"various", "various artists"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,11 +51,16 @@ def _act_keys(act: ArtistKeys) -> list[str]:
 class CollectionIndex:
     """The collection's tracks by act and by core title words (see the module docstring)."""
 
-    def __init__(self, rows: Iterable[tuple[int, int, str, str, float | None, str]]) -> None:
+    def __init__(
+        self,
+        rows: Iterable[tuple[int, int, str, str, float | None, str]],
+        untracked: Iterable[tuple[int, str]] = (),
+    ) -> None:
         """
         Index rows of (release id, track index, track artist, title, length, record artist).
 
-        The rows come in collection order (release id, track index): answers keep it.
+        The rows come in collection order (release id, track index): answers keep it. untracked:
+        (release id, record artist) of the records without a tracklist yet, newest first.
         """
         acts: dict[str, ArtistKeys] = {}
         self.tracks: list[IndexedTrack] = []
@@ -78,12 +89,33 @@ class CollectionIndex:
                 record_act = acts[record_artist] = make_artist_keys(record_artist)
             self._acts.update(_act_keys(record_act))
             self._by_core[core_words(str(title))].append(number)
+        self._untracked: list[tuple[int, ArtistKeys]] = []
+        self._untracked_by_act: dict[str, list[int]] = defaultdict(list)
+        self.untracked_compilations: list[int] = []  # Discogs credits them to "Various"
+        for release_id, record_artist in untracked:
+            act = acts.get(record_artist)
+            if act is None:
+                act = acts[record_artist] = make_artist_keys(record_artist)
+            if act.key in COMPILATION_KEYS:
+                self.untracked_compilations.append(int(release_id))
+                continue
+            for key in _act_keys(act):
+                self._untracked_by_act[key].append(len(self._untracked))
+                self._acts.add(key)
+            self._untracked.append((int(release_id), act))
 
     def by_act(self, act: ArtistKeys) -> list[IndexedTrack]:
         """Return the tracks credited to this act (same_artist), in collection order."""
         numbers = {number for key in _act_keys(act) for number in self._by_act.get(key, ())}
         found = [self.tracks[number] for number in sorted(numbers)]
         return [track for track in found if same_act(track.act, act)]
+
+    def untracked_by_act(self, act: ArtistKeys) -> list[int]:
+        """Return the records by this act (same_artist) whose tracklist is not read, newest first."""
+        numbers = {n for key in _act_keys(act) for n in self._untracked_by_act.get(key, ())}
+        return [
+            self._untracked[n][0] for n in sorted(numbers) if same_act(self._untracked[n][1], act)
+        ]
 
     def has_act(self, act: ArtistKeys) -> bool:
         """Return whether any track or record in the collection credits this act."""

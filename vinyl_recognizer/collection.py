@@ -1,14 +1,16 @@
 """
 The user's Discogs collection, cached in the fingerprint database.
 
-MA-independent. ``sync_collection`` reads the collection at most once a day (a provider start
-on a day that was already synced reads nothing) and fetches the tracklist of each release only
-once. ``CollectionStore`` answers which collection tracks an identified track can be, and what
+MA-independent. ``sync_collection`` reads the collection list at most once a day (a provider
+start on a day that was already synced reads nothing). A release's tracklist is fetched once,
+just in time: when a song by its act plays (``RecordLookup``) or the record is opened on the
+page, never all at once (the catalog's rule against library sweeps). ``CollectionStore`` answers which collection tracks an identified track can be, and what
 follows it on the same side. All store methods are blocking: call them through a thread offload.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import threading
@@ -32,6 +34,7 @@ from .name_keys import (
 )
 
 if TYPE_CHECKING:
+    import logging
     from collections.abc import Awaitable, Callable
 
     from .database import FingerprintDatabase
@@ -316,7 +319,12 @@ class CollectionStore:
                     " JOIN discogs_releases r ON r.release_id = t.release_id"
                     " ORDER BY t.release_id, t.track_index"
                 ).fetchall()
-            self._index, self._index_generation = CollectionIndex(rows), generation
+                untracked = db.execute(
+                    "SELECT release_id, artist FROM discogs_releases"
+                    " WHERE release_id > 0 AND tracks_fetched_at IS NULL"
+                    " ORDER BY date_added DESC, release_id"
+                ).fetchall()
+            self._index, self._index_generation = CollectionIndex(rows, untracked), generation
             return self._index
 
     def _tracks_at(self, places: list[tuple[int, int]]) -> list[CollectionTrack]:
@@ -411,6 +419,36 @@ class CollectionStore:
                 " ORDER BY date_added DESC, release_id"
             ).fetchall()
         return [int(row[0]) for row in rows]
+
+    def untracked_by_artist(self, artist: str) -> list[int]:
+        """
+        Return the user's records whose tracklist was not read yet that may hold a song by artist.
+
+        Its act's records (newest first), then the compilations ("Various", newest first): a song
+        on a compilation is credited to its own act, never to "Various".
+        """
+        index = self.collection_index()
+        return [*index.untracked_by_act(artist_keys(artist)), *index.untracked_compilations]
+
+    def twins_without_tracklist(self) -> list[int]:
+        """
+        Return Discogs records without a tracklist that have an own record of the same name.
+
+        Their tracklists are read at the sync, so an own record later added to Discogs can be
+        merged (own_duplicates compares the tracklists): a handful, the user's own doing.
+        """
+        with self._db.transaction() as db:
+            releases = db.execute(
+                "SELECT release_id, artist, title, tracks_fetched_at FROM discogs_releases"
+            ).fetchall()
+        own = {(artist_key(str(a)), title_key(str(t))) for r, a, t, _ in releases if is_own(int(r))}
+        return [
+            int(r)
+            for r, a, t, fetched in releases
+            if not is_own(int(r))
+            and fetched is None
+            and (artist_key(str(a)), title_key(str(t))) in own
+        ]
 
     def save_tracklist(self, release: DiscogsRelease) -> None:
         """Store (or replace) a release's tracklist; its cover from the release wins."""
@@ -898,7 +936,10 @@ async def sync_collection(  # noqa: PLR0913 - the sync and its context
     )
     fetched = 0
     error = None
-    for release_id in await run_blocking(store.releases_without_tracklist):
+    # No sweep over the collection's tracklists (catalog rule against library sweeps, 2026-12-25):
+    # a record's tracklist is read when a song by its act plays (RecordLookup) or when it is
+    # opened on the page; here only those of records the user also entered as their own.
+    for release_id in await run_blocking(store.twins_without_tracklist):
         try:
             release = await client.release(release_id)
         except DiscogsError as err:
@@ -1062,6 +1103,11 @@ class RecordSource(Protocol):
         ...
 
 
+# A song by an act whose records' tracklists were not read yet reads at most this many of them per
+# lookup (newest first; 1.5 s apart): most acts have one to three records in a collection.
+JUST_IN_TIME_MAX_RELEASES = 5
+
+
 class RecordLookup:
     """The collection store and the Discogs client behind the engine's record context."""
 
@@ -1074,6 +1120,7 @@ class RecordLookup:
         on_unknown: Callable[[], None] | None = None,
         guesser: RecordGuesser | None = None,
         played: PlayedRecords | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         """
         Answer from store; refresh a release through client before it is shown (None: own only).
@@ -1090,6 +1137,39 @@ class RecordLookup:
         self._on_unknown = on_unknown
         self._guesser = guesser
         self._played = played
+        self._logger = logger
+        self._reading = asyncio.Lock()  # one just-in-time read at a time: no release twice
+
+    async def _read_tracklists_of(self, artist: str) -> int:
+        """
+        Read the tracklists of the user's records by this act not read yet; return how many.
+
+        Just in time, for a song that plays (the catalog's rule against library sweeps: the
+        collection list is read page by page, a record's tracklist only when it may play).
+        """
+        if self._client is None:
+            return 0
+        async with self._reading:
+            waiting = await self._run_blocking(self._store.untracked_by_artist, artist)
+            read = 0
+            for release_id in waiting[:JUST_IN_TIME_MAX_RELEASES]:
+                try:
+                    release = await self._client.release(release_id)
+                except DiscogsError as err:
+                    if err.status == 404:
+                        await self._run_blocking(self._store.mark_tracklist_missing, release_id)
+                        continue
+                    break  # Discogs asks to wait, or cannot be reached: the next song tries again
+                await self._run_blocking(self._store.save_tracklist, release)
+                read += 1
+        if read and self._logger is not None:
+            self._logger.info(
+                "Discogs: read the tracklists of %d of your records by %s (%d more waiting)",
+                read,
+                artist,
+                max(0, len(waiting) - read),
+            )
+        return read
 
     def _guessed(self, release_id: int) -> bool:
         return self._guesser is not None and self._guesser.has(release_id)
@@ -1104,6 +1184,8 @@ class RecordLookup:
         found: list[CollectionTrack] = await self._run_blocking(
             self._store.find_tracks, artist, title, length_seconds
         )
+        if not found and await self._read_tracklists_of(artist):
+            found = await self._run_blocking(self._store.find_tracks, artist, title, length_seconds)
         if found:
             if self._guesser is not None:
                 self._guesser.note_known()

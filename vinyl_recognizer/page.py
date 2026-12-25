@@ -15,7 +15,8 @@ response. The page runs sandboxed in its own origin and calls these sub-paths of
   ``api/plays/<passage id>/forget``: only for a user who may change provider settings
 - POST ``api/tracks/<id>/link``, ``api/plays/<passage id>/link`` (JSON ``{release_id,
   position}``, ``release_id`` null = unlink): which record track a learned track (or one play) is
-- POST ``api/records/refresh`` (the Discogs collection now, and new records' tracklists),
+- POST ``api/records/refresh`` (the Discogs collection list now; tracklists are read when a record
+  plays or is opened),
   ``api/records/<id>/refresh`` (one tracklist again)
 - POST ``api/discogs/connect`` (JSON ``{token}``): check a Discogs token and save it in the
   provider's settings (Music Assistant then reloads the provider)
@@ -31,6 +32,7 @@ release is fetched again first, and without Discogs the service's names are show
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -666,6 +668,11 @@ class PageApi:
             self._discogs, store, None, time.strftime("%Y-%m-%d"), self._run_blocking, force=True
         )
         if result.error is None:
+            # the record the user just added: its tracklist now (the sync reads only the list)
+            with contextlib.suppress(DiscogsError):
+                await self._run_blocking(
+                    store.save_tracklist, await self._discogs.release(pressing)
+                )
             await self._run_blocking(store.adopt_guess, release_id, pressing)
         self._forget_guess(release_id)
         return PageResponse(200, {"added": pressing, "synced": result.error is None})

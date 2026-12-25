@@ -293,12 +293,14 @@ async def test_discogs_never_removes_own_records(db_path: Path) -> None:
     own = (await _post(api, "api/records/own", OWN)).payload["release_id"]
     refreshed = await _post(api, "api/records/refresh")
     assert refreshed.status == 200, refreshed.payload
-    assert (refreshed.payload["records"], refreshed.payload["tracklists"]) == (1, 1)
+    assert (refreshed.payload["records"], refreshed.payload["tracklists"]) == (1, 0)
     ids = {r["release_id"] for r in (await _get(api, "api/records"))["records"]}
     assert ids == {7, own}
     again = await _post(api, "api/records/7/refresh")
     assert again.status == 200
-    assert discogs.requests.count("release 7") == 2
+    assert (
+        discogs.requests.count("release 7") == 1
+    )  # read when opened or refreshed, not at the sync
     store = CollectionStore(db)
     store.clear()  # the Discogs token removed
     assert store.discogs_count() == 0

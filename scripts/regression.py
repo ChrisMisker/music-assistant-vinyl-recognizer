@@ -605,6 +605,11 @@ def _parse_args() -> argparse.Namespace:
         "--without-release; repeatable); tagged '-without<ID>'",
     )
     parser.add_argument(
+        "--lazy-tracklists",
+        action="store_true",
+        help="tracklists read just in time (replay_recording.py --lazy-tracklists); tagged '-lazy'",
+    )
+    parser.add_argument(
         "--guess",
         action="store_true",
         help="guess records from MusicBrainz searches, as without Discogs (replay_recording.py "
@@ -644,6 +649,8 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
         tag += "-guess"
     if args.history:
         tag += "-history"
+    if args.lazy_tracklists:
+        tag += "-lazy"
     tag += "".join(f"-without{release}" for release in args.without_release)
     base_tag = tag  # runs of the same kind without rules switched off: the default baseline
     if args.off:
@@ -652,6 +659,7 @@ def _tags(args: argparse.Namespace) -> tuple[str, str, tuple[str, ...]]:
         *(("--service", args.service) if args.service else ()),
         *(("--guess",) if args.guess else ()),
         *(("--history",) if args.history else ()),
+        *(("--lazy-tracklists",) if args.lazy_tracklists else ()),
         *(arg for release in args.without_release for arg in ("--without-release", str(release))),
         *(arg for rule in args.off for arg in ("--off", rule)),
     )

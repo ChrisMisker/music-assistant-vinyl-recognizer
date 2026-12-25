@@ -319,6 +319,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             guesser=self._guesser,
             # a side played before, for a record no search finds (the same setting: guessing)
             played=PlayedRecords(self._db) if self._guesser is not None else None,
+            logger=self.logger,
         )
         history = HistoryStore(self._db)
         self._play_log = PlayLog(history, asyncio.to_thread, self.logger)
