@@ -99,7 +99,7 @@ if TYPE_CHECKING:
 
     from .guess import RecordFinder
 
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 STORAGE_SUBDIR = "vinyl_recognizer"
 DEBUG_SUBDIR = "debug"
 RECORDINGS_SUBDIR = "recordings"
@@ -319,6 +319,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             asyncio.to_thread,
             on_unknown=self._resync_soon,
             guesser=self._guesser,
+            logger=self.logger,
         )
         history = HistoryStore(self._db)
         self._play_log = PlayLog(history, asyncio.to_thread, self.logger)

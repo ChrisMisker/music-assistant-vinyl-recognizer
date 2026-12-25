@@ -265,12 +265,14 @@ def summarize(
     return results
 
 
-def replay(
+def replay(  # noqa: PLR0913 - the options of one replay
     folder: Path,
     fast_start: float = FAST_START_SECONDS,
     settings: tuple[str, ...] = (),
     noise_floor: str = NOISE_FLOOR,
     collection: Path | None = None,
+    *,
+    lazy: bool = False,
 ) -> FolderResult:
     """Replay one folder at low priority and summarize it (collection: with record context)."""
     command = [
@@ -284,6 +286,7 @@ def replay(
         f"{fast_start:g}",
         *(arg for setting in settings for arg in ("--set", setting)),
         *(("--collection", str(collection)) if collection is not None else ()),
+        *(("--lazy-tracklists",) if lazy else ()),
     ]
     if shutil.which("caffeinate"):
         command = ["caffeinate", "-i", *command]  # keep macOS awake while this replay runs
@@ -457,7 +460,7 @@ def _commit() -> str:
     return f"{head}{'-dirty' if dirty else ''}" or "unknown"
 
 
-def main() -> None:
+def main() -> None:  # noqa: PLR0915 - options, runs and report in order
     """Replay all recordings and compare with the baseline."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--recordings", type=Path, default=DEFAULT_RECORDINGS)
@@ -501,6 +504,12 @@ def main() -> None:
         "database holding one, e.g. the newest fingerprints.sqlite3); saved with the tag "
         "'-discogs' and compared with the last such run (users without Discogs: run without)",
     )
+    parser.add_argument(
+        "--lazy-tracklists",
+        action="store_true",
+        help="with --collection: tracklists read just in time (replay_recording.py "
+        "--lazy-tracklists); tagged '-lazy'",
+    )
     args = parser.parse_args()
     tag = "" if args.noise_floor == NOISE_FLOOR else f"-set-nf{args.noise_floor}"
     tag += "" if args.fast_start == FAST_START_SECONDS else f"-fs{args.fast_start:g}"
@@ -508,6 +517,8 @@ def main() -> None:
         tag += "-set-" + "-".join(re.sub(r"[^A-Za-z0-9.]+", "", s) for s in args.set)
     if args.collection is not None:
         tag += "-discogs"
+    if args.lazy_tracklists:
+        tag += "-lazy"
     if args.only:  # a partial run never becomes the default baseline of a full one
         tag += "-only"
 
@@ -522,6 +533,7 @@ def main() -> None:
             if "-fs" not in p.stem
             and "-set-" not in p.stem
             and "-only" not in p.stem
+            and "-lazy" not in p.stem
             and ("-discogs" in p.stem) == (args.collection is not None)
         )
         if runs.exists()
@@ -535,7 +547,12 @@ def main() -> None:
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         jobs = pool.map(
             lambda folder: replay(
-                folder, args.fast_start, tuple(args.set), args.noise_floor, args.collection
+                folder,
+                args.fast_start,
+                tuple(args.set),
+                args.noise_floor,
+                args.collection,
+                lazy=args.lazy_tracklists,
             ),
             folders,
         )

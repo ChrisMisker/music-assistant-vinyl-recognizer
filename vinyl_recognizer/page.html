@@ -854,9 +854,11 @@ function connectDialog() {
 
 // Music Assistant reloads the provider after the token is saved, and the page's address lapses with it: the
 // whole page says so instead of showing data that no longer updates (user, 2026-12-23)
+// Inside the Music Assistant app (a recent MA) the page is a frame, in older versions its own tab (2026-12-25).
 function restarting(username) {
   tab = null;  // stops the automatic refresh
   document.querySelector("header nav").hidden = true;
+  const framed = window.self !== window.top;
   const close = el("button", { class: "small", onclick: () => {
     window.close();  // works when the browser lets a page close the tab it was opened in
     setTimeout(() => { close.hidden = true; }, 300);
@@ -864,8 +866,9 @@ function restarting(username) {
   main.replaceChildren(el("div", { class: "empty" },
     el("p", {}, el("strong", {}, `Connected to Discogs as ${username}.`)),
     el("p", {}, "Vinyl Recognizer is restarting to read your collection, so this page no longer works. " +
-      "Close this tab and open the page again from the Music Assistant menu."),
-    close));
+      (framed ? "Open Vinyl Recognizer again from the Music Assistant menu."
+        : "Close this tab and open the page again from the Music Assistant menu.")),
+    framed ? "" : close));
 }
 
 function tracklistText(full) {
@@ -887,14 +890,14 @@ async function showRecords() {
     el("span", { class: "meta" }, data.records.length
       ? `${data.records.length} records · ${learnedTotal} of ${trackTotal} tracks learned` : ""));
   if (canEdit && data.discogs) {
-    const refresh = el("button", { class: "small", title: "Read your Discogs collection now, with new records' tracklists",
+    const refresh = el("button", { class: "small", title: "Read your Discogs collection now (a record's tracklist is read when it plays or when you open it)",
       onclick: async () => {
         refresh.disabled = true;
         refresh.textContent = "Reading Discogs…";
         try {
           const done = await postJson("api/records/refresh");
-          window.alert(`Discogs: ${done.records} records (${done.added} new, ${done.removed} removed), ` +
-            `${done.tracklists} tracklists read.` + (done.merged.length
+          window.alert(`Discogs: ${done.records} records (${done.added} new, ${done.removed} removed).` +
+            (done.merged.length
               ? `\n\nYour own record${done.merged.length > 1 ? "s" : ""} ${done.merged.join(", ")} ` +
                 `${done.merged.length > 1 ? "are" : "is"} in your Discogs collection now: merged into it.` : ""));
           show("records");
@@ -986,7 +989,9 @@ function recordRow(record) {
       tracks.replaceChildren(el("div", { class: "error" }, err.message));
     }
   };
-  const parts = [`${record.learned_count} of ${record.track_count} learned`];
+  // a tracklist is read when a song of the record plays, or when it is opened here (no sweep)
+  const parts = [record.own || record.tracklist_fetched_at ? `${record.learned_count} of ${record.track_count} learned`
+    : "tracklist read when it plays or when you open it"];
   if (record.year) parts.unshift(String(record.year));
   if (record.last_played) parts.push(`last played ${new Date(record.last_played * 1000).toLocaleDateString()}`);
   return el("div", {},

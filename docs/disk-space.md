@@ -10,7 +10,7 @@ add-on). **It grows as you play new music, and it can grow quickly**:
   does not learn the parts two earlier plays already cover, so a record you replay often hardly
   adds anything. With **faster recognition at the start** (on by default) it is ~25 % more
   (~1.25 MB for a 3-minute track; measured over all test recordings in November 2026).
-- with [Discogs](discogs.md), the copy of your collection's names and tracklists adds little
+- with [Discogs](discogs.md), the copy of your collection's names and the tracklists read so far adds little
   (text only).
 
 The list of what you played (on the provider's page) adds a few hundred bytes per track played and

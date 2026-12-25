@@ -184,6 +184,46 @@ class _NoDiscogs:
         raise RuntimeError(msg)
 
 
+class _LazyDiscogs:
+    """Discogs for --lazy-tracklists: serves the loaded collection's tracklists, counted."""
+
+    def __init__(self, releases: dict[int, DiscogsRelease]) -> None:
+        self.releases = releases
+        self.requests: list[int] = []
+
+    async def release(self, release_id: int) -> DiscogsRelease:
+        self.requests.append(release_id)
+        return self.releases[release_id]
+
+
+def _strip_tracklists(db: FingerprintDatabase, store: CollectionStore) -> dict[int, DiscogsRelease]:
+    """Take every Discogs tracklist out (as after a list-only sync); return them to serve."""
+    with db.transaction() as conn:
+        heads = conn.execute(
+            "SELECT release_id, title, artist, year, cover_url FROM discogs_releases"
+            " WHERE release_id > 0"
+        ).fetchall()
+    served = {}
+    for release_id, title, artist, year, cover in heads:
+        tracks = store.tracklist(int(release_id))
+        served[int(release_id)] = DiscogsRelease(
+            release_id=int(release_id),
+            title=str(title),
+            artist=str(artist),
+            year=year,
+            formats=("Vinyl",),
+            cover_url=cover,
+            tracks=tuple(
+                DiscogsTrack(t.position, t.side, t.artist, t.title, t.duration_seconds)
+                for t in tracks
+            ),
+        )
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM discogs_tracks WHERE release_id > 0")
+        conn.execute("UPDATE discogs_releases SET tracks_fetched_at=NULL WHERE release_id > 0")
+    return served
+
+
 def load_collection(db: FingerprintDatabase, path: Path) -> CollectionStore:
     """
     Put a collection into the replay database: JSON {release_id: {title, artists, year, tracks}}.
@@ -247,13 +287,17 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     options: dict[str, Any],
     *,
     collection: Path | None = None,
+    lazy: bool = False,
 ) -> None:
     logger = logging.getLogger("music_assistant.Vinyl Recognizer")
     if collection is not None:
         store = await asyncio.to_thread(load_collection, db, collection)
+        client: Any = _NoDiscogs()
+        if lazy:  # tracklists read just in time (2026-12-25)
+            client = _LazyDiscogs(await asyncio.to_thread(_strip_tracklists, db, store))
         options = {
             **options,
-            "records": RecordLookup(store, _NoDiscogs(), asyncio.to_thread),  # type: ignore[arg-type]
+            "records": RecordLookup(store, client, asyncio.to_thread, logger=logger),
             "check_predictions": True,  # as shipped with Shazam (the default service)
         }
     rate, channels = _segment_format(files[0])
@@ -398,6 +442,13 @@ def _parse_args() -> argparse.Namespace:
         "tracks: [[position, artist, title, duration]]}} (never asks Discogs)",
     )
     parser.add_argument(
+        "--lazy-tracklists",
+        action="store_true",
+        help="with --collection: start every session with no tracklists read (a list-only sync) "
+        "and read them just in time from the loaded collection, as the provider does since "
+        "2026-12-25 (the worst case: nothing read in earlier sessions)",
+    )
+    parser.add_argument(
         "--first-attempt",
         type=float,
         default=None,
@@ -487,6 +538,7 @@ def main() -> None:
                     oracle,
                     options,
                     collection=args.collection,
+                    lazy=args.lazy_tracklists,
                 )
             )
     lines = stream.lines

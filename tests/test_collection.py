@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
+    import pytest
+
 
 def _item(release_id: int, title: str = "LP", added: str = "2026-01-01") -> CollectionItem:
     return CollectionItem(release_id, title, "Various", 1979, ("Vinyl", "LP"), None, added)
@@ -102,57 +104,141 @@ def _sync(client: FakeClient, store: CollectionStore, today: str, user: str | No
     return asyncio.run(sync_collection(client, store, user, today, _inline))  # type: ignore[arg-type]
 
 
-def test_sync_once_a_day_and_only_new_tracklists(db_path: Path) -> None:
+def _sync_all(
+    client: FakeClient, store: CollectionStore, today: str, user: str | None = None
+) -> Any:
+    """Sync, then read every tracklist (as the songs of every record would, one by one)."""
+    result = _sync(client, store, today, user)
+    for release_id in store.releases_without_tracklist():
+        store.save_tracklist(asyncio.run(client.release(release_id)))
+    return result
+
+
+def test_sync_once_a_day_reads_the_list_only(db_path: Path) -> None:
+    # no tracklist sweep (the catalog's rule against library sweeps, 2026-12-25)
     store = CollectionStore(FingerprintDatabase(db_path))
     client = FakeClient([_item(1), _item(2)])
     result = _sync(client, store, "2026-12-10")
-    assert (result.releases, result.added, result.tracklists, result.error) == (2, 2, 2, None)
-    assert store.counts() == (2, 4)
+    assert (result.releases, result.added, result.tracklists, result.error) == (2, 2, 0, None)
+    assert client.requests == ["identity", "collection me"]
+    assert store.counts() == (2, 0)
 
     client.requests.clear()
     assert _sync(client, store, "2026-12-10").skipped
     assert client.requests == []  # a restart on the same day asks Discogs nothing
 
     client.items = [_item(2), _item(3)]  # 1 sold, 3 bought
+    client.requests.clear()
     result = _sync(client, store, "2026-12-11")
-    assert (result.added, result.removed, result.tracklists) == (1, 1, 1)
-    assert client.requests == ["identity", "collection me", "release 3"]
-    assert store.counts() == (2, 2)
+    assert (result.added, result.removed, result.tracklists) == (1, 1, 0)
+    assert client.requests == ["identity", "collection me"]
 
 
-def test_a_failed_tracklist_is_retried_at_the_next_start(db_path: Path) -> None:
+def _lookup(client: FakeClient, store: CollectionStore) -> RecordLookup:
+    return RecordLookup(store, client, _inline)  # type: ignore[arg-type]
+
+
+def _artist_item(release_id: int, artist: str, added: str = "2026-01-01") -> CollectionItem:
+    return CollectionItem(release_id, "LP", artist, 1979, ("Vinyl", "LP"), None, added)
+
+
+def test_a_song_reads_its_acts_tracklists_just_in_time(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    client = FakeClient([_item(1), _item(2, added="2026-02-01")], fail={1: 500})
-    result = _sync(client, store, "2026-12-10")
-    assert result.error is not None
-    assert result.tracklists == 1  # release 2 (newest first) made it
+    client = FakeClient(
+        [
+            _artist_item(1, "Richard Kerr"),
+            _artist_item(2, "Barry White"),
+            _artist_item(3, "Barry White"),
+        ]
+    )
+    _sync(client, store, "2026-12-10")
+    client.requests.clear()
+    lookup = _lookup(client, store)
+    found = asyncio.run(lookup.candidates("Barry White", "You See The Trouble With Me"))
+    assert {t.release_id for t in found} == {2, 3}
+    assert sorted(client.requests) == ["release 2", "release 3"]  # only Barry White's records
+    client.requests.clear()
+    asyncio.run(lookup.candidates("Barry White", "You See The Trouble With Me"))
+    assert client.requests == []  # each tracklist once
+    asyncio.run(lookup.candidates("Someone Else", "Unknown Song"))
+    assert client.requests == []  # no record by that act, no compilation: nothing to read
+
+
+def test_a_song_on_no_record_of_its_act_reads_compilations(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1), _artist_item(2, "Barry White")])  # 1: "Various"
+    _sync(client, store, "2026-12-10")
+    client.requests.clear()
+    found = asyncio.run(_lookup(client, store).candidates("Peter Sarstedt", "Love Among The Ruins"))
+    assert [(t.release_id, t.position) for t in found] == [(1, "B1")]
+    assert client.requests == ["release 1"]
+
+
+def test_a_song_reads_at_most_five_tracklists_newest_first(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = range(11, 18)
+    for release_id in ids:
+        monkeypatch.setitem(
+            RELEASES, release_id, _release(release_id, ("A1", "Barry White", "Another", 200.0))
+        )
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_artist_item(i, "Barry White", f"2026-01-{i}") for i in ids])
+    _sync(client, store, "2026-12-10")
+    client.requests.clear()
+    lookup = _lookup(client, store)
+    asyncio.run(lookup.candidates("Barry White", "On None Of Them"))
+    assert client.requests == [f"release {i}" for i in (17, 16, 15, 14, 13)]
+    client.requests.clear()
+    asyncio.run(lookup.candidates("Barry White", "On None Of Them"))
+    assert client.requests == ["release 12", "release 11"]
+
+
+def test_an_unread_record_of_the_act_goes_before_another_acts_song(db_path: Path) -> None:
+    # another act's song of that title (title_only_tracks) must not win from the act's own record
+    # because that record's tracklist was not read yet
+    store = CollectionStore(FingerprintDatabase(db_path))
+    title = "You See The Trouble With Me"
+    store.save_own_record(
+        None, "Covers", "Cover Act", None, None, [("A1", "Cover Act", title, None)]
+    )
+    client = FakeClient([_artist_item(2, "Barry White")])
+    _sync(client, store, "2026-12-10")
+    found = asyncio.run(_lookup(client, store).candidates("Barry White", title))
+    assert [t.release_id for t in found] == [2]
+
+
+def test_a_failed_tracklist_is_read_at_the_next_song(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_artist_item(2, "Barry White")], fail={2: 500})
+    _sync(client, store, "2026-12-10")
+    lookup = _lookup(client, store)
+    assert asyncio.run(lookup.candidates("Barry White", "You See The Trouble With Me")) == []
     client.fail = {}
-    result = _sync(client, store, "2026-12-10")
-    assert not result.skipped
-    assert (result.tracklists, result.error) == (1, None)
-    assert _sync(client, store, "2026-12-10").skipped
+    assert asyncio.run(lookup.candidates("Barry White", "You See The Trouble With Me"))
 
 
 def test_a_release_gone_from_discogs_is_not_asked_again(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    client = FakeClient([_item(1)], fail={1: 404})
-    assert _sync(client, store, "2026-12-10").error is None
+    client = FakeClient([_artist_item(2, "Barry White")], fail={2: 404})
+    _sync(client, store, "2026-12-10")
+    asyncio.run(_lookup(client, store).candidates("Barry White", "Anything"))
     assert store.releases_without_tracklist() == []
 
 
 def test_another_account_starts_over(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    _sync_all(FakeClient([_item(1)]), store, "2026-12-10")
     other = FakeClient([_item(2)])
     result = _sync(other, store, "2026-12-10", user="friend")
     assert not result.skipped
-    assert other.requests == ["collection friend", "release 2"]
-    assert store.counts() == (1, 1)
+    assert other.requests == ["collection friend"]
+    assert store.counts() == (1, 0)
 
 
 def test_find_tracks_by_title_and_any_credited_artist(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(1), _item(2), _item(3)]), store, "2026-12-10")
+    _sync_all(FakeClient([_item(1), _item(2), _item(3)]), store, "2026-12-10")
     found = store.find_tracks("Peabo Bryson", "Tonight I Celebrate My Love")
     assert [(t.release_id, t.position) for t in found] == [(1, "A2")]
     # another act with the same title: the user's record still counts (a cover, karaoke)
@@ -177,7 +263,7 @@ def test_find_tracks_by_title_and_any_credited_artist(db_path: Path) -> None:
 
 def test_next_on_side_stops_at_the_end_of_a_side(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    _sync_all(FakeClient([_item(1)]), store, "2026-12-10")
     first, second, b1 = store.tracklist(1)
     following = store.next_on_side(first)
     assert following is not None
@@ -205,7 +291,7 @@ def test_refresh_for_display_after_six_hours(db_path: Path) -> None:
     db = FingerprintDatabase(db_path)
     store = CollectionStore(db)
     client = FakeClient([_item(1)])
-    _sync(client, store, "2026-12-10")
+    _sync_all(client, store, "2026-12-10")
     client.requests.clear()
     assert asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
     assert client.requests == []  # fresh
@@ -224,9 +310,9 @@ def test_a_record_removed_from_the_collection_is_never_fetched_again(db_path: Pa
     # a play of it is still in the history (2026-12-11: the Played page failed on a foreign key)
     store = CollectionStore(FingerprintDatabase(db_path))
     client = FakeClient([_item(1)])
-    _sync(client, store, "2026-12-10")
+    _sync_all(client, store, "2026-12-10")
     client.items = []
-    _sync(client, store, "2026-12-11")
+    _sync_all(client, store, "2026-12-11")
     client.requests.clear()
     assert not asyncio.run(refresh_for_display(client, store, 1, _inline))  # type: ignore[arg-type]
     assert client.requests == []
@@ -234,7 +320,7 @@ def test_a_record_removed_from_the_collection_is_never_fetched_again(db_path: Pa
 
 def test_clear_forgets_everything(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    _sync_all(FakeClient([_item(1)]), store, "2026-12-10")
     store.clear()
     assert store.counts() == (0, 0)
     assert store.state() == {}
@@ -242,7 +328,7 @@ def test_clear_forgets_everything(db_path: Path) -> None:
 
 def test_an_unconfirmed_play_is_kept_apart_from_the_sync_state(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(1)]), store, "2026-12-10")
+    _sync_all(FakeClient([_item(1)]), store, "2026-12-10")
     track = store.tracklist(1)[2]
     assert store.unconfirmed_play(track) is None
     play = UnconfirmedPlay(170.0, -45.0, [(24.0, {"0123456789abcdef0000": [3, 9]})])
@@ -306,7 +392,7 @@ def test_spelling_differences_count_as_the_same_title() -> None:
 def test_find_tracks_by_the_same_act_despite_spelling(db_path: Path) -> None:
     # 2026-12-12: "Romeo and Juliet" found no record without A1/A2 in context (Discogs: "&")
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(4)]), store, "2026-12-13")
+    _sync_all(FakeClient([_item(4)]), store, "2026-12-13")
     assert [t.position for t in store.find_tracks("Dire Straits", "Romeo and Juliet")] == ["A3"]
     assert [
         t.position for t in store.find_tracks('Nat "King" Cole', "Walkin' My Baby Back Home")
@@ -320,7 +406,7 @@ def test_a_title_with_another_subtitle_needs_fitting_lengths(db_path: Path) -> N
     # 2026-12-15: Shazam's "Going Home: Theme Of The Local Hero" (299 s) stayed without its
     # place on Private Investigations, where Discogs has "Going Home (Theme From ...)" (301 s)
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(4)]), store, "2026-12-13")
+    _sync_all(FakeClient([_item(4)]), store, "2026-12-13")
     shazam = "Going Home: Theme Of The Local Hero"
     assert [t.position for t in store.find_tracks("Mark Knopfler", shazam, 298.7)] == ["D1"]
     # not without both lengths, nor when they differ (another song with that main title)
@@ -421,7 +507,7 @@ def test_an_own_record_with_another_tracklist_is_merged_only_by_hand(db_path: Pa
 
 def test_play_counts_per_record(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    _sync(FakeClient([_item(2), _item(3)]), store, "2026-12-13")
+    _sync_all(FakeClient([_item(2), _item(3)]), store, "2026-12-13")
     album, single = store.tracklist(2)[0], store.tracklist(3)[0]
     with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.executemany(
@@ -436,7 +522,7 @@ def test_a_track_on_no_record_reads_the_collection_again(db_path: Path) -> None:
     """0.1.2: a record added to Discogs today is used today, not tomorrow."""
     store = CollectionStore(FingerprintDatabase(db_path))
     client = FakeClient([_item(1)])
-    assert not _sync(client, store, "2026-12-10").skipped
+    assert not _sync_all(client, store, "2026-12-10").skipped
     client.items = [_item(1), _item(2)]  # added on Discogs just now
     client.requests.clear()
 
@@ -450,13 +536,13 @@ def test_a_track_on_no_record_reads_the_collection_again(db_path: Path) -> None:
     assert client.requests == []
     result = run(read_at + RESYNC_MIN_AGE_SECONDS + 1)
     assert result is not None
-    assert (result.added, result.tracklists) == (1, 1)
-    assert client.requests == ["identity", "collection me", "release 2"]
+    assert (result.added, result.tracklists) == (1, 0)
+    assert client.requests == ["identity", "collection me"]  # its tracklist when a song plays
 
 
 def test_the_lookup_reports_a_track_on_no_record(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
-    assert not _sync(FakeClient([_item(1)]), store, "2026-12-10").skipped
+    assert not _sync_all(FakeClient([_item(1)]), store, "2026-12-10").skipped
     misses: list[None] = []
     lookup = RecordLookup(store, None, _inline, on_unknown=lambda: misses.append(None))
     asyncio.run(lookup.candidates("Nobody", "Not On Any Record"))
@@ -464,3 +550,27 @@ def test_the_lookup_reports_a_track_on_no_record(db_path: Path) -> None:
     track = RELEASES[1].tracks[0]
     asyncio.run(lookup.candidates(track.artist, track.title))
     assert len(misses) == 1  # found: nothing to report
+
+
+def test_the_sync_reads_the_tracklist_of_an_own_records_twin_only(db_path: Path) -> None:
+    # no sweep (2026-12-25), but an own record added to Discogs later must still be merged
+    store = CollectionStore(FingerprintDatabase(db_path))
+    store.save_own_record(
+        None,
+        "The Best of Percy Sledge",
+        "Percy Sledge",
+        None,
+        None,
+        [("A1", "Percy Sledge", "When A Man Loves A Woman", None)],
+    )
+    twin = CollectionItem(
+        27922848, "The Best Of Percy Sledge", "Percy Sledge", 1969, ("Vinyl",), None, "2026-01-02"
+    )
+    client = FakeClient([twin, _artist_item(2, "Barry White")])
+    RELEASES[27922848] = _percy(27922848, "When A Man Loves A Woman")
+    try:
+        result = _sync(client, store, "2026-12-10")
+    finally:
+        del RELEASES[27922848]
+    assert client.requests == ["identity", "collection me", "release 27922848"]
+    assert result.merged == ("Percy Sledge - The Best of Percy Sledge",)
