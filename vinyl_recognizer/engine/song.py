@@ -321,9 +321,19 @@ class SongPart(Part):
         A second answer naming the same song is taken. A wrong answer from one sample is not rare (2026-12-23: a
         bossa cover of Watermelon Sugar for Richard Kerr's Somewhere In The Night, a song no
         service knows; Careless Whisper, B4, while side A of Live In Paris played).
+
+        Without a prediction, an answer whose timecode lies past the song's length on the user's
+        records cannot be that song as they have it: not taken, asked again (2026-12-25, Live In
+        Paris A1 Everything She Wants: Careless Whisper at 450 s of it, 427 s on the record, at the
+        first song of a session). A second answer is taken only with a possible timecode too. An
+        answer the prediction backs is taken whatever its timecode (an extended mix's position).
         """
         held = passage.contradiction
-        if held is not None and same_song(hit, held):
+        if (
+            held is not None
+            and same_song(hit, held)
+            and not await self._past_record_length(passage, hit)
+        ):
             self.logger.info(
                 "%s names %s a second time: taken (passage %s)",
                 self.service.service_name,
@@ -331,10 +341,29 @@ class SongPart(Part):
                 passage.short_id,
             )
             return False
-        if not await self.record.contradicts(passage, hit):
+        if await self.record.contradicts(passage, hit):
+            if self.is_current(passage):
+                passage.contradiction = hit
+            return True
+        return passage.prediction is None and await self._past_record_length(passage, hit)
+
+    async def _past_record_length(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """Return True (and say so) when an answer's timecode lies past its length on the records."""
+        length = await self.record.length_on_records(hit)
+        if length is None or not self.is_current(passage):
             return False
-        if self.is_current(passage):
-            passage.contradiction = hit
+        position = self.timeline.past_record_length(passage, hit_timecode(hit), length)
+        if position is None:
+            return False
+        self.logger.info(
+            "%s names %s at %.0fs of the song, past its length on your records (%.0fs): not "
+            "taken, asking again (passage %s)",
+            self.service.service_name,
+            describe(hit),
+            position,
+            length,
+            passage.short_id,
+        )
         return True
 
     async def _against_record(self, passage: Passage, metadata: dict[str, Any]) -> bool:

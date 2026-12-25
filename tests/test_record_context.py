@@ -1318,3 +1318,24 @@ async def test_a_play_on_a_guessed_record_keeps_its_page_and_artist(make_harness
     assert (play.release_id, play.position) == (7, "A1")
     assert play.details["release_link"] == link
     assert play.details["release_artist"] == "Various"
+
+
+async def test_an_answer_past_its_length_on_the_record_is_not_taken(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Live In Paris A1, 2026-12-25): Careless Whisper at 450 s, 427 s on the record."""
+    caplog.set_level(logging.INFO)
+    # B1 Song 4 is 50 s on the record: a position of 120 s in it is not this record's song 4
+    late = {**metadata_for(4), "audd_timecode": "02:00", "duration_seconds": 130.0}
+    h = make_harness(durations={1: 60.0}, records=FakeRecords(RECORD), audd_script=[late, PLAYING])
+    await h.play(1, 60)
+    assert "Song 4" not in [m["title"] for m in h.published]
+    assert h.engine.passage.metadata["title"] == "Song 1"
+    assert any("past its length on your records (50s)" in m for m in _messages(caplog))
+
+
+async def test_an_answer_within_its_length_on_the_record_is_taken(make_harness: Any) -> None:
+    within = {**metadata_for(4), "audd_timecode": "00:40", "duration_seconds": 130.0}
+    h = make_harness(durations={1: 60.0}, records=FakeRecords(RECORD), audd_script=[within])
+    await h.play(4, 30)
+    assert h.engine.passage.metadata["title"] == "Song 4"

@@ -308,6 +308,21 @@ class TimelinePart(Part):
             None if timecode is None else window_end - timecode * self.speed.passage_factor(passage)
         )
 
+    def past_record_length(
+        self, passage: Passage, timecode: float | None, length: float
+    ) -> float | None:
+        """
+        Return the song position (turntable seconds) a timecode gives past a record length, or None.
+
+        None when the position fits the length. A play ends at most at the record's nominal
+        length (RECORD_LENGTH_TOLERANCE_SECONDS: measured ends median 3 s before it, p95 at it),
+        so a timecode beyond it plus the tolerance is not this song as the record has it.
+        """
+        if timecode is None:
+            return None
+        position = timecode * self.speed.passage_factor(passage)
+        return position if position > length + rules.RECORD_LENGTH_TOLERANCE_SECONDS else None
+
     def turntable_seconds(self, passage: Passage, length: TrackLength) -> float:
         """
         Return a song length in this turntable's seconds.

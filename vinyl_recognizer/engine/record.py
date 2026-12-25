@@ -406,6 +406,32 @@ class RecordPart(Part):
         )
         return True
 
+    async def length_on_records(self, hit: dict[str, Any]) -> float | None:
+        """
+        Return the longest length on the user's records of the song an answer names, or None.
+
+        None when it is on none of them, or one of its tracks there has no length (unknown).
+        Only the user's own records count, whose Discogs lengths are the truth (not a guessed
+        record, not a side of the play history). Unscaled, as played_length.
+        """
+        records = self.collection
+        if records is None:
+            return None
+        title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
+        found = [
+            track
+            for track in await records.in_collection(
+                str(hit.get("artist") or ""),
+                title,
+                float(length) if isinstance(length, int | float) and length > 0 else None,
+            )
+            if not track.guessed and not track.from_history
+        ]
+        lengths = [self.played_length(track) for track in found]
+        if not lengths or any(value is None for value in lengths):
+            return None
+        return max(value for value in lengths if value is not None)
+
     async def on_playing_record(self, hit: dict[str, Any]) -> CollectionTrack | None:
         """
         Return the track of the record playing that a service answer names, or None.
