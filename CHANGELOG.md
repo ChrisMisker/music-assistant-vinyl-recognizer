@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.6 (unreleased)
+## 0.2.6 (2026-12-25)
 
 **Far fewer requests to Discogs.** After you connected Discogs, Vinyl Recognizer read the tracklist of every record in
 your collection, one by one: hundreds of requests for a large collection, mostly for records you may not play for
