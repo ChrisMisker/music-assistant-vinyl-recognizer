@@ -24,6 +24,11 @@ and runs lighter on small hardware.
   - *Probable records*: records the provider guessed for tracks you played that are on none of your records. Save
     one as your own record, add your pressing to Discogs, or dismiss it with *Not mine*. The tab only appears when
     there is something to show.
+- **Needle moves are seen sooner.** Lifting the needle and putting it down elsewhere often leaves a silence of just
+  2 to 3 seconds. Those were easy to miss, so the old title could stay up for the rest of the new song. Now such a
+  short silence starts a new song, and a play you cut short no longer makes your play history think the record went
+  on. A weak match from your own fingerprints that disagrees with the record playing now waits for Shazam's answer
+  first.
 - **A player switch mid-song stays one play.** Switching the output player restarts Music Assistant's audio analysis
   in the middle of a song. The song now carries on as one entry on *Played*, and the record in context carries over
   to the new session (if it started again within 10 minutes).
@@ -44,7 +49,8 @@ and runs lighter on small hardware.
   request; it may be another edit, or the wrong name). Opening *Probable records* reads those
   records from Discogs (at most 10 at a time, like *Played*); saving an older guess reads it again from Discogs or
   MusicBrainz. Stored: for a play on a guessed record, that record's web page and artist (in the play's details).
-  The log has a few new lines (an answer held or asked again, the record of the previous session in context).
+  Each play also stores whether it was cut short (in the play's details). The log has a few new lines (an answer
+  held or asked again, the record of the previous session in context).
 
 ## 0.2.5 (2026-12-24)
 
