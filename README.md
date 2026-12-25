@@ -208,7 +208,7 @@ What is **sent**, and to whom:
   is on none of your records (a record added today), at most once every 10 minutes. A record's **tracklist** is
   requested only when it is needed: when a recognized song is on none of the tracklists read so far, those of your
   records by its artist, then of your compilations (at most 5 per song); when you open the record on the page, link a
-  track to it or add it to Discogs there; or when you also entered that record yourself. So Discogs can tell which of
+  track to it, see a play of it in *Played* or add it to Discogs there; or when you also entered that record yourself. So Discogs can tell which of
   your records you may be playing, not which song. Before a record's names and cover are shown, Discogs is asked again if the
   copy is older than 6 hours (Discogs' rule). **Guessing a record**: see the next point.
 - **Guessing a record** (on by default, advanced setting *Guess records that are not in your collection*): after two

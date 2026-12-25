@@ -9,7 +9,7 @@ follows the Music Assistant community catalog's rule that a provider must not go
 
 - A tracklist is read when a recognized song is on none of the tracklists read so far (your records by that artist,
   newest first, then your compilations; at most 5 per song), when you open the record on the page or link a track to
-  it, and after *Add to Discogs…*. A record you also entered yourself is still read with the list, to merge the two.
+  it, when *Played* shows a play of it, and after *Add to Discogs…*. A record you also entered yourself is still read with the list, to merge the two.
 - Nothing to do: tracklists that were read before are kept, and your records are recognized as before. The first time
   you play an artist, the record's name can appear a few seconds later.
 - One difference: a record filed under another artist than the song that plays (the service says Bruno Mars, your record

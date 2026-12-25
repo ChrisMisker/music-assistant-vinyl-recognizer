@@ -62,7 +62,7 @@ Records that are not in your collection are shown with the service's names, as w
 - A record's **tracklist** is read when it is needed, never for the whole collection at once: when a recognized song is
   on none of the tracklists read so far, those of your records by its artist are read, newest first, then those of your
   compilations ("Various"); at most 5 per song, about 1.5 seconds apart. Also when you open the record on the page,
-  link a track to it, or add it with *Add to Discogs…*, and for a record you also entered yourself (to merge the two).
+  when *Played* shows a play of it, when you link a track to it or add it with *Add to Discogs…*, and for a record you also entered yourself (to merge the two).
   Once read it is kept. Until then *My records* says "tracklist read when it plays or when you open it".
 - A record you added on Discogs today is picked up by itself: when a recognized track is on none
   of your records, the collection is read again (at most once every 10 minutes, so playing a
