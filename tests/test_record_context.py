@@ -1326,7 +1326,7 @@ async def test_an_answer_past_its_length_on_the_record_is_not_taken(
     """Regression (Live In Paris A1, 2026-12-25): Careless Whisper at 450 s, 427 s on the record."""
     caplog.set_level(logging.INFO)
     # B1 Song 4 is 50 s on the record: a position of 120 s in it is not this record's song 4
-    late = {**metadata_for(4), "audd_timecode": "02:00", "duration_seconds": 130.0}
+    late = {**metadata_for(4), "audd_timecode": "02:00"}  # no length from the service
     h = make_harness(durations={1: 60.0}, records=FakeRecords(RECORD), audd_script=[late, PLAYING])
     await h.play(1, 60)
     assert "Song 4" not in [m["title"] for m in h.published]
@@ -1337,5 +1337,15 @@ async def test_an_answer_past_its_length_on_the_record_is_not_taken(
 async def test_an_answer_within_its_length_on_the_record_is_taken(make_harness: Any) -> None:
     within = {**metadata_for(4), "audd_timecode": "00:40", "duration_seconds": 130.0}
     h = make_harness(durations={1: 60.0}, records=FakeRecords(RECORD), audd_script=[within])
+    await h.play(4, 30)
+    assert h.engine.passage.metadata["title"] == "Song 4"
+
+
+async def test_an_answer_past_the_record_length_within_the_services_edit_is_taken(
+    make_harness: Any,
+) -> None:
+    # Everything She Wants: 506 s on the record, Shazam's 557 s edit named it at 534 s
+    longer = {**metadata_for(4), "audd_timecode": "02:00", "duration_seconds": 130.0}
+    h = make_harness(durations={1: 60.0}, records=FakeRecords(RECORD), audd_script=[longer])
     await h.play(4, 30)
     assert h.engine.passage.metadata["title"] == "Song 4"

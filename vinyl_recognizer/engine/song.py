@@ -323,7 +323,7 @@ class SongPart(Part):
         service knows; Careless Whisper, B4, while side A of Live In Paris played).
 
         Without a prediction, an answer whose timecode lies past the song's length on the user's
-        records cannot be that song as they have it: not taken, asked again (2026-12-25, Live In
+        records, and past the service's own length, cannot be that song: not taken, asked again (2026-12-25, Live In
         Paris A1 Everything She Wants: Careless Whisper at 450 s of it, 427 s on the record, at the
         first song of a session). A second answer is taken only with a possible timecode too. An
         answer the prediction backs is taken whatever its timecode (an extended mix's position).
@@ -352,7 +352,9 @@ class SongPart(Part):
         length = await self.record.length_on_records(hit)
         if length is None or not self.is_current(passage):
             return False
-        position = self.timeline.past_record_length(passage, hit_timecode(hit), length)
+        position = self.timeline.past_record_length(
+            passage, hit_timecode(hit), length, hit.get("duration_seconds")
+        )
         if position is None:
             return False
         self.logger.info(

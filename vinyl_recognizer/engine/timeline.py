@@ -309,16 +309,27 @@ class TimelinePart(Part):
         )
 
     def past_record_length(
-        self, passage: Passage, timecode: float | None, length: float
+        self,
+        passage: Passage,
+        timecode: float | None,
+        length: float,
+        service_length: float | None = None,
     ) -> float | None:
         """
         Return the song position (turntable seconds) a timecode gives past a record length, or None.
 
         None when the position fits the length. A play ends at most at the record's nominal
         length (RECORD_LENGTH_TOLERANCE_SECONDS: measured ends median 3 s before it, p95 at it),
-        so a timecode beyond it plus the tolerance is not this song as the record has it.
+        so a timecode beyond it plus the tolerance is not this song as the record has it. Unless
+        it fits the service's own length: a longer edit of the recording, the position in it
+        (2026-12-25, Live In Paris A1 Everything She Wants: 506 s on the record, Shazam's 557 s
+        edit named it at 534 s).
         """
         if timecode is None:
+            return None
+        if positive_number(service_length) and (
+            timecode <= service_length + rules.RECORD_LENGTH_TOLERANCE_SECONDS
+        ):
             return None
         position = timecode * self.speed.passage_factor(passage)
         return position if position > length + rules.RECORD_LENGTH_TOLERANCE_SECONDS else None
