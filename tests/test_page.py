@@ -885,6 +885,21 @@ async def test_a_guessed_pressing_is_added_to_the_discogs_collection(db_path: Pa
     ]
 
 
+async def test_plays_stay_put_when_the_added_pressing_cannot_be_read(db_path: Path) -> None:
+    # moved by position: without the pressing's tracklist their links would be dropped
+    class Unreadable(AddingDiscogs):
+        async def release(self, release_id: int) -> DiscogsRelease:
+            raise DiscogsError("down")
+
+    api, db, _ = await _guessing_api(db_path, Unreadable())
+    history = HistoryStore(db)
+    history.add(PlayRecord("p1", NOW - 400, 180.0, title="Song Two", release_id=555, position="A2"))
+    added = await _send(api, "api/guess/add", {"release_id": 555, "pressing_id": 556})
+    assert added.payload == {"added": 556, "synced": False}
+    (play,) = history.recent(10, NOW)
+    assert (play["release_id"], play["position"]) == (555, "A2")
+
+
 async def test_saving_a_guessed_record_twice_makes_no_second_copy(db_path: Path) -> None:
     api, db, guesser = await _guessing_api(db_path)
     first = await _send(api, "api/guess/save", {"release_id": 555})

@@ -32,7 +32,6 @@ release is fetched again first, and without Discogs the service's names are show
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 import time
@@ -667,15 +666,15 @@ class PageApi:
         result = await sync_collection(
             self._discogs, store, None, time.strftime("%Y-%m-%d"), self._run_blocking, force=True
         )
-        if result.error is None:
-            # the record the user just added: its tracklist now (the sync reads only the list)
-            with contextlib.suppress(DiscogsError):
-                await self._run_blocking(
-                    store.save_tracklist, await self._discogs.release(pressing)
-                )
+        # the sync reads only the list: this record's tracklist now, as the plays move to it by
+        # position (without it their links would be dropped; found by the 0.2.6 port, 2026-12-25)
+        synced = result.error is None and await refresh_for_display(
+            self._discogs, store, pressing, self._run_blocking
+        )
+        if synced:
             await self._run_blocking(store.adopt_guess, release_id, pressing)
         self._forget_guess(release_id)
-        return PageResponse(200, {"added": pressing, "synced": result.error is None})
+        return PageResponse(200, {"added": pressing, "synced": synced})
 
     # --- probable records: guessed records the user plays, not saved or added yet -------------
 
