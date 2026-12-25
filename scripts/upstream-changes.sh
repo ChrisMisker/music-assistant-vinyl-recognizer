@@ -107,6 +107,17 @@ for item in "${WATCHED_DISCUSSIONS[@]}"; do
     || echo "  $item  (could not read)"
 done
 
+echo
+echo "== Watched issues in other projects (state, comments, last activity)"
+WATCHED_ISSUES=(
+  "rkkpc6b497-png/SpinVinyl#1"  # does this ESP32-S3 + ADC line-in work with us? then docs/hardware.md (ours, 2026-12-25)
+)
+for item in "${WATCHED_ISSUES[@]}"; do
+  gh api "repos/${item%#*}/issues/${item##*#}" \
+    -q "\"  $item  \(.updated_at[0:10])  \(.state), \(.comments) comments  \(.title)\"" \
+    || echo "  $item  (could not read)"
+done
+
 if [[ " $* " == *" --mark "* ]]; then
   printf 'server=%s\ncatalog=%s\nchecked=%s\n' "$head_server" "$head_catalog" "$(date +%Y-%m-%d)" > "$STATE"
   echo
