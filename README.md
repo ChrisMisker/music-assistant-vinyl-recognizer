@@ -231,7 +231,8 @@ What is **sent**, and to whom:
   token their **titles** go to the Discogs search, and only when the titles alone find no record with them in a row
   a second search adds the **artist**; without a token their **artist and title** go to
   [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour (each
-  one or two requests), plus the tracklists of the best few records. Covers of records found on MusicBrainz come from the Cover Art Archive.
+  one or two requests), plus the tracklists of the best few records; when one of them is in your Discogs collection,
+  the tracklist of your copy too (at most two, no extra search). Covers of records found on MusicBrainz come from the Cover Art Archive.
   MusicBrainz is asked through Music Assistant's own MusicBrainz connection (Music Assistant's MusicBrainz mirror,
   with its cache); only when that is not available, musicbrainz.org directly. When no record is found, the order you
   played those tracks in before (your own play history) predicts the next one: nothing is sent for that.
