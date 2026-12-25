@@ -9,7 +9,13 @@ from typing import TYPE_CHECKING, Any
 from tests.conftest import metadata_for
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.database import FingerprintDatabase
-from vinyl_recognizer.discogs import DiscogsError, DiscogsRelease, DiscogsTrack, SearchHit
+from vinyl_recognizer.discogs import (
+    CollectionItem,
+    DiscogsError,
+    DiscogsRelease,
+    DiscogsTrack,
+    SearchHit,
+)
 from vinyl_recognizer.engine.rules import PREDICTED
 from vinyl_recognizer.guess import (
     GUESS_MIN_SEARCH_INTERVAL_SECONDS,
@@ -292,6 +298,59 @@ async def test_record_lookup_answers_guessed_records(tmp_path: Any) -> None:
     assert await lookup.for_display(guess) == guess
     assert await lookup.play_counts(found) == {100: 5, 200: 5}  # Discogs "have"
     assert await lookup.unconfirmed(guess) is None
+
+
+async def test_a_guess_that_is_in_the_collection_unread_is_the_users_record(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The 0.2.6 port (2026-12-25): a record filed under another act is not read by artist."""
+    caplog.set_level(logging.INFO)
+    db = FingerprintDatabase(tmp_path / "fp.sqlite3")
+    store = CollectionStore(db)
+    # filed under another act than its songs' (Barry White's Love's Theme, credited to the Love
+    # Unlimited Orchestra): the user's pressing is in the collection list, its tracklist unread
+    found = DiscogsRelease(
+        100, "The Guess", "Band Leader", 1979, ("Vinyl",), None, THE_GUESS.tracks
+    )
+    own = DiscogsRelease(101, "The Guess", "Band Leader", 1979, ("Vinyl",), None, THE_GUESS.tracks)
+    store.replace_collection(
+        [CollectionItem(101, "The Guess", "Band Leader", 1979, ("Vinyl", "LP"), None, "2026-12-01")]
+    )
+    client = FakeDiscogs([found, OTHER, own], hits=[SearchHit(100, 1000, "The Guess", 5)])
+    guesser, ready = _guesser(client)
+    lookup = RecordLookup(store, client, _inline, guesser=guesser)  # type: ignore[arg-type]
+    assert await lookup.candidates("Artist 1", "Song 1") == []
+    assert await lookup.candidates("Artist 2", "Song 2") == []  # the search runs now
+    await _settle(guesser)
+    assert ready == [1]
+    assert 101 in client.fetched  # the user's own pressing, read once
+    (track,) = await lookup.candidates("Artist 2", "Song 2")
+    assert (track.release_id, track.position, track.guessed) == (101, "A2", False)
+    assert guesser.view() is None  # no guess card for a record the user has
+    assert any("is in your collection" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_guess_whose_titles_are_not_on_the_users_copy_stays_a_guess(
+    tmp_path: Any,
+) -> None:
+    db = FingerprintDatabase(tmp_path / "fp.sqlite3")
+    store = CollectionStore(db)
+    found = DiscogsRelease(
+        100, "The Guess", "Band Leader", 1979, ("Vinyl",), None, THE_GUESS.tracks
+    )
+    # the user's copy of the same name holds other songs: the heard ones are not on it
+    own = DiscogsRelease(101, "The Guess", "Band Leader", 1979, ("Vinyl",), None, OTHER.tracks[2:])
+    store.replace_collection(
+        [CollectionItem(101, "The Guess", "Band Leader", 1979, ("Vinyl", "LP"), None, "2026-12-01")]
+    )
+    client = FakeDiscogs([found, own], hits=[SearchHit(100, 1000, "The Guess", 5)])
+    guesser, _ = _guesser(client)
+    lookup = RecordLookup(store, client, _inline, guesser=guesser)  # type: ignore[arg-type]
+    await lookup.candidates("Artist 1", "Song 1")
+    await lookup.candidates("Artist 2", "Song 2")
+    await _settle(guesser)
+    tracks = await lookup.candidates("Artist 2", "Song 2")
+    assert [(t.release_id, t.guessed) for t in tracks] == [(100, True)]
 
 
 # ------------------------------------------------------------------------- with the engine

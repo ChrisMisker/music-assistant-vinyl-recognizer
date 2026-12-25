@@ -302,6 +302,14 @@ class RecordGuesser:
         self._searches: list[float] = []
         self._hidden: frozenset[int] = frozenset()  # records the user closed the card for
         self.searches = 0  # for tests and logs
+        # reads the user's own records a guess may be (RecordLookup.read_own_copies)
+        self._own_copies: Callable[[DiscogsRelease], Awaitable[list[DiscogsRelease]]] | None = None
+
+    def use_collection(
+        self, own_copies: Callable[[DiscogsRelease], Awaitable[list[DiscogsRelease]]]
+    ) -> None:
+        """Check found records against the user's collection: own_copies reads the user's copies."""
+        self._own_copies = own_copies
 
     # --- what the engine heard -------------------------------------------------------------
 
@@ -393,6 +401,11 @@ class RecordGuesser:
         candidates: list[_Candidate] = await self._run_blocking(
             self._read_candidates, found, titles
         )
+        if await self._in_collection(candidates, titles):
+            self._candidates = []
+            if self._on_ready is not None:
+                self._on_ready()  # the engine looks the tracks up again and finds the user's record
+            return
         # tracks heard while the search ran must fit too
         later = self._heard[len(heard) :] if self._heard[: len(heard)] == heard else []
         self._candidates = candidates
@@ -418,6 +431,29 @@ class RecordGuesser:
         )
         if self._on_ready is not None:
             self._on_ready()
+
+    async def _in_collection(self, candidates: list[_Candidate], titles: list[str]) -> bool:
+        """
+        Return True when a found record is the user's own, read now: no guess then.
+
+        The user's copy (this pressing, or one of the same name) holds the heard titles in this
+        order (placements); otherwise it stays an ordinary guess.
+        """
+        if self._own_copies is None:
+            return False
+        for candidate in candidates:
+            for own in await self._own_copies(candidate.release):
+                if await self._run_blocking(placements, _record_tracks(own), titles):
+                    self._logger.info(
+                        "RECORD GUESS: %s - %s [%d] is in your collection: its tracklist read, "
+                        "used as your record (%s)",
+                        own.artist,
+                        own.title,
+                        own.release_id,
+                        " / ".join(titles),
+                    )
+                    return True
+        return False
 
     def _read_candidates(self, found: list[Found], titles: list[str]) -> list[_Candidate]:
         candidates = []

@@ -430,6 +430,28 @@ class CollectionStore:
         index = self.collection_index()
         return [*index.untracked_by_act(artist_keys(artist)), *index.untracked_compilations]
 
+    def unread_copies(self, release_id: int, artist: str, title: str) -> list[int]:
+        """
+        Return the user's Discogs records not read yet that are this release or of the same name.
+
+        For a record the guesser found (guess.py): a search reads one pressing per master, often
+        not the user's, so the same act and title count too (the user's own pressing first).
+        """
+        with self._db.transaction() as db:
+            rows = db.execute(
+                "SELECT release_id, artist, title FROM discogs_releases"
+                " WHERE release_id > 0 AND tracks_fetched_at IS NULL"
+                " ORDER BY date_added DESC, release_id"
+            ).fetchall()
+        name = (artist_key(artist), title_key(title))
+        same = [int(r) for r, _, _ in rows if int(r) == release_id]
+        named = [
+            int(r)
+            for r, a, t in rows
+            if int(r) != release_id and (artist_key(str(a)), title_key(str(t))) == name
+        ]
+        return [*named, *same]
+
     def twins_without_tracklist(self) -> list[int]:
         """
         Return Discogs records without a tracklist that have an own record of the same name.
@@ -1106,6 +1128,8 @@ class RecordSource(Protocol):
 # A song by an act whose records' tracklists were not read yet reads at most this many of them per
 # lookup (newest first; 1.5 s apart): most acts have one to three records in a collection.
 JUST_IN_TIME_MAX_RELEASES = 5
+# the user's records a guess may be (its pressing, or another of the same name) read per guess
+GUESS_OWN_COPIES_MAX = 2
 
 
 class RecordLookup:
@@ -1139,6 +1163,8 @@ class RecordLookup:
         self._played = played
         self._logger = logger
         self._reading = asyncio.Lock()  # one just-in-time read at a time: no release twice
+        if guesser is not None:
+            guesser.use_collection(self.read_own_copies)
 
     async def _read_tracklists_of(self, artist: str) -> int:
         """
@@ -1169,6 +1195,36 @@ class RecordLookup:
                 artist,
                 max(0, len(waiting) - read),
             )
+        return read
+
+    async def read_own_copies(self, release: DiscogsRelease) -> list[DiscogsRelease]:
+        """
+        Read the tracklists of the user's records the guesser found but not read yet; return them.
+
+        A record filed under another act than its songs (Love Unlimited Orchestra on Barry
+        White's Love's Theme) is not read just in time by artist (_read_tracklists_of); a search
+        for the songs heard finds it (2026-12-25, the 0.2.6 port). At most
+        GUESS_OWN_COPIES_MAX of them; the found release itself costs no request.
+        """
+        async with self._reading:
+            waiting = await self._run_blocking(
+                self._store.unread_copies, release.release_id, release.artist, release.title
+            )
+            read: list[DiscogsRelease] = []
+            for release_id in waiting[:GUESS_OWN_COPIES_MAX]:
+                own = release if release_id == release.release_id else None
+                if own is None:
+                    if self._client is None:
+                        continue
+                    try:
+                        own = await self._client.release(release_id)
+                    except DiscogsError as err:
+                        if err.status == 404:
+                            await self._run_blocking(self._store.mark_tracklist_missing, release_id)
+                            continue
+                        break
+                await self._run_blocking(self._store.save_tracklist, own)
+                read.append(own)
         return read
 
     def _guessed(self, release_id: int) -> bool:
