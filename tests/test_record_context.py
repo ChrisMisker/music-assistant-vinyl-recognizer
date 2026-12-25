@@ -1349,3 +1349,25 @@ async def test_an_answer_past_the_record_length_within_the_services_edit_is_take
     h = make_harness(durations={1: 60.0}, records=FakeRecords(RECORD), audd_script=[longer])
     await h.play(4, 30)
     assert h.engine.passage.metadata["title"] == "Song 4"
+
+
+async def test_a_doubted_name_is_confirmed_by_the_next_track_without_a_gap(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression (Live In Paris A1, 2026-12-25): named once, checks unanswered, A2 followed."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        durations={1: 60.0, 2: 40.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+        audd_script=[PLAYING, None, PLAYING, PLAYING],  # one check fits song 1's 60 s
+    )
+    await h.play(1, 60)
+    first = h.engine.passage
+    assert first.title_doubted
+    assert not any(p == first.id for _, p in h.references())  # not learned while in doubt
+    await h.play(2, 40)  # no gap: a soft boundary at song 1's end
+    assert h.engine.passage is not first
+    assert h.engine.passage.metadata["title"] == "Song 2"
+    assert any(p == first.id for _, p in h.references())
+    assert any("is confirmed by the record's order" in m for m in _messages(caplog))

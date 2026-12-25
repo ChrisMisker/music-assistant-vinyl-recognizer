@@ -597,11 +597,25 @@ class RecordPart(Part):
             )
         self.record_context_at_gap(passage, level, chunk_seconds)
 
-    def close_without_gap(self) -> None:
-        """Start a new moment after a soft boundary (no gap): recent plays are not looked back across."""
+    def close_without_gap(self, passage: Passage) -> None:
+        """
+        Start a new moment after a soft boundary (no gap): recent plays are not looked back across.
+
+        Only the play that just ended is kept when its name is in doubt and on a record: the next
+        track on that record confirms it (_confirm_backwards), as after a real gap (2026-12-25,
+        Live In Paris A1: Everything She Wants named once, its checks unanswered, I'm Your Man
+        followed without a gap).
+        """
         self.record_epoch += 1
         self.recent_plays.clear()  # no real gap: not looked back across
         self.next_prediction = None
+        if (
+            self.collection is not None
+            and passage.identified
+            and passage.title_doubted
+            and passage.record_tracks
+        ):
+            self._remember_recent(passage, passage.seconds)
 
     def predict_after_track_end(self, passage: Passage) -> None:
         """After a soft boundary: the previous track ran its length, so what follows it comes next."""
@@ -1456,7 +1470,59 @@ class RecordPart(Part):
             records, play, previous, source_id
         ):
             return True
+        if (
+            play.passage.title_doubted
+            and play.kept is not None
+            and any(same_record_track(t, previous) for t in play.passage.record_tracks)
+        ):
+            await self._confirmed_by_order(play, previous, source_id)
+            return True
         return await self._attach_afterwards(records, play.passage, previous, source_id)
+
+    async def _confirmed_by_order(
+        self, play: RecentPlay, previous: CollectionTrack, source_id: str
+    ) -> None:
+        """
+        Learn a doubted play that the next track on its record confirms: the record's order.
+
+        Its name is the record's track before the one identified next, as in 114 of 114 placed
+        plays (see _misnamed_before); its windows were kept while its checks went unanswered. Its
+        start and length stay as they were (its end may be only the service's estimate).
+        """
+        passage = play.passage
+        assert play.kept is not None  # checked by the caller
+        windows, holes = play.kept
+        windows = [
+            (end, hashes) for end, hashes in windows if self.memory.storable(passage, hashes)
+        ]
+        if passage.track_id is None or not windows:
+            return
+        results = await self.run_blocking(
+            self.db.add_references,
+            passage.track_id,
+            passage.id,
+            [(max(0.0, end - rules.SAMPLE_SECONDS), hashes) for end, hashes in windows],
+            [holes.get(end) for end, _ in windows],
+        )
+        await self.run_blocking(
+            self.db.prune_track,
+            passage.track_id,
+            passage.id,
+            rules.MAX_PLAYS_PER_TRACK,
+            float(rules.LEARN_INTERVAL_SECONDS),
+            rules.MIN_UNIQUE_COVERAGE_SECONDS,
+        )
+        self.logger.info(
+            "RECORD CONTEXT: %s, in doubt, is confirmed by the record's order: %s %s comes "
+            "before the track identified next; learned %d references (passage %s, found from "
+            "passage %s)",
+            describe(passage.metadata),
+            previous.position,
+            previous.title,
+            sum(1 for ref, _ in results if ref),
+            passage.short_id,
+            source_id,
+        )
 
     def _record_track_metadata(self, track: CollectionTrack) -> dict[str, Any]:
         """Return the metadata a track learned under a record's name is stored with."""

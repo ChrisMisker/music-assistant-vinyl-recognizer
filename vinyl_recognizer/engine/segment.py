@@ -522,6 +522,7 @@ class SegmentPart(Part):
     def _end_at_track_end(self, passage: Passage) -> None:
         """Soft boundary: the track should have ended, but no gap came (a gapless record)."""
         self.engine.passage = None  # in-flight tasks for it now discard their results
+        self.record.close_without_gap(passage)  # first, as close_at_gap: it may keep the windows
         # in the play history too (until 0.2 a play closed here was missing: Grow Old With Me
         # into Hold Me, 2026-12-17)
         self.play.log_play(passage)
@@ -536,7 +537,6 @@ class SegmentPart(Part):
             passage.seconds,
         )
         self.soft_boundaries += 1
-        self.record.close_without_gap()
         following = self.open_passage("no gap after the expected end of the previous track")
         self.record.predict_after_track_end(passage)
         if passage.track_id is not None:
