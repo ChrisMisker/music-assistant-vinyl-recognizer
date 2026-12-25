@@ -153,8 +153,8 @@ shows "Also in your Discogs collection" with a button to use the Discogs record 
 
 ## Limits
 
-- A record filed under another artist than the song that plays (the service says Bruno Mars, your record says Silk
-  Sonic; a guest act on someone else's album; a cover) is not found until its tracklist was read, and its next tracks
+- A record filed under another artist than the song that plays (a song by Love Unlimited Orchestra on
+  a record filed under Barry White; a guest act on someone else's album; a cover) is not found until its tracklist was read, and its next tracks
   are not shown ahead. Open the record once under *My records* to have its tracklist read.
 - A record whose Discogs entry has no track lengths still gets its names and cover, but the next
   track is predicted less often.
