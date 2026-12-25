@@ -3,7 +3,9 @@ Song: which song it is, and how sure the engine is.
 
 Ladder (recognize, every lookup of an unidentified passage):
 1. local match: a strong window, a credible one twice (MatchConfirmer), or a time-consistent
-   cluster across lookups (TimelineEvidence, judge_timeline).
+   cluster across lookups (TimelineEvidence, judge_timeline). A credible-twice match that
+   contradicts the record's prediction (Record.contradicts) waits for the service instead, when
+   the service checks predictions.
 2. a predicted track confirmed by the service (the Record part asks, check_prediction).
 3. the service (recognize_with_audd via Service.try_audd), postponed one lookup while a local
    candidate is close (postpones_service). An answer that contradicts the record's prediction
@@ -335,6 +337,23 @@ class SongPart(Part):
             passage.contradiction = hit
         return True
 
+    async def _against_record(self, passage: Passage, metadata: dict[str, Any]) -> bool:
+        """
+        Return True when a credible-twice local match contradicts the record's prediction.
+
+        Two weak windows against the record playing: the service, which checks the prediction
+        anyway, decides (2026-12-25: Olivia Dean's Loud, predicted, named Jim Croce live on
+        2026-11-24, 3 then 5 votes). The match counts as a first answer: a service answer naming
+        the same song is taken (holds_back). Without prediction checks nothing would decide.
+        """
+        if not self.record.check_predictions or not await self.record.contradicts(
+            passage, metadata, by="A local match"
+        ):
+            return False
+        if self.is_current(passage):
+            passage.contradiction = metadata
+        return True
+
     async def _judge_local(self, passage: Passage, local: LocalLookup) -> bool:
         """Apply the acceptance rules; return True if the passage got identified."""
         candidate, metadata = local.best, local.metadata
@@ -347,15 +366,18 @@ class SongPart(Part):
             coherence = await self.run_blocking(
                 evidence_best, passage.evidence, candidate.track_id, 0, None
             )
-            if (
-                decision is Decision.ACCEPT_CONFIRMED
-                and rules.CONFIRM_COHERENT_VOTES > 0  # 0 switches the rule off (experiments)
-            ) and (
-                coherence is None
-                or coherence.votes < rules.CONFIRM_COHERENT_VOTES
-                or coherence.lookups < rules.CONFIRMATIONS_REQUIRED
-            ):
+            if decision is Decision.ACCEPT_CONFIRMED and (
+                (
+                    rules.CONFIRM_COHERENT_VOTES > 0  # 0 switches the rule off (experiments)
+                    and (
+                        coherence is None
+                        or coherence.votes < rules.CONFIRM_COHERENT_VOTES
+                        or coherence.lookups < rules.CONFIRMATIONS_REQUIRED
+                    )
+                )
                 # The windows agree on the track but not on the time shift: not yet one recording.
+                or await self._against_record(passage, metadata)
+            ):
                 decision = Decision.PENDING
                 passage.confirmer.pending_track_id = candidate.track_id
                 passage.confirmer.pending_count = rules.CONFIRMATIONS_REQUIRED - 1

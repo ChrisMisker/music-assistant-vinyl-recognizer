@@ -363,9 +363,11 @@ class RecordPart(Part):
             shown["artwork"] = track.cover_url
         return shown
 
-    async def contradicts(self, passage: Passage, hit: dict[str, Any]) -> bool:
+    async def contradicts(
+        self, passage: Passage, hit: dict[str, Any], by: str | None = None
+    ) -> bool:
         """
-        Return whether a service answer contradicts the passage's prediction.
+        Return whether a service answer (or a weak local match, `by` names it) contradicts the prediction.
 
         An answer that names a song not on the side being played (not on the record, or on
         another side) contradicts the record: Song.holds_back then waits for a second answer
@@ -394,7 +396,7 @@ class RecordPart(Part):
         self.logger.info(
             "RECORD CONTEXT: %s names %s, which is not on side %s of %s: one answer does not "
             "replace the predicted %s %s; asking again (passage %s)",
-            self.service.service_name,
+            by or self.service.service_name,
             describe(hit),
             predicted.side or "-",
             predicted.release_title,

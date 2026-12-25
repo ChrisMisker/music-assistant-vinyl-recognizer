@@ -280,6 +280,34 @@ async def test_a_local_hit_on_another_track_wins(
     assert any("A2 Artist 2 - Song 2 was predicted" in r.getMessage() for r in caplog.records)
 
 
+async def test_a_weak_local_match_against_the_prediction_waits_for_the_service(
+    make_harness: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Olivia Dean's Loud (B3, predicted) named Jim Croce live, 2026-11-24: 3 then 5 votes
+    caplog.set_level(logging.INFO)
+    for weak in ("STRONG_VOTES", "COHERENT_LOOKUPS", "COHERENT_SINGLE_LOOKUP_VOTES"):
+        monkeypatch.setattr(rules, weak, 1000)  # every local hit is credible twice at best
+    first = make_harness(audd_known={5})
+    await first.play(5, 30)  # song 5, on no record, is known locally
+    first.engine.close()
+    h = make_harness(
+        audd_known={1, 5},
+        durations={1: 60.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(5, 30)  # predicted song 2; song 5 matches weakly
+    logged = [r.getMessage() for r in caplog.records]
+    assert not [m for m in logged if "accepted (confirmed)" in m and "Song 5" in m]
+    assert [
+        m for m in logged if "A local match names Artist 5 - Song 5, which is not on side A" in m
+    ]
+    assert 5 in _songs_sent_to_audd(h)  # the service decides: it names song 5 too
+    assert h.published[-1]["title"] == "Song 5"
+
+
 async def test_nothing_is_predicted_when_discogs_cannot_be_reached(make_harness: Any) -> None:
     records = FakeRecords(RECORD, showable=False)
     h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=records)
