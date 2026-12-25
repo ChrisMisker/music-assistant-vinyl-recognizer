@@ -279,7 +279,7 @@ def _copy_collection(db: FingerprintDatabase, source: Path) -> None:
         )
 
 
-async def _replay(  # noqa: PLR0913 - the replay's whole setup
+async def _replay(  # noqa: C901, PLR0913 - the replay's whole setup
     files: list[Path],
     db: FingerprintDatabase,
     clock: _RecordingClock,
@@ -333,6 +333,10 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
             for task in (engine.task, engine.side_task):
                 if task is not None and not task.done():
                     await task
+            # its background bookkeeping too, as v0.3 (the next track's prediction, a tracklist read
+            # just in time): live it is done within seconds, here the clock ran on meanwhile
+            if pending := [task for task in engine.background if not task.done()]:
+                await asyncio.gather(*pending, return_exceptions=True)
     # bookkeeping of the last closed passage (e.g. a record-context check) finishes, as live
     while engine.background:
         await asyncio.gather(*list(engine.background), return_exceptions=True)

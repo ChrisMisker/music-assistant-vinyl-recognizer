@@ -153,8 +153,9 @@ shows "Also in your Discogs collection" with a button to use the Discogs record 
 
 ## Limits
 
-- A song that the recognition service credits to another artist than your record does (a cover, a karaoke version) is
-  found on that record only once its tracklist was read: open the record on the page once.
+- A record filed under another artist than the song that plays (the service says Bruno Mars, your record says Silk
+  Sonic; a guest act on someone else's album; a cover) is not found until its tracklist was read, and its next tracks
+  are not shown ahead. Open the record once under *My records* to have its tracklist read.
 - A record whose Discogs entry has no track lengths still gets its names and cover, but the next
   track is predicted less often.
 - After a side ends (30 seconds of silence, the record turned over) nothing is predicted: the first track
