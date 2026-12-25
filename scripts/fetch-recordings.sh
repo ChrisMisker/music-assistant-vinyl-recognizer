@@ -67,7 +67,14 @@ done <<<"$names"
 name_args="$(tr '\n' ' ' <<<"$names")"
 
 BASE="${RECORDINGS_DIR:-$REPO_ROOT/debug-recordings}"
-DEST="$BASE/$(date +%Y%m%d-%H%M%S)"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+# Fetched and compressed in a staging folder, moved into place (one rename) only when complete and
+# verified: a regression or replay running meanwhile never reads a half-written file (2026-12-25:
+# two runs crashed on a fingerprints.sqlite3 being copied, "database disk image is malformed").
+# The staging folder holds no segments itself and matches no recording glob, so runs skip it.
+FINAL="$BASE/$STAMP"
+DEST="$BASE/.staging/$STAMP"
+[[ ! -e "$FINAL" ]] || die "$FINAL exists already"
 mkdir -p "$DEST"
 
 ATTEMPTS=3
@@ -196,6 +203,10 @@ dedupe_db() {
   rm -f "$file.clone"
   index_add "$sha" "$file"
 }
+mv "$DEST" "$FINAL"
+DEST="$FINAL"
+rmdir "$BASE/.staging" 2>/dev/null || true
+
 log "Storing database copies that match earlier ones only once (APFS clones)"
 for db in "$DEST"/*.sqlite3; do
   if [[ -e "$db" ]]; then dedupe_db "$db"; fi
