@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.6 (2026-12-25)
+
+**Far fewer requests to Discogs.** After you connected Discogs, Vinyl Recognizer read the tracklist of every record in
+your collection, one by one: hundreds of requests for a large collection, mostly for records you may not play for
+months. Now it reads only the list of your records, and a record's tracklist at the moment it is needed. This also
+follows the Music Assistant community catalog's rule that a provider must not go through your whole library.
+
+- A tracklist is read when a recognized song is on none of the tracklists read so far (your records by that artist,
+  newest first, then your compilations; at most 5 per song), when you open the record on the page or link a track to
+  it, when *Played* shows a play of it, and after *Add to Discogs…*. A record you also entered yourself is still read with the list, to merge the two.
+- Nothing to do: tracklists that were read before are kept, and your records are recognized as before. The first time
+  you play an artist, the record's name can appear a few seconds later.
+- One difference: a record filed under another artist than the song that plays (the service says Bruno Mars, your record
+  says Silk Sonic; a guest act on someone else's album; a cover) is not found until its tracklist was read. Until then
+  its next tracks are not shown ahead. Opening the record once under *My records* solves it. This concerns new
+  installations and newly added records only.
+- *My records* shows "tracklist read when it plays or when you open it" for a record not read yet, and the message
+  after *Refresh from Discogs* no longer counts tracklists.
+- What is sent: fewer requests, but their timing now shows Discogs which artists you play (not which songs). Nothing
+  else changes in what is sent or stored.
+- After *Connect Discogs* inside the Music Assistant app, the page no longer asks you to close a tab that is not
+  there: it says to open Vinyl Recognizer again from the menu.
+
 ## 0.2.5 (2026-12-24)
 
 **No more dropouts at track changes on lighter hardware.** To keep Python's memory clean-up out of the music, Vinyl

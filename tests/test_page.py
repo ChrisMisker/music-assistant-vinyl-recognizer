@@ -271,12 +271,14 @@ async def test_discogs_never_removes_own_records(db_path: Path) -> None:
     own = (await _post(api, "api/records/own", OWN)).payload["release_id"]
     refreshed = await _post(api, "api/records/refresh")
     assert refreshed.status == 200, refreshed.payload
-    assert (refreshed.payload["records"], refreshed.payload["tracklists"]) == (1, 1)
+    assert (refreshed.payload["records"], refreshed.payload["tracklists"]) == (1, 0)
     ids = {r["release_id"] for r in (await _get(api, "api/records"))["records"]}
     assert ids == {7, own}
     again = await _post(api, "api/records/7/refresh")
     assert again.status == 200
-    assert discogs.requests.count("release 7") == 2
+    assert (
+        discogs.requests.count("release 7") == 1
+    )  # read when opened or refreshed, not at the sync
     store = CollectionStore(db)
     store.clear()  # the Discogs token removed
     assert store.discogs_count() == 0
@@ -859,6 +861,21 @@ async def test_a_guessed_pressing_is_added_to_the_discogs_collection(db_path: Pa
     assert 555 not in [
         c["release_id"] for c in (guesser.view() or {"candidates": []})["candidates"]
     ]
+
+
+async def test_plays_stay_put_when_the_added_pressing_cannot_be_read(db_path: Path) -> None:
+    # moved by position: without the pressing's tracklist their links would be dropped
+    class Unreadable(AddingDiscogs):
+        async def release(self, release_id: int) -> DiscogsRelease:
+            raise DiscogsError("down")
+
+    api, db, _ = await _guessing_api(db_path, Unreadable())
+    history = HistoryStore(db)
+    history.add(PlayRecord("p1", NOW - 400, 180.0, title="Song Two", release_id=555, position="A2"))
+    added = await _send(api, "api/guess/add", {"release_id": 555, "pressing_id": 556})
+    assert added.payload == {"added": 556, "synced": False}
+    (play,) = history.recent(10, NOW)
+    assert (play["release_id"], play["position"]) == (555, "A2")
 
 
 async def test_saving_a_guessed_record_twice_makes_no_second_copy(db_path: Path) -> None:

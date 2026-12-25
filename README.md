@@ -18,6 +18,12 @@ click, but you don't have to.
 >
 > **It requires Music Assistant 2.11 or later.**
 
+## What's new in 0.2.6
+
+**Far fewer requests to Discogs.** Connecting your collection used to read the tracklist of every record in it. Now
+only the list of your records is read, and a record's tracklist when you play something by its artist or open the
+record on the page.
+
 ## What's new in 0.2.5
 
 **No more dropouts at track changes on lighter hardware.** On a Home Assistant Green, the memory clean-up Vinyl
@@ -28,11 +34,6 @@ short pause now gets only a light clean-up; the full one waits until the record 
 
 **Connect Discogs from the page.** The *Connect Discogs* button on *My records* did nothing on a new installation. It
 now opens a small window right on the page: make a token on Discogs, paste it, done.
-
-## What's new in 0.2.3
-
-**No more stutter warning at startup.** Music Assistant's newest versions warned that Vinyl Recognizer held up the
-event loop for a moment when it started. Its code now loads in the background, so the warning is gone.
 
 ## What's new in 0.2
 
@@ -169,8 +170,8 @@ lists:
   a cover that came with a wrong artist is dropped). Only users who may change provider settings can do this.
 - **My records:** your Discogs collection, and per record which tracks have been learned and how long they are
   (the record's lengths, else measured on your turntable). **Refresh
-  from Discogs** reads your collection now (otherwise once a day); *Refresh tracklist* re-reads one
-  record. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,
+  from Discogs** reads the list of your records now (otherwise once a day). A record's tracklist is read when you play
+  something by its artist or open the record here; *Refresh tracklist* re-reads it. Without Discogs (or for a record that is not on it) **add a record** yourself: artist,
   title and its tracklist, one line per track (`A1 Title 3:45`), or type
   artist and album (or the barcode) and press *Fill in* to get the tracklist from MusicBrainz (no account). Your own records are used just like
   Discogs ones and are stored only in the provider's local database.
@@ -203,9 +204,12 @@ What is **sent**, and to whom:
   speed calibration for your turntable (usually about 10 samples per source): see
   [AudD](docs/audd.md). When AudD's cover comes from Deezer, the provider checks it with one
   request without audio (Deezer sometimes returns an empty image).
-- **Discogs** (only with a token): your **collection** is read once a day, and the tracklist of
-  each record once; also when a recognized track is on none of your records (a record added
-  today), at most once every 10 minutes. Before a record's names and cover are shown, Discogs is asked again if the
+- **Discogs** (only with a token): the **list of your records** is read once a day; also when a recognized track
+  is on none of your records (a record added today), at most once every 10 minutes. A record's **tracklist** is
+  requested only when it is needed: when a recognized song is on none of the tracklists read so far, those of your
+  records by its artist, then of your compilations (at most 5 per song); when you open the record on the page, link a
+  track to it, see a play of it in *Played* or add it to Discogs there; or when you also entered that record yourself. So Discogs can tell which of
+  your records you may be playing, not which song. Before a record's names and cover are shown, Discogs is asked again if the
   copy is older than 6 hours (Discogs' rule). **Guessing a record**: see the next point.
 - **Guessing a record** (on by default, advanced setting *Guess records that are not in your collection*): after two
   recognized tracks in a row that are on none of your records, the record that plays is looked up: with a Discogs
@@ -234,7 +238,7 @@ What is **stored**, only on your Music Assistant server (in the provider's data 
 
 - `vinyl_recognizer/fingerprints.sqlite3`: the fingerprints the provider computes of the music
   you play (never uploaded or shared), the names it learned, and with Discogs a copy of your
-  collection's releases and tracklists (deleted when you remove the Discogs token, and records
+  collection's releases and the tracklists read so far (deleted when you remove the Discogs token, and records
   you no longer own are removed). When a track shown from your collection could not be confirmed,
   the fingerprints of that one play are kept until it plays again. Records you enter yourself on
   the provider's page, or keep from a guess with *Save as my record*, are stored here too and never sent anywhere

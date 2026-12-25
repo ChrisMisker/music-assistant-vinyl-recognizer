@@ -48,16 +48,22 @@ Records that are not in your collection are shown with the service's names, as w
    **Connect**. The token is checked with Discogs and saved in the provider's settings; Music
    Assistant then restarts the provider, so open its page again from the menu. (Or paste it in
    the provider's settings under *Discogs personal access token (optional)*.)
-3. The collection is read when the provider starts. Make sure the records you play are in your
+3. The list of your records is read when the provider starts; a record's tracklist follows when you first play
+   something by its artist. Make sure the records you play are in your
    Discogs collection (the exact pressing works best: its tracklist and lengths are used).
 4. Added a record on Discogs just now? It is picked up while you play it (from the second track
    on). To use it from the first track, on the provider's page *My records* → **Refresh from
-   Discogs** reads the collection at once (*Refresh tracklist* re-reads one record).
+   Discogs** reads the list at once (*Refresh tracklist* re-reads one record's tracklist).
 
 ## How it is used
 
-- Your **collection** is read once a day (a few requests per 100 records), and the tracklist of
-  each record once. Records you no longer own are removed from the copy.
+- The **list of your records** is read once a day (one request per 100 records, and one to see whose token it is).
+  Records you no longer own are removed from the copy.
+- A record's **tracklist** is read when it is needed, never for the whole collection at once: when a recognized song is
+  on none of the tracklists read so far, those of your records by its artist are read, newest first, then those of your
+  compilations ("Various"); at most 5 per song, about 1.5 seconds apart. Also when you open the record on the page,
+  when *Played* shows a play of it, when you link a track to it or add it with *Add to Discogs…*, and for a record you also entered yourself (to merge the two).
+  Once read it is kept. Until then *My records* says "tracklist read when it plays or when you open it".
 - A record you added on Discogs today is picked up by itself: when a recognized track is on none
   of your records, the collection is read again (at most once every 10 minutes, so playing a
   record that is not in your collection costs a few small requests an hour). The next track then
@@ -66,7 +72,8 @@ Records that are not in your collection are shown with the service's names, as w
   6 hours, as Discogs' terms require. Learned tracks never keep Discogs' cover: it is always shown
   from the record's current copy (a record you remove from your collection loses it).
 - **What is sent to Discogs:** the token reads your own collection. With *Guess records* on (the default), the
-  titles of tracks that are on none of your records are searched too (below). Nothing else about what you play. The
+  titles of tracks that are on none of your records are searched too (below). Which tracklists are requested shows
+  which artists you play, not which songs. Nothing else about what you play. The
   provider writes to your account only when you press *Add to Discogs…* (below).
 - The copy lives in the provider's database on your server. Removing the token deletes it
   (records you added yourself stay).
@@ -146,6 +153,9 @@ shows "Also in your Discogs collection" with a button to use the Discogs record 
 
 ## Limits
 
+- A record filed under another artist than the song that plays (the service says Bruno Mars, your record says Silk
+  Sonic; a guest act on someone else's album; a cover) is not found until its tracklist was read, and its next tracks
+  are not shown ahead. Open the record once under *My records* to have its tracklist read.
 - A record whose Discogs entry has no track lengths still gets its names and cover, but the next
   track is predicted less often.
 - After a side ends (30 seconds of silence, the record turned over) nothing is predicted: the first track
