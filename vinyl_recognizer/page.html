@@ -48,7 +48,8 @@
   .disc-icon { width: 20px; height: 20px; border-radius: 50%; flex: none;
     background: radial-gradient(circle, var(--card) 0 8%, var(--accent) 9% 34%, var(--muted) 35% 100%); }
   .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); column-gap: 32px; }
-  .sides.stacked { grid-template-columns: 1fr; }
+  .sides.stacked { grid-template-columns: minmax(0, 1fr); }
+  .side { min-width: 0; }  /* a long title is cut with an ellipsis instead of widening the card */
   .side-head { display: flex; align-items: center; gap: 8px; padding: 10px 0 4px; font-size: 12px;
     font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
   .side-letter { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none;
@@ -56,6 +57,10 @@
   .side-time { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; }
   .disc .row { padding: 6px 0; }
   .disc .pos { width: 22px; }
+  /* narrow: a track's buttons drop below its name instead of squeezing it */
+  .disc .row:has(.actions) { flex-wrap: wrap; row-gap: 4px; }
+  .disc .row:has(.actions) .grow { flex-basis: 200px; }
+  .disc .row .actions { margin-left: auto; }
   @media (max-width: 560px) { .tracks { margin-left: 0; } .disc { padding: 4px 10px 6px; } }
   .side .row:last-child { border-bottom: 0; }
   .badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 9px;
@@ -725,7 +730,9 @@ function trackGroups(tracks) {
 function groupRow(group, searching) {
   const body = el("div", { class: "tracks" });
   const position = (t) => ((t.records || [])[0] || {}).position;
-  const rows = () => (group.onRecord ? byDisc(group.tracks, position, (t) => trackRow(t), { stacked: true })
+  const releaseId = group.onRecord ? group.tracks[0].records[0].release_id : null;
+  const rows = () => (group.onRecord
+    ? byDisc(group.tracks, position, (t, shown) => trackRow(t, { releaseId, shown }), { stacked: true })
     : group.tracks.map((t) => trackRow(t)));
   const draw = () => body.replaceChildren(...(searching || openGroups.has(group.key) ? rows() : []));
   const count = group.tracks.length === 1 ? "1 learned track" : `${group.tracks.length} learned tracks`;
@@ -742,13 +749,17 @@ function groupRow(group, searching) {
   return el("div", {}, header, body);
 }
 
-function trackRow(track) {
+// inRecord: the row sits in an opened record ({ releaseId, shown }: the record's id, the position to
+// show): no cover (the record's is above it) and no repeat of that record's name (2026-12-25)
+function trackRow(track, inRecord = null) {
   const parts = [];
   // on your records (Discogs) as the player shows it; otherwise the service's album
   const records = track.records || [];
-  if (records.length) {
-    parts.push(records.map((r) => r.position ? `${r.title} (${r.position})` : r.title).join(", "));
-  } else if (track.album) {
+  const others = inRecord ? records.filter((r) => r.release_id !== inRecord.releaseId) : records;
+  if (others.length) {
+    parts.push((inRecord ? "also on " : "") +
+      others.map((r) => r.position ? `${r.title} (${r.position})` : r.title).join(", "));
+  } else if (track.album && !records.length) {
     parts.push(track.album);
   }
   if (track.duration_seconds) parts.push(minutes(track.duration_seconds));
@@ -782,7 +793,7 @@ function trackRow(track) {
   }
   const coverUrl = (records.find((r) => r.cover_url) || {}).cover_url || track.artwork;
   return el("div", { class: "row" },
-    cover(coverUrl),
+    inRecord ? el("div", { class: "pos" }, inRecord.shown) : cover(coverUrl),
     el("div", { class: "grow" },
       el("div", { class: "name" }, `${track.artist} – ${track.title}`),
       el("div", { class: "meta" }, parts.join(" · ")),
