@@ -54,8 +54,10 @@ and runs lighter on small hardware.
 - **Lighter on small hardware.** Looking up a song that is on none of your records no longer goes through a large
   Discogs collection one track at a time: with 15,000 tracks that took about 0.3 s on a fast computer and seconds on
   an HA Green, now about a millisecond. Comparing names against a record's tracklist moved off Music Assistant's
-  event loop, and the full memory clean-up now waits until a side has really ended, so a quiet intro mid-side never
-  gets it.
+  event loop. The full memory clean-up, which stops all of Music Assistant for a moment (about 0.3 s on an HA Blue,
+  up to 1 s on an HA Green), now runs only when Python itself would: once memory has grown by a quarter, and then
+  only after a side has really ended. Memory hardly grows while records play, so during a listening session it
+  practically no longer runs; when the analysis ends, Python's own clean-up takes over again.
 - **Hardware guide:** a Raspberry Pi (or another computer) with a sound card can be your turntable's line-in, with
   sendspin-cli as a Sendspin source. See [Hardware](docs/hardware.md).
 - Under the hood the recognition engine is organized per question (where a song starts and ends, which song, its

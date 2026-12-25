@@ -19,10 +19,22 @@ def _thawed() -> Iterator[None]:
     gc.unfreeze()
 
 
-def _holding() -> QuietCollector:
+def _holding(*, grown: bool = True) -> QuietCollector:
     collector = QuietCollector(full_silence_seconds=FULL_SILENCE, min_interval=120.0)
     collector.hold()  # a session runs
+    if grown:
+        _grow(collector)
     return collector
+
+
+def _counts(collector: QuietCollector) -> tuple[int | None, int]:
+    return collector.frozen_base, collector.frozen_since
+
+
+def _grow(collector: QuietCollector) -> None:
+    """Pretend the frozen heap grew by a quarter since the last full walk."""
+    collector.frozen_base = 1000
+    collector.frozen_since = 250
 
 
 def test_a_short_gap_gets_a_light_collection() -> None:
@@ -39,6 +51,7 @@ def test_a_long_silence_gets_the_full_collection_at_most_every_two_minutes() -> 
     collector.collect(FULL, now=1000.0)
     collector.collected()
     assert collector.choose(30.0, quiet=True, done=FULL, now=1001.0) is None  # done in this one
+    _grow(collector)
     # the next silence: too soon for another full one, so a light one
     assert collector.choose(12.0, quiet=True, now=1060.0) == LIGHT
     assert collector.choose(12.0, quiet=True, done=LIGHT, now=1060.0) is None
@@ -134,3 +147,60 @@ def test_the_engine_decides_how_long_the_silence_must_be_for_the_full_collection
     assert collector.choose(3.0, quiet=True, full_after=30.0, now=1000.0) == LIGHT
     assert collector.choose(12.0, quiet=True, done=LIGHT, full_after=30.0, now=1000.0) is None
     assert collector.choose(30.0, quiet=True, done=LIGHT, full_after=30.0, now=1000.0) == FULL
+
+
+def test_no_full_walk_until_the_frozen_heap_grew_by_a_quarter() -> None:
+    collector = _holding(grown=False)
+    # not counted yet: a light collection first, in any silence
+    assert collector.choose(30.0, quiet=True, now=1000.0) == LIGHT
+    collector.frozen_base, collector.frozen_since = 1000, 249
+    assert collector.choose(30.0, quiet=True, done=LIGHT, now=1000.0) is None
+    collector.frozen_since = 250  # Python's own rule: a full walk at 25 % growth
+    assert collector.choose(30.0, quiet=True, done=LIGHT, now=1000.0) == FULL
+
+
+def test_a_session_end_without_growth_leaves_the_heap_to_python() -> None:
+    collector = _holding(grown=False)
+    collector.frozen_base, collector.frozen_since = 1000, 10
+    collector.release()
+    assert collector.choose(30.0, quiet=True, at_session_end=True, now=1000.0) is None
+
+
+def test_a_light_collection_counts_what_it_freezes() -> None:
+    collector = _holding(grown=False)
+    collector.running = True
+    collector.collect(LIGHT)  # the first one of a session counts the whole frozen heap
+    collector.collected()
+    base = collector.frozen_base
+    assert base is not None
+    assert base > 0
+    since = collector.frozen_since
+    keep = [[i] for i in range(1000)]  # made after the freeze, alive at the next collection
+    collector.running = True
+    collector.collect(LIGHT)
+    collector.collected()
+    assert collector.frozen_base == base
+    assert collector.frozen_since >= since + len(keep)
+    assert collector.frozen_since - since < len(keep) + 500  # the survivors, not the heap
+
+
+def test_a_new_session_recounts_and_a_full_walk_starts_again() -> None:
+    collector = _holding(grown=False)
+    collector.running = True
+    collector.collect(LIGHT)
+    collector.collected()
+    base = collector.frozen_base
+    assert base is not None
+    collector.release()
+    keep = [[i] for i in range(2000)]  # Music Assistant's objects between two sessions
+    collector.hold()  # frozen with the rest: counted at the next light collection
+    collector.running = True
+    collector.collect(LIGHT)
+    collector.collected()
+    assert collector.frozen_base == base
+    assert collector.frozen_since >= len(keep)
+    collector.running = True
+    collector.collect(FULL, now=1000.0)
+    collector.collected()
+    assert _counts(collector) == (None, 0)  # counted again at the next light collection
+    assert not collector.grown()

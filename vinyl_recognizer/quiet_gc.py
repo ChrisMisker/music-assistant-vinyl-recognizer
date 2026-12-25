@@ -30,6 +30,17 @@ than the players' ~1 s buffer, and a vinyl gap of 3-5 s let it run into the next
   side's last track, the side's end (30 s) while a record plays, else the withdraw time (12 s). At the end of
   a session only when it ended in such a silence: a player switch or a reconnect ends a session in
   the middle of the music, and the next one starts seconds later (0.3 session, 2026-12-24).
+
+Since 0.3 (2026-12-25) the full walk also waits until the frozen heap has grown by FULL_AFTER_GROWTH
+since the last one: Python's own rule for its full collections (it skips them until the long-lived
+objects grew by 25 %). Cyclic garbage among frozen objects stays frozen, so it counts in that growth:
+what waits is bounded as in Music Assistant without us. Each light collection counts the objects it
+is about to freeze (its survivors, a short list); the whole frozen heap is counted once per session
+and after a full walk.
+Why: on the HA Blue the heap stayed flat (277.5k -> 280.2k tracked objects in 45 min), each full
+walk freed only ~300-6,000 objects, yet paused everything 0.3-0.4 s (~1 s on a Green), and Music
+Assistant's loop watchdog named Vinyl Recognizer for it (a provider holding the loop >= ~0.35 s).
+Without growth, a session ends with the heap thawed and Python's own collector takes over.
 """
 
 from __future__ import annotations
@@ -43,6 +54,8 @@ from typing import Literal
 MIN_INTERVAL_SECONDS = 120.0
 # a light collection once a gap has lasted this long (the passage is closed, the track has ended)
 LIGHT_SILENCE_SECONDS = 3.0
+# a full collection only once the frozen heap grew by this share since the last one (Python's rule)
+FULL_AFTER_GROWTH = 0.25
 
 Kind = Literal["light", "full"]
 LIGHT: Kind = "light"
@@ -59,12 +72,17 @@ class QuietCollector:
         self.full_silence_seconds = full_silence_seconds
         self.min_interval = min_interval
         self._last_full = -math.inf
+        # the frozen heap after the last full walk (None: not counted yet) and what froze since
+        self.frozen_base: int | None = None
+        self.frozen_since = 0
+        self._recount = True  # a session started: count the whole frozen heap once
         self.running = False
         self.holding = False  # a session runs: keep the heap frozen between collections
 
     def hold(self) -> None:
         """Freeze the heap while a session runs (event loop thread; costs nothing)."""
         self.holding = True
+        self._recount = True  # what Music Assistant made between sessions is frozen now too
         if not self.running:  # a collection in flight freezes again when it is done
             gc.freeze()
 
@@ -88,7 +106,17 @@ class QuietCollector:
         """Return whether a silence this long may have the full collection now."""
         now = time.monotonic() if now is None else now
         needed = self.full_silence_seconds if full_after is None else full_after
-        return silence_seconds >= needed and now - self._last_full >= self.min_interval
+        return (
+            silence_seconds >= needed
+            and now - self._last_full >= self.min_interval
+            and self.grown()
+        )
+
+    def grown(self) -> bool:
+        """Return whether the frozen heap grew enough since the last full walk to need another."""
+        if self.frozen_base is None:
+            return False
+        return self.frozen_since >= self.frozen_base * FULL_AFTER_GROWTH
 
     def choose(  # noqa: PLR0913 - the facts of the silence, all keyword-only but the length
         self,
@@ -121,7 +149,21 @@ class QuietCollector:
         if kind == FULL:
             self._last_full = time.monotonic() if now is None else now
             gc.unfreeze()
-        return gc.collect()
+            found = gc.collect()
+            self.frozen_base = None  # counted at the next light collection, after the freeze
+            self.frozen_since = 0
+            return found
+        found = gc.collect()
+        if self.frozen_base is None or self._recount:
+            # once per session and full walk: the whole frozen list (~15 ms on the HA Blue)
+            frozen = gc.get_freeze_count()
+            if self.frozen_base is None or frozen < self.frozen_base:  # Python collected meanwhile
+                self.frozen_base = frozen
+            self.frozen_since = frozen - self.frozen_base
+            self._recount = False
+        # the survivors, frozen when this returns (a short list: only what is not frozen yet)
+        self.frozen_since += sum(len(gc.get_objects(generation)) for generation in range(3))
+        return found
 
 
 def tracked_objects() -> int:

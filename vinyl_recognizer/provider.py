@@ -1109,12 +1109,17 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                     tracked = await asyncio.to_thread(tracked_objects)
         finally:
             self._quiet_gc.collected()
+        base, since = self._quiet_gc.frozen_base, self._quiet_gc.frozen_since
         self.logger.debug(
             "Collected garbage in a silence (%s): %d unreachable objects, %.0f ms%s",
             kind,
             found,
             elapsed_ms,
-            "" if tracked is None else f", {tracked} objects tracked",
+            f", {tracked} objects tracked"
+            if tracked is not None
+            else f", frozen heap {base} +{since} (full walk at +25%)"
+            if base is not None
+            else "",
         )
 
     def _save_snapshot_soon(self) -> None:
