@@ -10,7 +10,9 @@ and runs lighter on small hardware.
   asked about once more before it is learned: one stray answer no longer teaches the provider a wrong name. When the
   answers disagree, the name is shown but not learned for that play. When your record is known and the service names
   a song that is not on the side playing, the predicted track stays until a second answer agrees. A needle drop or
-  another record is still recognized: it only takes one more answer.
+  another record is still recognized: it only takes one more answer. An answer that names a song at a point past its
+  length on your record (and past the service's own edit of it) is not taken either: it is asked again. A doubted
+  name is still learned when the next song on your record follows it, also without a silence in between.
 - **Quiet endings and intros stay with their song.** An ambient tail or a long fade-out no longer makes a second
   entry on *Played*, and a "hidden track" after a silence on the same track no longer renames the song before it.
   During a long quiet intro, Music Assistant now shows the next track of the record instead of switching back to
