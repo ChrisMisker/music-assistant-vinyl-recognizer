@@ -57,10 +57,15 @@
   .side-time { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; }
   .disc .row { padding: 6px 0; }
   .disc .pos { width: 22px; }
-  /* narrow: a track's buttons drop below its name instead of squeezing it */
-  .disc .row:has(.actions) { flex-wrap: wrap; row-gap: 4px; }
-  .disc .row:has(.actions) .grow { flex-basis: 200px; }
-  .disc .row .actions { margin-left: auto; }
+  /* a track's buttons sit below its name: the sides stay next to each other (2026-12-25) */
+  .disc .row:has(> .actions:not(:empty)) { flex-wrap: wrap; row-gap: 4px; }
+  .disc .row:has(> .actions:not(:empty)) > .actions { order: 1; flex-basis: 100%; padding-left: 34px; }
+  /* on a phone the buttons of a row drop below its text instead of squeezing it (Played, lists) */
+  @media (max-width: 600px) {
+    .row:has(> .actions:not(:empty)) { flex-wrap: wrap; row-gap: 6px; }
+    .row:has(> .actions:not(:empty)) > .grow { flex: 1 1 0; }
+    .row:has(> .actions:not(:empty)) > .actions { order: 1; flex-basis: 100%; padding-left: 60px; }
+  }
   @media (max-width: 560px) { .tracks { margin-left: 0; } .disc { padding: 4px 10px 6px; } }
   .side .row:last-child { border-bottom: 0; }
   .badge { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 9px;
@@ -732,7 +737,7 @@ function groupRow(group, searching) {
   const position = (t) => ((t.records || [])[0] || {}).position;
   const releaseId = group.onRecord ? group.tracks[0].records[0].release_id : null;
   const rows = () => (group.onRecord
-    ? byDisc(group.tracks, position, (t, shown) => trackRow(t, { releaseId, shown }), { stacked: true })
+    ? byDisc(group.tracks, position, (t, shown) => trackRow(t, { releaseId, shown }))
     : group.tracks.map((t) => trackRow(t)));
   const draw = () => body.replaceChildren(...(searching || openGroups.has(group.key) ? rows() : []));
   const count = group.tracks.length === 1 ? "1 learned track" : `${group.tracks.length} learned tracks`;
