@@ -12,7 +12,7 @@ from vinyl_recognizer import collection as collection_module
 from vinyl_recognizer.collection import CollectionStore, RecordLookup
 from vinyl_recognizer.collection_index import CollectionIndex
 from vinyl_recognizer.database import FingerprintDatabase
-from vinyl_recognizer.discogs import DiscogsRelease, DiscogsTrack
+from vinyl_recognizer.discogs import CollectionItem, DiscogsRelease, DiscogsTrack
 from vinyl_recognizer.name_keys import artist_keys, make_title_keys, similar_keys, title_keys
 
 if TYPE_CHECKING:
@@ -121,3 +121,21 @@ def test_an_index_of_an_empty_collection_answers_nothing() -> None:
     assert index.by_act(artist_keys("Anyone")) == []
     assert not index.has_act(artist_keys("Anyone"))
     assert index.by_core_words(("song",)) == []
+
+
+def test_a_collection_read_that_changes_nothing_keeps_the_index(db_path: Path) -> None:
+    """Issue #5: the re-read for a track on none of the records mostly changes nothing."""
+    store = _store(db_path)
+
+    def item(release_id: int, artist: str) -> CollectionItem:
+        return CollectionItem(release_id, f"Release {release_id}", artist, 1980, (), None, None)
+
+    items = [item(1, "Dire Straits"), item(2, "Various")]
+    first = store.collection_index()
+    store.replace_collection(items)
+    assert store.collection_index() is first  # same records, same artists
+    store.replace_collection([item(1, "Mark Knopfler"), item(2, "Various")])
+    second = store.collection_index()
+    assert second is not first  # an artist changed
+    store.replace_collection([item(1, "Mark Knopfler")])
+    assert store.collection_index() is not second  # a record removed

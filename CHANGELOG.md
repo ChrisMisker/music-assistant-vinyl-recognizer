@@ -58,6 +58,12 @@ and runs lighter on small hardware.
   up to 1 s on an HA Green), now runs only when Python itself would: once memory has grown by a quarter, and then
   only after a side has really ended. Memory hardly grows while records play, so during a listening session it
   practically no longer runs; when the analysis ends, Python's own clean-up takes over again.
+  The collection's index is now built when the provider loads (not at the first track on none of your records, in
+  the middle of a song), and a Discogs re-read that changes nothing keeps it. Thanks to @rywill1322 for tracking
+  these pauses down in the logs (#5).
+- **Clearer stall lines in the debug log.** Every piece of the provider's work in the background is named in the
+  *Event loop stalled* lines, and when nothing named explains a stall but the provider's code is busy in another
+  thread, the line says where (`nothing labelled, but our code runs in …`) instead of *nothing of ours*.
 - **Hardware guide:** a Raspberry Pi (or another computer) with a sound card can be your turntable's line-in, with
   sendspin-cli as a Sendspin source. See [Hardware](docs/hardware.md).
 - Under the hood the recognition engine is organized per question (where a song starts and ends, which song, its

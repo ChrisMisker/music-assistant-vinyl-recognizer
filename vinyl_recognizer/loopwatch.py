@@ -24,6 +24,7 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 # The loop is asked to wake up this often; a wake-up this much later counts as a stall.
@@ -54,6 +55,40 @@ IDLE_FUNCTIONS = frozenset(
         "_run_safe_shutdown_loop",  # pycares (DNS)
     }
 )
+
+
+# this package's folder: a frame whose code lives here is ours (this module's own excepted)
+_PACKAGE_DIR = str(Path(__file__).resolve().parent)
+_THIS_FILE = str(Path(__file__).resolve())
+
+
+def _our_frame(frame: Any) -> str | None:
+    """Return the innermost frame of this package in a thread's stack, as 'file:line function'."""
+    while frame is not None:
+        code = frame.f_code
+        if code.co_filename.startswith(_PACKAGE_DIR) and code.co_filename != _THIS_FILE:
+            relative = code.co_filename[len(_PACKAGE_DIR) :].lstrip("/\\").replace("\\", "/")
+            return f"{relative}:{frame.f_lineno} {code.co_name}"
+        frame = frame.f_back
+    return None
+
+
+def _ours_in_other_threads(skip: set[int | None]) -> str | None:
+    """
+    Name the threads running this package's code right now, each with its innermost frame of ours.
+
+    For a stall nothing labelled explains (issue #5, 2026-12-26: a collection scan in a worker
+    thread held the GIL for ~2 s while the lines said "nothing of ours"). Only when such a stall is
+    logged: nothing runs while the loop is on time.
+    """
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    parts = []
+    for ident, frame in sys._current_frames().items():  # noqa: SLF001 - diagnostics
+        if ident in skip:
+            continue
+        if (where := _our_frame(frame)) is not None:
+            parts.append(f"{where} [{names.get(ident, ident)}]")
+    return ", ".join(parts) or None
 
 
 def _format_stack(frame: Any) -> str:
@@ -175,13 +210,13 @@ class LoopWatch:
         if self.running:
             self._durations.setdefault(label, []).append(seconds)
 
-    def run_blocking(self, func: Callable[..., Any], *args: Any) -> Awaitable[Any]:
+    def run_blocking(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Awaitable[Any]:
         """Run func in a worker thread, timed under its own name."""
         label = getattr(func, "__name__", "work")
 
         async def run() -> Any:
             async with self.busy(label):
-                return await asyncio.to_thread(func, *args)
+                return await asyncio.to_thread(func, *args, **kwargs)
 
         return run()
 
@@ -205,6 +240,9 @@ class LoopWatch:
             if now - ended <= window and label not in labels:
                 labels[label] = 0
         if not labels:
+            skip: set[int | None] = {threading.get_ident()}
+            if (ours := _ours_in_other_threads(skip)) is not None:
+                return f"nothing labelled, but our code runs in {ours}"
             return "nothing of ours"
         return ", ".join(
             f"{label} x{count}" if count > 1 else label for label, count in sorted(labels.items())

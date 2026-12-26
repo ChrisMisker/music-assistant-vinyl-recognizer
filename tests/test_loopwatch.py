@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from vinyl_recognizer import loopwatch
@@ -153,3 +155,58 @@ async def test_no_stall_stacks_without_asking(caplog: pytest.LogCaptureFixture) 
     watch.stop()
     assert any("Event loop stalled" in r.getMessage() for r in caplog.records)
     assert not any("stall stack at" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_stall_nothing_labelled_explains_names_our_code_in_other_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #5: unlabelled work of ours in a worker thread is named, not 'nothing of ours'."""
+    watch = LoopWatch(logging.getLogger("test.loopwatch"))
+    monkeypatch.setattr(loopwatch, "INTERVAL_SECONDS", 0.0)
+    assert watch._describe(time.monotonic(), 0.1) == "nothing of ours"
+    stop = threading.Event()
+    worker = threading.Thread(target=_spin_in_a_thread, args=(stop,), name="spinner")
+    worker.start()
+    try:
+        # this test file stands in for the package's folder
+        monkeypatch.setattr(loopwatch, "_PACKAGE_DIR", str(Path(__file__).resolve().parent))
+        described = watch._describe(time.monotonic(), 0.1)
+    finally:
+        stop.set()
+        worker.join()
+    assert described.startswith("nothing labelled, but our code runs in "), described
+    assert "test_loopwatch.py:" in described
+    assert "_spin_in_a_thread [spinner]" in described
+
+
+def test_the_provider_labels_all_its_work_in_worker_threads() -> None:
+    """Every worker-thread call of the provider is named in the stall lines (loopwatch.busy)."""
+    source = Path(provider_source()).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def in_busy(node: ast.AST) -> bool:
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, ast.AsyncWith) and any(
+                isinstance(item.context_expr, ast.Call)
+                and isinstance(item.context_expr.func, ast.Attribute)
+                and item.context_expr.func.attr == "busy"
+                for item in node.items
+            ):
+                return True
+        return False
+
+    bare = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr in {"to_thread", "run_in_executor"}
+        and not in_busy(node)
+    ]
+    assert not bare, f"use self._loopwatch.run_blocking (or a busy block) at lines {bare}"
+
+
+def provider_source() -> str:
+    """Return the provider module's path without importing it (it needs Music Assistant)."""
+    return str(Path(loopwatch.__file__).resolve().parent / "provider.py")

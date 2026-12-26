@@ -376,15 +376,21 @@ class CollectionStore:
         Make the cached releases equal to items; return (added, removed).
 
         Known releases keep their tracklist; releases no longer in the collection go, with it.
+        The fallbacks' index is dropped only when it changes: a record added or removed, or a
+        record's artist (the re-read for a track on none of the records, up to every 10 minutes,
+        mostly changes nothing; issue #5: rebuilding cost ~0.5 s of GIL on an HA Green).
         """
         with self._db.transaction() as db:
             known = {
-                int(row[0])
+                int(row[0]): str(row[1])
                 for row in db.execute(
-                    "SELECT release_id FROM discogs_releases WHERE release_id > 0"
+                    "SELECT release_id, artist FROM discogs_releases WHERE release_id > 0"
                 )
             }
             wanted = {item.release_id for item in items}
+            index_changed = wanted != set(known) or any(
+                known[item.release_id] != item.artist for item in items if item.release_id in known
+            )
             for item in items:
                 db.execute(
                     "INSERT INTO discogs_releases(release_id, title, artist, year, formats_json,"
@@ -404,12 +410,13 @@ class CollectionStore:
                         item.date_added,
                     ),
                 )
-            gone = known - wanted
+            gone = set(known) - wanted
             db.executemany(
                 "DELETE FROM discogs_releases WHERE release_id=?", [(rid,) for rid in gone]
             )
-        self._forget_index()
-        return len(wanted - known), len(gone)
+        if index_changed:
+            self._forget_index()
+        return len(wanted - set(known)), len(gone)
 
     def releases_without_tracklist(self) -> list[int]:
         """Return the cached releases whose tracklist was not fetched yet, newest first."""

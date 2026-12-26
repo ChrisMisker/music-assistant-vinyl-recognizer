@@ -251,8 +251,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         """Open the persistent fingerprint database off the event loop."""
         storage_dir = self._storage_dir()
         db_path = storage_dir / DB_FILENAME
-        await asyncio.to_thread(storage_dir.mkdir, parents=True, exist_ok=True)
-        self._db, moved_aside = await asyncio.to_thread(open_database, db_path)
+        await self._loopwatch.run_blocking(storage_dir.mkdir, parents=True, exist_ok=True)
+        self._db, moved_aside = await self._loopwatch.run_blocking(open_database, db_path)
         if moved_aside is not None:
             # updates reach users automatically: never stop on an old or damaged database
             self.logger.warning(
@@ -272,8 +272,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             # MA just started (nothing plays yet): the first recording can then reuse this copy
             self._save_snapshot_soon()
         else:
-            await asyncio.to_thread(self._snapshots.remove)
-        stats = await asyncio.to_thread(self._db.stats)
+            await self._loopwatch.run_blocking(self._snapshots.remove)
+        stats = await self._loopwatch.run_blocking(self._db.stats)
         self.logger.info(
             "Vinyl Recognizer v%s: db=%s tracks=%d references=%d landmarks=%d "
             "density=%.2f%% shazam=%s audd_token=%s discogs_token=%s",
@@ -291,10 +291,10 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if token := self._discogs_token():
             self._discogs = DiscogsClient(self.mass.http_session, token)
             self._discogs_task = asyncio.get_running_loop().create_task(self._keep_collection())
-        elif await asyncio.to_thread(self._collection.discogs_count):
+        elif await self._loopwatch.run_blocking(self._collection.discogs_count):
             # Discogs API terms: keep its data no longer than needed (the token was removed);
             # records the user entered on the page stay
-            await asyncio.to_thread(self._collection.clear)
+            await self._loopwatch.run_blocking(self._collection.clear)
             self.logger.info("Discogs token removed: forgot the cached Discogs collection")
         # the record context: the Discogs collection and the user's own records (both optional)
         # records not in the collection, guessed from the tracks heard: a Discogs search with
@@ -310,11 +310,16 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 if self._discogs is not None
                 else MusicBrainzFinder(self._musicbrainz)
             )
-            self._guesser = RecordGuesser(finder, self.logger, on_ready=self._records_changed)
+            self._guesser = RecordGuesser(
+                finder,
+                self.logger,
+                on_ready=self._records_changed,
+                run_blocking=self._loopwatch.run_blocking,
+            )
         self._records = RecordLookup(
             self._collection,
             self._discogs,
-            asyncio.to_thread,
+            self._loopwatch.run_blocking,
             on_unknown=self._resync_soon,
             guesser=self._guesser,
             # a side played before, for a record no search finds (the same setting: guessing)
@@ -322,13 +327,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             logger=self.logger,
         )
         history = HistoryStore(self._db)
-        self._play_log = PlayLog(history, asyncio.to_thread, self.logger)
+        self._play_log = PlayLog(history, self._loopwatch.run_blocking, self.logger)
         self._page = PageApi(
             self._db,
             history,
             self._collection,
             self._discogs,
-            asyncio.to_thread,
+            self._loopwatch.run_blocking,
             self._now_playing,
             connect_discogs=self._connect_discogs,
             musicbrainz=self._musicbrainz,
@@ -642,7 +647,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
 
     async def _speed_calibration(self, key: str) -> SpeedCalibration:
         """Return the stored speed calibration of a source, or a new one at 0 %."""
-        stored = await asyncio.to_thread(
+        stored = await self._loopwatch.run_blocking(
             load_calibrations, self._storage_dir() / CALIBRATION_FILENAME
         )
         return stored.get(key) or start_from_setting(0.0)
@@ -650,7 +655,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     async def _learned_speeds(self, source_options: list[ConfigValueOption]) -> str:
         """Return e.g. 'Sendspin: Lenco -1.45 %' for every calibrated source, '' if none."""
         try:
-            stored = await asyncio.to_thread(
+            stored = await self._loopwatch.run_blocking(
                 load_calibrations, self._storage_dir() / CALIBRATION_FILENAME
             )
         except Exception:  # noqa: BLE001 - the settings page must always open
@@ -674,7 +679,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         """Return the stored noise floor of a source (a new one if none), or None when off."""
         if not self._auto_silence():
             return None
-        stored = await asyncio.to_thread(
+        stored = await self._loopwatch.run_blocking(
             load_noise_floors, self._storage_dir() / NOISE_FLOOR_FILENAME
         )
         return stored.get(key) or NoiseFloor()
@@ -684,7 +689,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if not self._auto_silence():
             return ""
         try:
-            stored = await asyncio.to_thread(
+            stored = await self._loopwatch.run_blocking(
                 load_noise_floors, self._storage_dir() / NOISE_FLOOR_FILENAME
             )
         except Exception:  # noqa: BLE001 - the settings page must always open
@@ -702,7 +707,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
 
     async def _store_noise_floor(self, key: str, noise_floor: NoiseFloor) -> None:
         async with self._noise_floor_lock:
-            await asyncio.to_thread(
+            await self._loopwatch.run_blocking(
                 save_noise_floor, self._storage_dir() / NOISE_FLOOR_FILENAME, key, noise_floor
             )
 
@@ -718,7 +723,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             for key, engine in self._calibration_engines()
             if engine.speed.calibration is not None
         }
-        stored = await asyncio.to_thread(load_calibrations, path)
+        stored = await self._loopwatch.run_blocking(load_calibrations, path)
         checked = 0
         for key, calibration in {**stored, **live}.items():
             if calibration.request_check():
@@ -746,7 +751,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     async def _store_calibration(self, key: str, calibration: SpeedCalibration) -> None:
         snapshot = SpeedCalibration.from_json(calibration.to_json())  # the engine keeps changing it
         async with self._calibration_lock:
-            await asyncio.to_thread(
+            await self._loopwatch.run_blocking(
                 save_calibration, self._storage_dir() / CALIBRATION_FILENAME, key, snapshot
             )
 
@@ -911,8 +916,12 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             handover=self._handovers.pop(calibration_key, None),
         )
         self._source_names[session_id] = await self._source_name(streamdetails)
-        watch_only = await asyncio.to_thread((self._storage_dir() / WATCH_ONLY_FLAG).exists)
-        if watch_only or await asyncio.to_thread((self._storage_dir() / RECORD_ONLY_FLAG).exists):
+        watch_only = await self._loopwatch.run_blocking(
+            (self._storage_dir() / WATCH_ONLY_FLAG).exists
+        )
+        if watch_only or await self._loopwatch.run_blocking(
+            (self._storage_dir() / RECORD_ONLY_FLAG).exists
+        ):
             self._record_only.add(session_id)
             self.logger.warning(
                 "%s mode (%s exists): this session is %s, but not recognized (no fingerprints, "
@@ -921,7 +930,9 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 WATCH_ONLY_FLAG if watch_only else RECORD_ONLY_FLAG,
                 "only timed (event-loop stalls)" if watch_only else "recorded and timed",
             )
-        stall_stacks = await asyncio.to_thread((self._storage_dir() / STALL_STACKS_FLAG).exists)
+        stall_stacks = await self._loopwatch.run_blocking(
+            (self._storage_dir() / STALL_STACKS_FLAG).exists
+        )
         if stall_stacks:
             self.logger.warning(
                 "Stall stacks (%s exists): each event-loop stall also logs where the loop was",
@@ -941,16 +952,27 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
     async def _warm_up(self) -> None:
         started = time.monotonic()
         try:
-            await asyncio.to_thread(warm_up)
+            await self._loopwatch.run_blocking(warm_up)
         except Exception:
             self.logger.debug("Fingerprint warm-up failed", exc_info=True)
             return
         self.logger.debug("Fingerprinting warmed up in %.1fs", time.monotonic() - started)
+        if self._collection is None:
+            return
+        # the collection's index too, now and not at the first track on none of the records,
+        # in the middle of a song (issue #5: ~0.5 s of GIL on an HA Green for 2,000 tracks)
+        started = time.monotonic()
+        try:
+            await self._loopwatch.run_blocking(self._collection.collection_index)
+        except Exception:
+            self.logger.debug("Collection index warm-up failed", exc_info=True)
+            return
+        self.logger.debug("Collection index built in %.2fs", time.monotonic() - started)
 
     async def _remove_expired_recordings(self) -> None:
         """Delete recordings older than RECORDING_KEEP_DAYS: they are temporary."""
         folder = self._storage_dir() / RECORDINGS_SUBDIR
-        if removed := await asyncio.to_thread(remove_expired_recordings, folder):
+        if removed := await self._loopwatch.run_blocking(remove_expired_recordings, folder):
             self.logger.info(
                 "Deleted %d input recording(s) older than %d days (recordings are temporary)",
                 removed,
@@ -962,7 +984,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         await self._remove_expired_recordings()
         folder = self._storage_dir() / RECORDINGS_SUBDIR
         max_seconds = self._recording_seconds()
-        recorder = await asyncio.to_thread(
+        recorder = await self._loopwatch.run_blocking(
             lambda: InputRecorder(folder, fmt, max_seconds=max_seconds)
         )
         if recorder.budget <= 0:
@@ -978,7 +1000,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         # parts made at startup log on the logger of that moment (named after the domain); Music
         # Assistant renames the provider's logger to the instance name once it is loaded
         startup_logger = logging.getLogger(f"{MASS_LOGGER_NAME}.{self.domain}")
-        self._session_logs[session_id] = await asyncio.to_thread(
+        self._session_logs[session_id] = await self._loopwatch.run_blocking(
             functools.partial(SessionLog, self.logger, log_path, also=startup_logger)
         )
         # the database as it is when the recording starts: replaying against a later copy would
@@ -1054,10 +1076,10 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         if (entry := self._recorders.pop(session_id, None)) is not None:
             recorder, lock = entry
             async with lock:
-                await asyncio.to_thread(recorder.flush)
-                await asyncio.to_thread(recorder.close)
+                await self._loopwatch.run_blocking(recorder.flush)
+                await self._loopwatch.run_blocking(recorder.close)
         if (session_log := self._session_logs.pop(session_id, None)) is not None:
-            await asyncio.to_thread(session_log.close)
+            await self._loopwatch.run_blocking(session_log.close)
 
     def _collect_garbage_soon(
         self, session_id: str, ended_silence_seconds: float | None = None
@@ -1239,7 +1261,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 self._discogs,
                 self._collection,
                 time.strftime("%Y-%m-%d"),
-                asyncio.to_thread,
+                self._loopwatch.run_blocking,
                 time.time(),
             )
         except Exception:  # best effort: the daily read goes on
@@ -1265,7 +1287,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             today = time.strftime("%Y-%m-%d")
             try:
                 result = await sync_collection(
-                    client, self._collection, username, today, asyncio.to_thread
+                    client, self._collection, username, today, self._loopwatch.run_blocking
                 )
             except Exception:  # never let a Discogs surprise end the task for good
                 self.logger.exception("Reading the Discogs collection failed")
@@ -1280,7 +1302,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 "Discogs collection only partly read (%s); trying again later", result.error
             )
         elif not result.skipped:
-            releases, tracks = await asyncio.to_thread(self._collection.counts)
+            releases, tracks = await self._loopwatch.run_blocking(self._collection.counts)
             self.logger.info(
                 "Discogs collection read: %d records (%d new, %d removed), %d "
                 "tracklists fetched; %d records with %d tracks cached",
@@ -1318,8 +1340,8 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         await super().unload(is_removed)
         if is_removed:
             storage_dir = self._storage_dir()
-            await asyncio.to_thread(_remove_folder, storage_dir)
-            if await asyncio.to_thread(storage_dir.exists):
+            await self._loopwatch.run_blocking(_remove_folder, storage_dir)
+            if await self._loopwatch.run_blocking(storage_dir.exists):
                 self.logger.warning("Provider removed, but %s could not be deleted", storage_dir)
             else:
                 self.logger.info(
