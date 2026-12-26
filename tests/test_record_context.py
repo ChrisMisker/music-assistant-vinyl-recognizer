@@ -179,6 +179,31 @@ async def test_no_prediction_when_the_track_did_not_play_its_length(
     assert any("not at its length on the record" in r.getMessage() for r in caplog.records)
 
 
+async def test_a_quiet_ending_still_predicts_the_next_track(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Love Over Gold, 2026-12-26: its quiet ending counted as silence 30 s before its length."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 40)  # 20 s before its length on the record the ending is too quiet to hear
+    await h.quiet(20)  # ... and the music resumes when the record says the next track starts
+    await h.play(2, 30)
+    assert ("Song 2", True) in _titles(h)
+    assert any("a quiet ending, so A2 Song 2 follows" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_silence_much_longer_than_what_was_left_is_not_a_quiet_ending(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 2}, durations={1: 60.0}, records=FakeRecords(RECORD))
+    await h.play(1, 40)  # lifted 20 s early, then a long wait (another track put on, say)
+    await h.quiet(int(20 + rules.RECORD_LENGTH_TOLERANCE_SECONDS + 5))
+    await h.play(2, 30)
+    assert not any(predicted for _, predicted in _titles(h))
+    assert any("not a quiet ending" in r.getMessage() for r in caplog.records)
+
+
 async def test_after_the_side_ends_the_next_side_waits_for_a_recognition(
     make_harness: Any,
 ) -> None:

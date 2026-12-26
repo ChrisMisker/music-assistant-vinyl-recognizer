@@ -116,6 +116,10 @@ class RecordPart(Part):
         # discarded; the prediction prepared during the current gap waits here
         self.record_epoch = 0
         self.next_prediction: CollectionTrack | None = None
+        # a track that ended before its length on the record, perhaps in a quiet ending: (epoch,
+        # the track that follows it, the seconds left of it); applied when the music resumes
+        # about that much later (apply_waiting_prediction)
+        self.quiet_ending: tuple[int, CollectionTrack, float] | None = None
         # shown during a long silence instead of the placeholder (a quiet intro), until the side
         # ends or the music resumes
         self.shown_in_silence: CollectionTrack | None = None
@@ -585,6 +589,7 @@ class RecordPart(Part):
         """
         self.record_epoch += 1
         self.next_prediction = None
+        self.quiet_ending = None
         if (waiting := self.awaiting_neighbour) is not None and waiting.passage is not passage:
             self.awaiting_neighbour = None
             self.play.play_outcome(waiting.passage.id, outcome=OUTCOME_NOT_CONFIRMED)
@@ -609,6 +614,7 @@ class RecordPart(Part):
         self.record_epoch += 1
         self.recent_plays.clear()  # no real gap: not looked back across
         self.next_prediction = None
+        self.quiet_ending = None
         if (
             self.collection is not None
             and passage.identified
@@ -626,11 +632,45 @@ class RecordPart(Part):
             )
 
     def apply_waiting_prediction(self, passage: Passage) -> None:
-        """Apply the prediction prepared during the gap to the passage that just opened."""
+        """
+        Apply the prediction prepared during the gap to the passage that just opened.
+
+        Or, after a track that ended before its length on the record, the track that follows it
+        when the silence lasted about as long as what was left of it: its ending was only quiet
+        (2026-12-26, Love Over Gold: 346 s of 376 s, silence until 375 s; in the recordings since
+        2026-12-10, within RECORD_LENGTH_TOLERANCE_SECONDS: 8 such tracks predicted right, none
+        wrong; at 15 s one needle lift followed by a restarted side would have been predicted).
+        """
         self.shown_in_silence = None
+        ending, self.quiet_ending = self.quiet_ending, None
         if (prediction := self.next_prediction) is not None:
             self.next_prediction = None
             self.apply_prediction(passage, prediction)
+            return
+        if ending is None or ending[0] != self.record_epoch:
+            return
+        _, track, left = ending
+        silence = passage.opened_at - self.segment.last_close_at
+        silence += self.segment.gap.settings.min_gap_seconds  # the passage closed that late
+        if abs(silence - left) > rules.RECORD_LENGTH_TOLERANCE_SECONDS:
+            self.logger.info(
+                "RECORD CONTEXT: the music resumed after %.0fs of silence, %.0fs were left of the "
+                "previous track: not a quiet ending, no prediction (passage %s)",
+                silence,
+                left,
+                passage.short_id,
+            )
+            return
+        self.logger.info(
+            "RECORD CONTEXT: the music resumed after %.0fs of silence, %.0fs were left of the "
+            "previous track: a quiet ending, so %s %s follows (passage %s)",
+            silence,
+            left,
+            track.position,
+            track.title,
+            passage.short_id,
+        )
+        self.apply_prediction(passage, track)
 
     def record_context_at_gap(self, passage: Passage, level: float, chunk_seconds: float) -> None:
         """At a real gap: confirm a predicted passage, or predict what follows an identified one."""
@@ -801,6 +841,7 @@ class RecordPart(Part):
                     length,
                     source_id,
                 )
+                await self._wait_for_quiet_ending(records, tracks, ended, source_id, epoch)
                 return None
         following = [await self._next_music(records, track) for track in fitting]
         nexts = [track for track in following if track is not None]
@@ -824,6 +865,46 @@ class RecordPart(Part):
             )
             return None
         return nexts[0]
+
+    async def _wait_for_quiet_ending(
+        self,
+        records: RecordSource,
+        tracks: tuple[CollectionTrack, ...],
+        ended: tuple[float, tuple[float, bool] | None],
+        source_id: str,
+        epoch: int,
+    ) -> None:
+        """
+        Keep what follows a track that ended before its length, in case its ending was quiet.
+
+        Only with a length from the record or measured here (a service's length is often another
+        edit's), only before that length, and only when the records agree on what follows.
+        """
+        played, known = ended
+        waits: list[tuple[CollectionTrack, float]] = []
+        for track in tracks:
+            expected = known[0] if known is not None and known[1] else self.played_length(track)
+            if expected is None or played >= expected:
+                return
+            if (following := await self._next_music(records, track)) is None:
+                return  # the side's last track, or what follows is not known
+            waits.append((following, expected - played))
+        if not waits or len({title_key(track.title) for track, _ in waits}) != 1:
+            return
+        following, left = waits[0]
+        shown = await records.for_display(following)
+        if shown is None or epoch != self.record_epoch:
+            return
+        self.quiet_ending = (epoch, shown, left)
+        self.logger.info(
+            "RECORD CONTEXT: %.0fs of %s were left on the record: if the music resumes about "
+            "that much later (a quiet ending), %s %s follows (passage %s)",
+            left,
+            tracks[0].title,
+            shown.position,
+            shown.title,
+            source_id,
+        )
 
     @staticmethod
     async def _next_music(records: RecordSource, track: CollectionTrack) -> CollectionTrack | None:
