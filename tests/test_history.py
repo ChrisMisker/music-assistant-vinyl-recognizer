@@ -126,6 +126,17 @@ def test_rename_keeps_the_old_name_as_an_alias(db_path: Path) -> None:
         db.rename_track(999, "a", "b")
 
 
+def test_a_play_of_a_track_forgotten_while_it_played_is_kept_without_it(db_path: Path) -> None:
+    db = FingerprintDatabase(db_path)
+    store = HistoryStore(db)
+    track = db.upsert_track({"artist": "Bee Gees", "title": "This Is Where I Came In"})
+    db.forget_track(track)  # Forget on the page while the song still played
+    store.add(_play("p", 1.0, track_id=track, artist="Bee Gees", title="This Is Where I Came In"))
+    (play,) = store.recent(before=2.0)
+    assert play["title"] == "This Is Where I Came In"
+    assert play["track_id"] is None
+
+
 def test_forgetting_a_track_keeps_its_plays_in_the_history(db_path: Path) -> None:
     db = FingerprintDatabase(db_path)
     store = HistoryStore(db)

@@ -15,8 +15,8 @@ start confirmed by the gap) and forgets its audio.
 
 End without a gap (at_track_end, the expected end comes from the Timeline part):
 1. a check hears the next song: check_end (a needle drop's distrusted timecode was right),
-   _check_length_end (a song identified past its catalogue length: two answers naming the same
-   next song), check_end_locally (local evidence of the next song) -> the play ends where the
+   _check_length_end (a song identified past its catalogue length, or with no length at all:
+   two answers naming the same next song), check_end_locally (local evidence of the next song) -> the play ends where the
    next song started (_open_next_song).
 2. the expected end is reached -> soft boundary (_end_at_track_end), unless a length check is
    due first (_length_check_first).
@@ -397,9 +397,18 @@ class SegmentPart(Part):
 
         Only a song identified when it already played longer than its catalogue length is checked
         (_check_past_length): its length is another edit's, or its name is wrong. An ordinary soft
-        boundary is not asked about (measured 2026-12-22: no gain, more calls).
+        boundary is not asked about (measured 2026-12-22: no gain, more calls). A song with no
+        length at all (Timeline._check_unknown_length) is asked about the same way; its end is only
+        the moment to ask, so it never gets a soft boundary there.
         """
-        if (
+        if passage.length_unknown:
+            # never a soft boundary at the moment to ask: without checks left, no end at all
+            if self.service.audd is None or passage.length_checks >= rules.LENGTH_CHECK_ATTEMPTS:
+                self.timeline.forget_end(passage)
+                return True
+            if not passage.window_ready:
+                return True
+        elif (
             not passage.past_length
             or passage.length_trusted
             or passage.track_end_at is None
@@ -426,9 +435,10 @@ class SegmentPart(Part):
         if old_id is None or old_metadata is None:
             return
         self.logger.info(
-            "Asking %s whether %s has ended: it plays past its known length (passage %s, check %d)",
+            "Asking %s whether %s has ended: %s (passage %s, check %d)",
             self.service.service_name,
             describe(old_metadata),
+            "no length known" if passage.length_unknown else "it plays past its known length",
             passage.short_id,
             passage.length_checks,
         )
@@ -444,6 +454,15 @@ class SegmentPart(Part):
             return
         if same_song(hit, old_metadata):
             passage.next_heard = None
+            if passage.length_unknown:
+                self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
+                self.logger.info(
+                    "%s still plays (no length known): asking again in %.0fs (passage %s)",
+                    describe(old_metadata),
+                    rules.LENGTH_CHECK_AGAIN_SECONDS,
+                    passage.short_id,
+                )
+                return
             timecode = hit_timecode(hit)
             start = passage.song_start_at
             end = passage.track_end_at

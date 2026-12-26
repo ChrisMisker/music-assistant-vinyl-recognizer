@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import itertools
 import logging
 import wave
 from typing import Any
@@ -996,6 +997,37 @@ async def test_without_a_duration_there_is_no_soft_boundary(
     await h.play(2, 30)
     assert messages(caplog, "Track boundary (no gap)") == []
     assert [m["title"] for m in h.published] == ["Song 1"]
+
+
+async def test_a_song_without_any_length_is_asked_whether_it_still_plays(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Bee Gees *The Many Faces Of* (2026-12-26): no length anywhere, no gap: B1's name stayed."""
+    caplog.set_level(logging.INFO)
+    # a free service; song 1 has no length, song 2's answer carries a timecode (it has one)
+    h = make_harness(check_predictions=True, audd_known={1, 2}, durations={2: 200})
+    await h.play(1, 150)
+    await h.play(2, 90)  # the next song without a gap
+    assert messages(caplog, "No length known for Artist 1 - Song 1")
+    assert messages(caplog, "Artist 1 - Song 1 still plays (no length known)")
+    assert len(messages(caplog, "Track boundary (no gap)")) == 1
+    assert [m["title"] for m in h.published][-1] == "Song 2"
+    # what was learned under song 1 after song 2 began moved to song 2 (or was dropped)
+    assert all(song == 1 for song, _ in learned(h)[1])
+
+
+async def test_a_long_song_without_length_learns_on_while_it_is_asked_about(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(check_predictions=True, audd_known={1})
+    await h.play(1, 300)
+    assert messages(caplog, "Track boundary (no gap)") == []
+    assert len(messages(caplog, "still plays (no length known)")) >= 5
+    seconds = sorted(second for _, second in learned(h)[1])
+    assert seconds[-1] >= 280
+    # no holes around the moments it asked: every 6 s window is learned
+    assert all(b - a <= 6 for a, b in itertools.pairwise(seconds))
 
 
 async def test_early_windows_from_before_the_song_are_not_learned(

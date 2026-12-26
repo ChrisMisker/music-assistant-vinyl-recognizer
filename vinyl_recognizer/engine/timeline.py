@@ -595,12 +595,16 @@ class TimelinePart(Part):
         start with the song (true for records with gaps; a few seconds off otherwise).
         """
         if song_start_at is None:
+            if length is None and not passage.length_unknown:
+                self._check_unknown_length(passage, None)  # no timecode either (an AudD answer)
             return
         passage.song_start_at = song_start_at
+        passage.length_unknown = False
         if length is None:
-            self.logger.debug(
-                "No track duration known: no end guard (passage %s)", passage.short_id
-            )
+            if not self._check_unknown_length(passage, song_start_at):
+                self.logger.debug(
+                    "No track duration known: no end guard (passage %s)", passage.short_id
+                )
             return
         duration = length.seconds
         end_at = song_start_at + self.turntable_seconds(passage, length)
@@ -647,6 +651,32 @@ class TimelinePart(Part):
             describe(passage.metadata),
             duration,
             rules.LENGTH_CHECK_AGAIN_SECONDS,
+            passage.short_id,
+        )
+        return True
+
+    def _check_unknown_length(self, passage: Passage, song_start_at: float | None) -> bool:
+        """
+        Return True when a song with no length from any source will be asked about.
+
+        Without a length there is no end guard, and a song that runs into the next without a gap
+        (a live record: Bee Gees *The Many Faces Of*, 2026-12-26) keeps its name through the next
+        songs, which are learned under it. With a free service (its requests are not counted) the
+        service is asked whether it still plays, as for a song past its length (_length_check_first).
+        """
+        if self.service.audd is None or not self.record.check_predictions:
+            return False
+        passage.length_unknown = True
+        first = max(
+            (song_start_at or 0.0) + rules.UNKNOWN_LENGTH_FIRST_CHECK_SECONDS,
+            passage.seconds + rules.LENGTH_CHECK_AGAIN_SECONDS,
+        )
+        passage.track_end_at = first - rules.TRACK_END_GUARD_SECONDS
+        self.logger.info(
+            "No length known for %s: asking %s from %.0fs whether it still plays (passage %s)",
+            describe(passage.metadata),
+            self.service.service_name,
+            first,
             passage.short_id,
         )
         return True

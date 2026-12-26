@@ -82,6 +82,7 @@ class Passage:
     start_agreed: bool = False  # timed by two agreeing service answers (shown, not stored)
     length_trusted: bool = False  # the expected end comes from the record or a measured length
     past_length: bool = False  # identified when already past its known length: check it
+    length_unknown: bool = False  # no length from any source: ask whether it still plays
     # -- Record: the record track it can be, the prediction --
     contradicted: CollectionTrack | None = None  # the predicted track the service named otherwise
     # a track already learned under the record's name: merged into it once the passage closes

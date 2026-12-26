@@ -47,6 +47,12 @@ TRACK_END_GUARD_SECONDS = 5
 LENGTH_CHECK_AGAIN_SECONDS = 30.0
 LENGTH_CHECK_ATTEMPTS = 20
 LENGTH_CHECK_TAIL_SECONDS = 8.0  # the sample still held the song's own end: ask again this soon
+# A song with no length from any source (2026-12-26, Bee Gees *The Many Faces Of*, a live LP: Shazam's answers had no
+# Apple id, Discogs no durations, applause but no gap between the songs: A1's and B1's names stayed through their whole
+# sides and the next songs were learned under them). With a free service it is asked the same way whether it still
+# plays: first this long after the song started, then every LENGTH_CHECK_AGAIN_SECONDS while it does (at most
+# LENGTH_CHECK_ATTEMPTS times); the next song needs its name twice, as above.
+UNKNOWN_LENGTH_FIRST_CHECK_SECONDS = 90.0
 PREDICTION_CHECKS = 4  # a predicted track is asked about again after no answer, this often
 SONG_START_TOLERANCE_SECONDS = 2
 # Self-correction on gapless/live records (2026-11-19): AudD's length is often another edit (on a

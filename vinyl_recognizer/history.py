@@ -105,12 +105,24 @@ class HistoryStore:
         self._db = db
 
     def add(self, play: PlayRecord) -> None:
-        """Store a play (a passage reported twice keeps its first row)."""
+        """
+        Store a play (a passage reported twice keeps its first row).
+
+        A track forgotten while it played (2026-12-26: Forget on the Learned tracks page during the
+        song; the insert failed on the foreign key) leaves the play without a track, as forgetting
+        does to its earlier plays.
+        """
         row = asdict(play)
         row["details_json"] = json.dumps(row.pop("details"), ensure_ascii=False)
-        columns = ", ".join(row)
-        marks = ", ".join("?" for _ in row)
         with self._db.transaction() as db:
+            if (
+                play.track_id is not None
+                and db.execute("SELECT 1 FROM tracks WHERE id=?", (play.track_id,)).fetchone()
+                is None
+            ):
+                row["track_id"] = None
+            columns = ", ".join(row)
+            marks = ", ".join("?" for _ in row)
             db.execute(
                 f"INSERT INTO plays({columns}) VALUES({marks}) ON CONFLICT(passage_id) DO NOTHING",
                 tuple(row.values()),

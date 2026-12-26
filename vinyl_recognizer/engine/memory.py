@@ -125,6 +125,7 @@ class MemoryPart(Part):
             return False
         return (
             passage.track_end_at is None
+            or passage.length_unknown  # the end is only when to ask, not an expected end
             or window_end <= passage.track_end_at - self.learn_guard(passage)
         )
 
@@ -243,6 +244,7 @@ class MemoryPart(Part):
             return False
         if (
             passage.track_end_at is not None
+            and not passage.length_unknown  # its end is only the moment to ask
             and passage.seconds > passage.track_end_at - self.learn_guard(passage)
         ):
             passage.learning_capped = True
