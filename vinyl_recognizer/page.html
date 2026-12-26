@@ -711,7 +711,7 @@ async function showTracks() {
   const render = () => {
     const q = search.value.trim().toLowerCase();
     const found = data.tracks.filter((t) => !q || `${t.artist} ${t.title}`.toLowerCase().includes(q));
-    if (tracksView === "all") { list.replaceChildren(...found.map(trackRow)); return; }
+    if (tracksView === "all") { list.replaceChildren(...found.map((track) => trackRow(track))); return; }
     list.replaceChildren(...trackGroups(found).map((group) => groupRow(group, Boolean(q))));
   };
   search.addEventListener("input", render);
