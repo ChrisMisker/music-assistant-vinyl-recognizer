@@ -84,7 +84,7 @@ class ShazamReplayService:
     and no-matches stay in; nothing is sent.
     """
 
-    MAX_OFFSET_SECONDS = 10.0
+    MAX_OFFSET_SECONDS = 16.0  # older truth runs sampled every 30 s
 
     def __init__(self, folder: Path, now: Any) -> None:
         """Load the caches of every folder a recording in folder comes from."""
