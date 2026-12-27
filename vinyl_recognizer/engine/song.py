@@ -645,11 +645,8 @@ class SongPart(Part):
                 "AudD confirms %s (passage %s)", describe(old_metadata), passage.short_id
             )
             agreed = self.timeline.agreeing_start(passage, hit, window_end)
-            withdrawn = self.play.shown_passage_id != passage.id
             await self._end_title_doubt(passage)
-            if withdrawn and self.is_current(passage) and passage.metadata is not None:
-                self.play.show(passage, self.play.report(passage, passage.shown or passage.metadata))
-            elif agreed and self.is_current(passage) and passage.metadata is not None:
+            if agreed and self.is_current(passage) and passage.metadata is not None:
                 self.play.reshow(passage, passage.metadata)
             return
         if passage.second_opinion:
@@ -844,17 +841,6 @@ class SongPart(Part):
         passage.title_checks_unanswered += 1
         if passage.title_checks_unanswered < rules.MAX_UNANSWERED_TITLE_CHECKS:
             passage.title_checks_left = 1
-        if (
-            passage.second_opinion
-            and passage.title_checks_unanswered >= 2
-            and self.play.shown_passage_id == passage.id
-        ):
-            # nothing backs the name and the service no longer knows the music: an unknown record
-            # (Sinterklaas songs 2026-12-27: "4 Popeye der Seemann" shown 85 s); placeholder until
-            # an answer confirms it
-            self.play.withdraw_shown_track(
-                f"{describe(metadata)} was named once and never again (passage {passage.short_id})"
-            )
         self.logger.info(
             "No answer about the title %s (%d/%d): still in doubt, not learned yet (passage %s)",
             describe(metadata),
