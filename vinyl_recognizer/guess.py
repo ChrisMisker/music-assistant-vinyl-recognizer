@@ -327,7 +327,6 @@ class RecordGuesser:
                 return  # the same passage asked again (the engine looks a track up more than once)
             if now - last.at > GUESS_SEQUENCE_GAP_SECONDS:
                 self._heard.clear()
-                self._candidates = []  # a new sequence: the records guessed before it are gone too
         self._heard.append(_Heard(artist, title, now))
         del self._heard[:-GUESS_SEARCH_TITLES]
         self._expire(now)
