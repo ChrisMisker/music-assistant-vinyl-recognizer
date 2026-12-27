@@ -380,8 +380,14 @@ class RecordPart(Part):
         track), does not; nor does any answer while the record was only guessed.
         """
         predicted, records = passage.prediction, self.collection
-        if predicted is None or records is None or predicted.guessed:
-            return False  # a guessed record may be the wrong one: the answer may be right
+        if predicted is None or records is None:
+            return False
+        if predicted.guessed:
+            # a guessed record may be the wrong one: the answer may be right, unless every
+            # guessed record predicts this track (box sets hold the album in the same order)
+            agreed = getattr(records, "guess_agreed", None)
+            if agreed is None or not agreed(predicted):
+                return False
         # found on the record as attach_record finds it: by name, else by a similar title
         title, length = str(hit.get("title") or ""), hit.get("duration_seconds")
         found = [

@@ -486,6 +486,27 @@ class RecordGuesser:
     def _candidate(self, release_id: int) -> _Candidate | None:
         return next((c for c in self._candidates if c.release.release_id == release_id), None)
 
+    def agreed(self, track: CollectionTrack) -> bool:
+        """
+        Return whether every guessed record has this track next, after >= 2 heard tracks in a row.
+
+        Box sets and series hold the album in the same order, so the candidates of a right guess
+        often stay several (Otis Redding 2026-12-26: The Dock of the Bay + 3 collections); when they
+        all predict the same next track, one service answer against it is held back as against a
+        record of the collection (EPMD's "Let the Funk Flow" for B5 Nobody Knows You).
+        """
+        if not self._candidates:
+            return False
+        for candidate in self._candidates:
+            following = candidate.last_index + 1
+            if (
+                candidate.chain < GUESS_MIN_TRACKS
+                or following >= len(candidate.tracks)
+                or not similar_title(candidate.tracks[following].title, track.title)
+            ):
+                return False
+        return True
+
     def has(self, release_id: int) -> bool:
         """Return whether a release is one of the guessed records."""
         return self._candidate(release_id) is not None
