@@ -614,7 +614,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--service",
-        choices=["shazam", "truth"],
+        choices=["shazam", "truth", "replay"],
         help="answer samples with the REAL Shazam (as the provider does by default), cached in "
         f"<folder>/{SHAZAM_CACHE} so a rerun of the same code sends nothing new; replaces "
         "--oracle for the service (the oracle still checks predictions when given)",
@@ -737,6 +737,10 @@ def _service(args: argparse.Namespace, clock: _RecordingClock) -> Any:
         from truth_service import TruthService  # noqa: PLC0415 - only for --service truth
 
         return TruthService(args.folder, lambda: clock.now)
+    if args.service == "replay":
+        from truth_service import ShazamReplayService  # noqa: PLC0415 - only for --service replay
+
+        return ShazamReplayService(args.folder, lambda: clock.now)
     if args.service != "shazam":
         return None
     from shazam_cache import CachedShazam  # noqa: PLC0415 - only for --service shazam

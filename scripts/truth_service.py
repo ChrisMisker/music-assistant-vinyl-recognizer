@@ -72,3 +72,68 @@ class TruthService:
 
     async def close(self) -> None:
         """Nothing to close."""
+
+
+class ShazamReplayService:
+    """
+    Answers with the REAL Shazam answer of the nearest truth-run sample (shazam_cache.jsonl).
+
+    The truth run asked Shazam about a 12 s sample every ~20 s; a replay's sample ending at a
+    moment gets the answer of the cached sample whose end is nearest (within MAX_OFFSET_SECONDS),
+    its timecode moved by the difference, and Apple's length from the cache. Shazam's own mistakes
+    and no-matches stay in; nothing is sent.
+    """
+
+    MAX_OFFSET_SECONDS = 10.0
+
+    def __init__(self, folder: Path, now: Any) -> None:
+        """Load the caches of every folder a recording in folder comes from."""
+        self.now = now
+        self.samples: list[tuple[datetime, dict[str, Any]]] = []
+        self.lengths: dict[str, float | None] = {}
+        seen = set()
+        for path in folder.glob("*_[0-9][0-9].*"):
+            cache = path.resolve().parent / "shazam_cache.jsonl"
+            if cache in seen or not cache.exists():
+                continue
+            seen.add(cache)
+            for line in cache.read_text(encoding="utf-8").splitlines():
+                entry = json.loads(line)
+                if entry["key"].startswith("apple:"):
+                    self.lengths[entry["key"][6:]] = entry["answer"]
+                elif "at" in entry:
+                    end = datetime.fromisoformat(entry["at"]) + timedelta(seconds=12)
+                    self.samples.append((end, entry["answer"]))
+        self.samples.sort(key=lambda s: s[0])
+        self.asked = 0
+        self.hits = 0
+
+    async def recognize(self, wav: bytes, **extra: Any) -> dict[str, Any] | NoMatch:  # noqa: ARG002
+        """Return the nearest cached sample's answer."""
+        self.asked += 1
+        end = self.now()
+        best = min(
+            self.samples, key=lambda s: abs((s[0] - end).total_seconds()), default=None
+        )
+        if best is None or abs((best[0] - end).total_seconds()) > self.MAX_OFFSET_SECONDS:
+            return NoMatch("no match")
+        sample_end, answer = best
+        if "no_match" in answer:
+            return NoMatch(answer["no_match"])
+        answer = dict(answer)
+        if isinstance(answer.get("timecode_seconds"), int | float):
+            answer["timecode_seconds"] = max(
+                0.0, answer["timecode_seconds"] + (end - sample_end).total_seconds()
+            )
+        if answer.get("duration_seconds") is None:
+            length = self.lengths.get(str(answer.get("apple_music_id")))
+            answer["duration_seconds"] = float(length) if length is not None else None
+        return answer
+
+    async def apple_length(self, apple_id: Any) -> float | None:
+        """Apple's length from the cache."""
+        length = self.lengths.get(str(apple_id))
+        return float(length) if length is not None else None
+
+    async def close(self) -> None:
+        """Nothing to close."""
