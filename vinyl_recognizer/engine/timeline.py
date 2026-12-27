@@ -562,6 +562,11 @@ class TimelinePart(Part):
         """Drop the expected end: no end guard until a new length sets one."""
         passage.track_end_at = None
 
+    def length_now_unknown(self, passage: Passage) -> None:
+        """Treat a song whose catalogue length proved another edit's as one with no length."""
+        passage.past_length, passage.length_unknown = False, True
+        self.check_end_again_in(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
+
     def check_end_again_in(self, passage: Passage, seconds: float) -> None:
         """Move the expected end so the end guard asks again after seconds."""
         passage.track_end_at = passage.seconds + seconds - rules.TRACK_END_GUARD_SECONDS
