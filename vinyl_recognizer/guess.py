@@ -327,6 +327,7 @@ class RecordGuesser:
                 return  # the same passage asked again (the engine looks a track up more than once)
             if now - last.at > GUESS_SEQUENCE_GAP_SECONDS:
                 self._heard.clear()
+                self._candidates = []  # a new sequence: the records guessed before it are gone too
         self._heard.append(_Heard(artist, title, now))
         del self._heard[:-GUESS_SEARCH_TITLES]
         self._expire(now)
@@ -384,23 +385,33 @@ class RecordGuesser:
         return self._finder.source
 
     async def _search(self, heard: list[_Heard]) -> None:
-        titles = [h.title for h in heard]
+        searched = heard
         self.searches += 1
-        try:
-            found = await self._finder.find([(h.artist, h.title) for h in heard])
-        except (DiscogsError, MusicBrainzError) as err:
-            self._logger.info(
-                "RECORD GUESS: %s search failed (%s): no guess", self._finder.source, err
+        # the oldest titles can be another record's (a record change within the sequence gap):
+        # without a record for all of them, the newest ones alone (MusicBrainz: no new request)
+        for start in range(len(heard) - GUESS_MIN_TRACKS + 1):
+            searched = heard[start:]
+            titles = [h.title for h in searched]
+            try:
+                found = await self._finder.find([(h.artist, h.title) for h in searched])
+            except (DiscogsError, MusicBrainzError) as err:
+                self._logger.info(
+                    "RECORD GUESS: %s search failed (%s): no guess", self._finder.source, err
+                )
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._logger.exception("RECORD GUESS: search failed")
+                return
+            candidates: list[_Candidate] = await self._run_blocking(
+                self._read_candidates, found, titles
             )
-            return
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            self._logger.exception("RECORD GUESS: search failed")
-            return
-        candidates: list[_Candidate] = await self._run_blocking(
-            self._read_candidates, found, titles
-        )
+            if candidates:
+                break
+        heard_titles = [h.title for h in heard]
+        if not candidates:
+            titles = heard_titles
         if await self._in_collection(candidates, titles):
             self._candidates = []
             if self._on_ready is not None:
