@@ -408,6 +408,12 @@ MIN_UNIQUE_COVERAGE_SECONDS = 30
 # is not trusted; the song is assumed to start with the passage (not exact: nothing is stored
 # or trimmed). Measured on 45 local hits of all recordings: genuine starts after a gap -9..+1 s.
 LOCAL_START_PRIOR_SECONDS = 15
+# ...except a service's start inside the quiet audio just before the passage (a quiet intro
+# below the silence threshold, CAST_PRO-1 line-in 2026-12-26: 11/11 right against checked truth,
+# scratchpad edit_rule_check.py): at least QUIET_INTRO_MIN_SECONDS of it, the start at most
+# QUIET_INTRO_START_SLACK_SECONDS before the quiet audio began.
+QUIET_INTRO_MIN_SECONDS = 5
+QUIET_INTRO_START_SLACK_SECONDS = 25
 RELIABLE_POSITION_VOTES = 12
 # ...but kept after all when the gap at the end of the passage comes where that start and the
 # track's length put the song's end (0.13; merged with the service's case in _confirm_start_by_gap): the song
