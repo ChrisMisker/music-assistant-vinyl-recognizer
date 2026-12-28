@@ -112,8 +112,9 @@ your own record: no guess, no card. This finds a record of yours filed under ano
 - After three tracks in a row on the only candidate left, the guess is trusted like a record of yours.
 - Searches: at most one a minute and 12 an hour. A search that finds no record with all of the last titles tries
   the newest ones alone too (a record change): on Discogs one or two more requests, on MusicBrainz none.
-  Candidates are kept in memory only, for at most 6 hours, and **nothing is added to your collection.** Each play on a guessed record keeps that record's id, web page and artist
-  in your play history, so you can come back to it under *Probable records*.
+  Candidates are kept in memory only, for at most 6 hours, and **nothing is added to your collection.** Each play
+  on a guessed record keeps that record's id, web page and artist in your play history (also the tracks that played
+  before it was found: up to six, from the last 20 minutes), so you can come back to it under *Probable records*.
 - **No record found?** Then the order you played those tracks in before, from your own play history, predicts the
   next track in the same way (shown at once, confirmed by a recognition). Nothing is sent for it.
 - Measured on 182 real sequences of played tracks: after two tracks the right next track was predicted in about 7 of

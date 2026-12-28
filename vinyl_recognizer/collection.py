@@ -1099,6 +1099,10 @@ class RecordSource(Protocol):
         """Return the user's tracks with this name; only looks (a check of an answer not taken)."""
         ...
 
+    async def placed(self, artist: str, title: str) -> list[CollectionTrack]:
+        """Return where an earlier play is on the records known now (only looks), likeliest first."""
+        ...
+
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:
         """Return the next track on the same side, None at the end of a side."""
         ...
@@ -1282,6 +1286,18 @@ class RecordLookup:
         found: list[CollectionTrack] = await self._run_blocking(
             self._store.find_tracks, artist, title, length_seconds
         )
+        return found
+
+    async def placed(self, artist: str, title: str) -> list[CollectionTrack]:
+        """
+        Return where an earlier play is on the records known now, likeliest first.
+
+        The user's records first, else the guessed ones; nothing is heard or searched (a play that
+        ended before its record was found, PlayPart.place_earlier).
+        """
+        found = await self.in_collection(artist, title)
+        if not found and self._guesser is not None:
+            found = self._guesser.lookup(artist, title)
         return found
 
     async def following(self, track: CollectionTrack) -> CollectionTrack | None:

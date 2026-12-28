@@ -22,7 +22,7 @@ from vinyl_recognizer.collection import (
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.engine import rules, same_audio_votes
 from vinyl_recognizer.engine.rules import PREDICTED
-from vinyl_recognizer.history import PlayRecord
+from vinyl_recognizer.history import PlayRecord, PlayUpdate
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -75,6 +75,10 @@ class FakeRecords:
     ) -> list[CollectionTrack]:
         """Look up as candidates does (the fake has no side effects)."""
         return await FakeRecords.candidates(self, artist, title, length_seconds)
+
+    async def placed(self, artist: str, title: str) -> list[CollectionTrack]:
+        """Look up as candidates does (the guessed records are in tracks too)."""
+        return await FakeRecords.candidates(self, artist, title)
 
     async def on_record(self, release_id: int, title: str) -> list[CollectionTrack]:
         """Match one record's tracks on the title only: exact first, else similar (as real)."""
@@ -1357,6 +1361,43 @@ async def test_a_play_on_several_guessed_records_goes_on_the_likeliest(make_harn
     await h.quiet(GAP)
     (play,) = [p for p in h.plays if isinstance(p, PlayRecord)]
     assert (play.release_id, play.position) == (7, "A1")  # the guesser lists the likeliest first
+
+
+async def test_plays_before_the_record_was_found_are_placed_on_it(make_harness: Any) -> None:
+    # Otis Redding (2026-12-26): the tracks the guess was found with stayed on no record
+    records = FakeRecords([])
+    h = make_harness(audd_known={1, 2, 9}, durations={1: 60.0, 2: 40.0, 9: 30.0}, records=records)
+    await h.play(9, 30)  # a song on no record, before this one
+    await h.quiet(GAP)
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    await h.play(2, 40)
+    link = "https://example.invalid/7"
+    records.tracks = [replace(t, guessed=True, release_link=link) for t in RECORD]  # found now
+    h.engine.records_changed()
+    await h.settle()
+    await h.quiet(GAP)
+    updates = {p.passage_id: p.changes for p in h.plays if isinstance(p, PlayUpdate)}
+    placed = [c for c in updates.values() if "release_id" in c]
+    assert [(c["release_id"], c["position"]) for c in placed] == [(7, "A1")]
+    assert placed[0]["release_link"] == link
+    # the song playing when the record was found is placed as it closes
+    last = [p for p in h.plays if isinstance(p, PlayRecord)][-1]
+    assert (last.release_id, last.position) == (7, "A2")
+    # a later guess makes another record likelier: the earlier play moves there
+    album = [
+        replace(t, release_id=8, release_title="The Album", position=f"B{t.track_index + 1}")
+        for t in records.tracks
+    ]
+    records.tracks = [*album, *records.tracks]
+    h.engine.records_changed()
+    await h.settle()
+    moved = [p.changes for p in h.plays if isinstance(p, PlayUpdate) and "release_id" in p.changes]
+    assert [(c["release_id"], c["position"]) for c in moved] == [(7, "A1"), (8, "B1")]
+    records.tracks = []  # a record that does not hold it leaves it where it is
+    h.engine.records_changed()
+    await h.settle()
+    assert len([p for p in h.plays if isinstance(p, PlayUpdate) and "release_id" in p.changes]) == 2
 
 
 async def test_an_answer_past_its_length_on_the_record_is_not_taken(

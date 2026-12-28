@@ -110,6 +110,22 @@ def test_a_play_continued_after_a_quiet_moment_grows(db_path: Path) -> None:
     assert store.parts("nope") == []
 
 
+def test_a_play_placed_on_a_record_later_keeps_its_page(db_path: Path) -> None:
+    store = HistoryStore(FingerprintDatabase(db_path))
+    now = 2_000_000_000.0
+    store.add(_play("a", now - 300, title="Open the Door", details={"passage": "a"}))
+    link = "https://musicbrainz.org/release/x"
+    store.update(
+        PlayUpdate(
+            "a",
+            {"release_id": 5, "position": "A4", "release_link": link, "release_artist": "Otis"},
+        )
+    )
+    (play,) = store.recent(before=now)
+    assert (play["release_id"], play["position"]) == (5, "A4")
+    assert play["details"] == {"passage": "a", "release_link": link, "release_artist": "Otis"}
+
+
 def test_rename_keeps_the_old_name_as_an_alias(db_path: Path) -> None:
     db = FingerprintDatabase(db_path)
     store = HistoryStore(db)

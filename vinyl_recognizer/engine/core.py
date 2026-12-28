@@ -276,6 +276,8 @@ class RecognitionEngine:
         The identified passage that plays now was looked up before they were known: look it up
         again, so the record's names show and the next track can be predicted at the gap.
         """
+        if self.record.collection is not None and not self.stopped:
+            self.in_background(self.play.place_earlier())  # plays that ended on no record
         passage = self.passage
         if (
             self.record.collection is None

@@ -95,6 +95,9 @@ PARTS = "parts"
 # details_json["cut_short"]: the play clearly stopped before its song's end (engine
 # TimelinePart.cut_short: a needle lifted or moved); a side of the play history ends after it
 CUT_SHORT = "cut_short"
+# details_json of a play on a guessed record: its page and artist (Probable records); a PlayUpdate
+# with them sets them (a play placed on a record found later, PlayPart.place_earlier)
+RELEASE_DETAILS = ("release_link", "release_artist")
 
 
 class HistoryStore:
@@ -133,7 +136,8 @@ class HistoryStore:
         changes = {k: v for k, v in update.changes.items() if k in _UPDATABLE}
         parts = [str(p) for p in update.changes.get(PARTS) or []]
         with self._db.transaction() as db:
-            if (parts or CUT_SHORT in update.changes) and (
+            linked = {k: update.changes[k] for k in RELEASE_DETAILS if k in update.changes}
+            if (parts or CUT_SHORT in update.changes or linked) and (
                 row := db.execute(
                     "SELECT details_json FROM plays WHERE passage_id=?", (update.passage_id,)
                 ).fetchone()
@@ -143,6 +147,7 @@ class HistoryStore:
                     details[PARTS] = [*details.get(PARTS, []), *parts]
                 if CUT_SHORT in update.changes:
                     details[CUT_SHORT] = bool(update.changes[CUT_SHORT])
+                details.update(linked)
                 changes["details_json"] = json.dumps(details, ensure_ascii=False)
             if not changes:
                 return

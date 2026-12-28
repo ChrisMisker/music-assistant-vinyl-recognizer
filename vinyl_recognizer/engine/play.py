@@ -28,6 +28,7 @@ from .names import describe, nonempty_text
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ..collection import CollectionTrack
     from .core import RecognitionEngine
     from .passage import Passage
 
@@ -97,6 +98,9 @@ class PlayPart(Part):
         self.publish_to_ma = publish
         self.last_report: dict[str, Any] | None = None
         self.play_log = play_log
+        # recent identified plays that ended on no record: (passage id, artist, title, wall
+        # start, the record placed on later or None); see place_earlier
+        self.unplaced: list[tuple[str, str, str, float, int | None]] = []
 
     def _join_last_entry(self, passage: Passage, track_id: int | None) -> None:
         """Make this passage a part of the last play's history entry (one entry)."""
@@ -334,16 +338,9 @@ class PlayPart(Part):
             )
             return
         shown = passage.shown or passage.metadata or {}
-        tracks = passage.record_tracks
-        # several guessed records (an album and the box sets holding it): the likeliest, which the
-        # guesser lists first, so the play reaches Probable records (user 2026-12-28)
-        record = (
-            tracks[0] if len(tracks) == 1 or (tracks and all(t.guessed for t in tracks)) else None
-        )
-        if passage.prediction is not None:
-            record = passage.prediction
-        if record is not None and record.from_history:
-            record = None  # a side played before, not a record: the page shows no record for it
+        record = self._play_record(passage)
+        if record is None:
+            self._remember_unplaced(passage)
         details: dict[str, Any] = {
             "passage": passage.short_id,
             "service": self.service.service_name,
@@ -384,6 +381,82 @@ class PlayPart(Part):
                 details=details,
             )
         )
+
+    @staticmethod
+    def _play_record(passage: Passage) -> CollectionTrack | None:
+        """Return the record track a closed play is kept under, if any."""
+        tracks = passage.record_tracks
+        # several guessed records (an album and the box sets holding it): the likeliest, which the
+        # guesser lists first, so the play reaches Probable records (user 2026-12-28)
+        record = (
+            tracks[0] if len(tracks) == 1 or (tracks and all(t.guessed for t in tracks)) else None
+        )
+        if passage.prediction is not None:
+            record = passage.prediction
+        if record is not None and record.from_history:
+            record = None  # a side played before, not a record: the page shows no record for it
+        return record
+
+    def _remember_unplaced(self, passage: Passage) -> None:
+        """Keep an identified play on no record, for a record found later (place_earlier)."""
+        if passage.metadata is None or passage.track_id is None:
+            return
+        self.unplaced = [
+            *self.unplaced[-(rules.PLACE_EARLIER_PLAYS - 1) :],
+            (
+                passage.id,
+                str(passage.metadata.get("artist") or ""),
+                str(passage.metadata.get("title") or ""),
+                passage.started_wall,
+                None,
+            ),
+        ]
+
+    async def place_earlier(self) -> None:
+        """
+        Place recent plays that ended on no record on the record found now.
+
+        A guess, or a record of the user's that a guess read: the tracks the guess was found with
+        stayed on no record (user 2026-12-28). A play placed so moves when a later guess makes
+        another record likelier (a first guess on one track is often a live album or a
+        compilation: Moody Blues, Scott Joplin 2026-12-26/27); a record that does not hold it
+        leaves it where it is.
+        """
+        records = self.record.collection
+        if records is None or self.play_log is None or not self.unplaced:
+            return
+        since = self.engine.clock() - rules.PLACE_EARLIER_WITHIN_SECONDS
+        waiting = [entry for entry in self.unplaced if entry[3] >= since]
+        self.unplaced = []
+        for passage_id, artist, title, started, placed_on in waiting:
+            found = [t for t in await records.placed(artist, title) if not t.from_history]
+            track = found[0] if found else None  # the likeliest record first
+            self.unplaced.append(
+                (passage_id, artist, title, started, track.release_id if track else placed_on)
+            )
+            if track is None or track.release_id == placed_on:
+                continue
+            changes: dict[str, Any] = {
+                "release_id": track.release_id,
+                "position": track.position,
+                "album": track.release_title,
+            }
+            if track.release_link:
+                changes |= {
+                    "release_link": track.release_link,
+                    "release_artist": track.release_artist,
+                }
+            self.play_log(PlayUpdate(passage_id, changes))
+            self.logger.info(
+                "Played: the earlier play of %s - %s (passage %s) is %s on %s [%d]%s",
+                artist,
+                title,
+                passage_id[:8],
+                track.position,
+                track.release_title,
+                track.release_id,
+                "" if placed_on is None else f" (moved from [{placed_on}])",
+            )
 
     def play_outcome(self, passage_id: str, **changes: Any) -> None:
         """Report a later change to a play in the history (e.g. a prediction's outcome)."""

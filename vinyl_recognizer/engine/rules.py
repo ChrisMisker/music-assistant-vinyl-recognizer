@@ -476,3 +476,8 @@ POSITION_RIVAL_SECONDS = 5
 MAX_LANDMARKS_PER_REFERENCE = 2000
 # the start floor of a quiet source is logged once it is this far below the default floor
 QUIET_START_LOG_DB = 3.0
+# Plays that ended on no record are placed on a record found later (user 2026-12-28: the tracks
+# a guess was found with stayed without it: Otis Redding 1-3, all of the Moody Blues): at most
+# this many recent ones, started at most this long before (the guess's own sequence gap).
+PLACE_EARLIER_PLAYS = 6
+PLACE_EARLIER_WITHIN_SECONDS = 20 * 60.0

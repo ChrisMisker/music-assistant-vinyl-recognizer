@@ -32,7 +32,7 @@ and runs lighter on small hardware.
 - **A guessed record shows the album, not a box set.** Many box sets and collections hold an album in the same order,
   so the guess card on *Played* used to list them all (eight records for *L.A. Woman*). It now shows the likeliest
   record, with the others folded away below it, and your plays are kept under that record, so it reaches *Probable
-  records*. When the guess finds nothing after a record change, it searches again with the newest titles only, so
+  records*, including the tracks that played before the record was found. When the guess finds nothing after a record change, it searches again with the newest titles only, so
   the new record is found one track sooner.
 - **Fewer wrong names on long and live records.** When a catalogue length turns out to be another edit's, Shazam
   keeps being asked whether the song still plays, so the next song takes over in time. The same title under another
