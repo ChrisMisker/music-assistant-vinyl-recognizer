@@ -384,23 +384,33 @@ class RecordGuesser:
         return self._finder.source
 
     async def _search(self, heard: list[_Heard]) -> None:
-        titles = [h.title for h in heard]
+        searched = heard
         self.searches += 1
-        try:
-            found = await self._finder.find([(h.artist, h.title) for h in heard])
-        except (DiscogsError, MusicBrainzError) as err:
-            self._logger.info(
-                "RECORD GUESS: %s search failed (%s): no guess", self._finder.source, err
+        # the oldest titles can be another record's (a record change within the sequence gap):
+        # without a record for all of them, the newest ones alone (MusicBrainz: no new request)
+        for start in range(len(heard) - GUESS_MIN_TRACKS + 1):
+            searched = heard[start:]
+            titles = [h.title for h in searched]
+            try:
+                found = await self._finder.find([(h.artist, h.title) for h in searched])
+            except (DiscogsError, MusicBrainzError) as err:
+                self._logger.info(
+                    "RECORD GUESS: %s search failed (%s): no guess", self._finder.source, err
+                )
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._logger.exception("RECORD GUESS: search failed")
+                return
+            candidates: list[_Candidate] = await self._run_blocking(
+                self._read_candidates, found, titles
             )
-            return
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            self._logger.exception("RECORD GUESS: search failed")
-            return
-        candidates: list[_Candidate] = await self._run_blocking(
-            self._read_candidates, found, titles
-        )
+            if candidates:
+                break
+        heard_titles = [h.title for h in heard]
+        if not candidates:
+            titles = heard_titles
         if await self._in_collection(candidates, titles):
             self._candidates = []
             if self._on_ready is not None:
@@ -485,6 +495,27 @@ class RecordGuesser:
 
     def _candidate(self, release_id: int) -> _Candidate | None:
         return next((c for c in self._candidates if c.release.release_id == release_id), None)
+
+    def agreed(self, track: CollectionTrack) -> bool:
+        """
+        Return whether every guessed record has this track next, after >= 2 heard tracks in a row.
+
+        Box sets and series hold the album in the same order, so the candidates of a right guess
+        often stay several (Otis Redding 2026-12-26: The Dock of the Bay + 3 collections); when they
+        all predict the same next track, one service answer against it is held back as against a
+        record of the collection (EPMD's "Let the Funk Flow" for B5 Nobody Knows You).
+        """
+        if not self._candidates:
+            return False
+        for candidate in self._candidates:
+            following = candidate.last_index + 1
+            if (
+                candidate.chain < GUESS_MIN_TRACKS
+                or following >= len(candidate.tracks)
+                or not similar_title(candidate.tracks[following].title, track.title)
+            ):
+                return False
+        return True
 
     def has(self, release_id: int) -> bool:
         """Return whether a release is one of the guessed records."""

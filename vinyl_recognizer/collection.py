@@ -1237,6 +1237,14 @@ class RecordLookup:
     def _guessed(self, release_id: int) -> bool:
         return self._guesser is not None and self._guesser.has(release_id)
 
+    def guess_agreed(self, track: CollectionTrack) -> bool:
+        """Return whether all guessed records predict this track (RecordGuesser.agreed)."""
+        return (
+            self._guesser is not None
+            and self._guessed(track.release_id)
+            and self._guesser.agreed(track)
+        )
+
     def _from_history(self, release_id: int) -> bool:
         return self._played is not None and self._played.has(release_id)
 

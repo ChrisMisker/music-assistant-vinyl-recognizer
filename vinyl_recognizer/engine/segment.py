@@ -43,6 +43,7 @@ from .evidence import (
     evidence_release,
     other_tracks,
 )
+from ..collection import similar_title
 from .names import describe, same_song
 from .passage import Passage
 from .play import ClosedPlay
@@ -452,7 +453,11 @@ class SegmentPart(Part):
                 passage.short_id,
             )
             return
-        if same_song(hit, old_metadata):
+        if same_song(hit, old_metadata) or similar_title(
+            str(hit.get("title") or ""), str(old_metadata.get("title") or "")
+        ):
+            # the same title under another credit is this song, not the next (Ertha/Eartha Kitt,
+            # Nat King Cole / Trio, a karaoke edit of it: measured 2026-12-26)
             passage.next_heard = None
             if passage.length_unknown:
                 self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
@@ -490,11 +495,16 @@ class SegmentPart(Part):
                 describe(old_metadata),
                 passage.short_id,
             )
+            self.memory.learn_on(passage)  # learn the rest of the longer edit
+            if self.record.check_predictions:
+                # a free service: its length is unusable now, so ask on as for a song with no
+                # length (Moody Blues Tuesday Afternoon 2026-12-27 named 16 min through the side)
+                self.timeline.length_now_unknown(passage)
+                return
             # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
             # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
             passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
             self.timeline.forget_end(passage)
-            self.memory.learn_on(passage)  # learn the rest of the longer edit
             return
         timecode = hit_timecode(hit)
         new_start = self.timeline.start_from_timecode(passage, window_end, timecode)

@@ -614,7 +614,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--service",
-        choices=["shazam"],
+        choices=["shazam", "truth", "replay"],
         help="answer samples with the REAL Shazam (as the provider does by default), cached in "
         f"<folder>/{SHAZAM_CACHE} so a rerun of the same code sends nothing new; replaces "
         "--oracle for the service (the oracle still checks predictions when given)",
@@ -666,7 +666,7 @@ def main() -> None:
     handler.setFormatter(clock)
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     began = time.monotonic()
-    service = _service(args)
+    service = _service(args, clock)
     guess = _guesser(args, clock)
     previous: tuple[Handover, datetime] | None = None
     with tempfile.TemporaryDirectory() as tmp:
@@ -731,8 +731,16 @@ def _switch_off(names: list[str]) -> None:
         print(line, file=sys.stderr)
 
 
-def _service(args: argparse.Namespace) -> Any:
-    """Return the cached real Shazam for --service shazam, else None."""
+def _service(args: argparse.Namespace, clock: _RecordingClock) -> Any:
+    """Return the cached real Shazam for --service shazam (truth: answers from truth.json), else None."""
+    if args.service == "truth":
+        from truth_service import TruthService  # noqa: PLC0415 - only for --service truth
+
+        return TruthService(args.folder, lambda: clock.now)
+    if args.service == "replay":
+        from truth_service import ShazamReplayService  # noqa: PLC0415 - only for --service replay
+
+        return ShazamReplayService(args.folder, lambda: clock.now)
     if args.service != "shazam":
         return None
     from shazam_cache import CachedShazam  # noqa: PLC0415 - only for --service shazam

@@ -283,6 +283,19 @@ class TimelinePart(Part):
             if found is not None and (found.trusted or not found.play_exact):
                 self.play.log_continues(passage, metadata, start, found)
                 return start, True
+            if (
+                passage.intro_seconds >= rules.QUIET_INTRO_MIN_SECONDS
+                and -start <= passage.intro_seconds + rules.QUIET_INTRO_START_SLACK_SECONDS
+            ):
+                self.logger.info(
+                    "AudD places %s %.0fs before this passage began, within its %.0fs of quiet "
+                    "audio before it: a quiet intro, start trusted (passage %s)",
+                    describe(metadata),
+                    -start,
+                    passage.intro_seconds,
+                    passage.short_id,
+                )
+                return start, True
             self.logger.info(
                 "AudD places %s %.0fs before this passage began, which began after a gap: "
                 "probably another edit's timecode; assuming the song started with it (passage %s)",
@@ -561,6 +574,11 @@ class TimelinePart(Part):
     def forget_end(self, passage: Passage) -> None:
         """Drop the expected end: no end guard until a new length sets one."""
         passage.track_end_at = None
+
+    def length_now_unknown(self, passage: Passage) -> None:
+        """Treat a song whose catalogue length proved another edit's as one with no length."""
+        passage.past_length, passage.length_unknown = False, True
+        self.check_end_again_in(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
 
     def check_end_again_in(self, passage: Passage, seconds: float) -> None:
         """Move the expected end so the end guard asks again after seconds."""
