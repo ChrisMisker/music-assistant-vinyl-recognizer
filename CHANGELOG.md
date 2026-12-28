@@ -29,11 +29,20 @@ and runs lighter on small hardware.
   another artist (a song by a guest act, an orchestra on its leader's best-of) was not found until that record's
   tracklist was read. Now, after two such songs in a row, the record guess finds your copy, reads its tracklist and
   uses it as your record.
+- **A guessed record shows the album, not a box set.** Many box sets and collections hold an album in the same order,
+  so the guess card on *Played* used to list them all (eight records for *L.A. Woman*). It now shows the likeliest
+  record, with the others folded away below it, and your plays are kept under that record, so it reaches *Probable
+  records*. When the guess finds nothing after a record change, it searches again with the newest titles only, so
+  the new record is found one track sooner.
+- **Fewer wrong names on long and live records.** When a catalogue length turns out to be another edit's, Shazam
+  keeps being asked whether the song still plays, so the next song takes over in time. The same title under another
+  credit (a duet, a karaoke edit) counts as the same song. While every guessed record expects the same next track, one
+  stray answer against it waits for a second. A song that starts in the quiet before the music gets its real start.
 - **Your play history helps without Discogs.** When no record is found for the tracks playing, the order you played
   those tracks in before predicts the next one, just like a record's tracklist. It uses your own play history only:
   nothing is sent.
 - **New on the page:**
-  - *Played* by day, week or month, with the number of plays in that period.
+  - *Played* for today or the last 7 or 30 days, with the number of plays in that period.
   - *Learned tracks* grouped by record, folded, so a large library stays easy to browse (or switch to all tracks).
   - *Probable records*: records the provider guessed for tracks you played that are on none of your records. Save
     one as your own record, add your pressing to Discogs, or dismiss it with *Not mine*. The tab only appears when

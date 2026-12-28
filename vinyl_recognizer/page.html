@@ -88,6 +88,7 @@
     margin-bottom: 8px; }
   .now.guess { position: relative; }
   .now.guess .close { position: absolute; top: 6px; right: 6px; }
+  .now.guess .others summary { cursor: pointer; margin-top: 6px; color: var(--muted); }
   .empty, .note { color: var(--muted); padding: 20px 0; }
   .more { margin: 16px auto; display: block; }
   input[type="search"], input[type="text"] { font: inherit; padding: 6px 10px; border-radius: 6px;
@@ -502,10 +503,14 @@ function guessBox(guess) {
       "aria-label": "Close", onclick: async () => {
         try { await postJson("api/guess/hide", {}); show("history"); } catch (err) { window.alert(err.message); }
       } }, "✕") : "",
-    el("div", { class: "meta" }, several
-      ? `Not among your records. One of these ${guess.candidates.length} records? (found on ${guess.source})`
-      : `Not among your records. Probably this one (found on ${guess.source}):`));
-  for (const c of guess.candidates) {
+    el("div", { class: "meta" }, `Not among your records. Probably this one (found on ${guess.source}):`));
+  // the likeliest record first (the server orders them); box sets and collections that hold the
+  // same tracks in the same order go under a closed "other records" (user 2026-12-28)
+  const others = el("details", { class: "others" },
+    el("summary", {}, guess.candidates.length === 2
+      ? "1 other record also holds these tracks"
+      : `${guess.candidates.length - 1} other records also hold these tracks`));
+  for (const [index, c] of guess.candidates.entries()) {
     const facts = [c.year, c.formats.join(", ")].filter(Boolean).join(" · ");
     const actions = el("div", { class: "record-actions" });
     if (canEdit) {
@@ -521,7 +526,7 @@ function guessBox(guess) {
       if (c.can_add_to_discogs && discogsOn) actions.append(el("button", { class: "small",
         title: "Add your pressing of it to your Discogs collection", onclick: () => pressingDialog(c) }, "Add to Discogs…"));
     }
-    box.append(el("div", { class: "row" },
+    (index === 0 ? box : others).append(el("div", { class: "row" },
       cover(c.cover_url),
       el("div", { class: "grow" },
         el("div", { class: "name" }, `${c.artist} – ${c.title}`),
@@ -530,6 +535,7 @@ function guessBox(guess) {
         el("div", { class: "details" }, `${c.position} just played${c.next_title ? ` · next: ${c.next_title}` : ""}`),
         actions)));
   }
+  if (several) box.append(others);
   return box;
 }
 

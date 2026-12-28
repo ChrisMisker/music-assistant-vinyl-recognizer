@@ -55,6 +55,8 @@ GUESS_SEQUENCE_GAP_SECONDS = 20 * 60.0  # recognitions further apart start a new
 GUESS_MAX_AGE_SECONDS = 6 * 3600.0  # Discogs terms: nothing shown from a copy older than 6 h
 GUESS_MIN_SEARCH_INTERVAL_SECONDS = 60.0  # between two searches
 GUESS_MAX_SEARCHES_PER_HOUR = 12
+# a position numbered per disc ("1-2", "8-3"): a box set or a multi-disc compilation
+_DISC_POSITION = re.compile(r"^\d+-\d+$")
 
 # edition words a service adds to a title that a record's tracklist does not have
 _EDITION = re.compile(
@@ -95,6 +97,21 @@ class _Candidate:
     last_index: int  # tracklist index of the last heard track on this record
     chain: int  # heard tracks in a row that fit this record
     found_at: float = field(default=0.0)
+
+
+def _likeliest_first(candidate: _Candidate) -> tuple[bool, int, int]:
+    """
+    Order the candidates of a guess: the record most likely played first.
+
+    Box sets and collections hold an album in the same order, so the heard tracks often leave
+    several records (Doors L.A. Woman 2026-12-27: 8). Measured on the 15 guesses with several
+    records of 2026-12-26/27 (debug-recordings/regression/guess-likeliest-20261228.txt): first the
+    records not numbered per disc (box sets, multi-disc compilations), then the most common, then
+    the fewest tracks (an album over a collection) picked the played record 15 times; the most
+    common alone 10 times.
+    """
+    position = candidate.tracks[candidate.last_index].position
+    return (bool(_DISC_POSITION.match(position)), -candidate.have, len(candidate.tracks))
 
 
 def _record_tracks(release: DiscogsRelease, link: str | None = None) -> list[CollectionTrack]:
@@ -396,7 +413,7 @@ class RecordGuesser:
             return
         # tracks heard while the search ran must fit too
         later = self._heard[len(heard) :] if self._heard[: len(heard)] == heard else []
-        self._candidates = candidates
+        self._candidates = sorted(candidates, key=_likeliest_first)
         for track in later:
             if self._candidates:
                 self._advance(track.title)
@@ -530,7 +547,7 @@ class RecordGuesser:
         return self._candidate(release_id) is not None
 
     def lookup(self, artist: str, title: str) -> list[CollectionTrack]:
-        """Return where a heard track is on the guessed records (the place heard last first)."""
+        """Return where a heard track is on the guessed records, the likeliest record first."""
         found = []
         for candidate in self._candidates:
             current = candidate.tracks[candidate.last_index]
@@ -608,7 +625,7 @@ class RecordGuesser:
             return None
         if {c.release.release_id for c in self._candidates} <= self._hidden:
             return None  # closed by the user; it keeps working, and a new guess shows again
-        ranked = sorted(self._candidates, key=lambda c: c.have, reverse=True)
+        ranked = self._candidates  # the likeliest first (_likeliest_first)
         return {
             "source": self._finder.source,
             "heard": [h.title for h in self._heard],

@@ -334,7 +334,12 @@ class PlayPart(Part):
             )
             return
         shown = passage.shown or passage.metadata or {}
-        record = passage.record_tracks[0] if len(passage.record_tracks) == 1 else None
+        tracks = passage.record_tracks
+        # several guessed records (an album and the box sets holding it): the likeliest, which the
+        # guesser lists first, so the play reaches Probable records (user 2026-12-28)
+        record = (
+            tracks[0] if len(tracks) == 1 or (tracks and all(t.guessed for t in tracks)) else None
+        )
         if passage.prediction is not None:
             record = passage.prediction
         if record is not None and record.from_history:

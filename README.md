@@ -27,7 +27,7 @@ click, but you don't have to.
 - **Quiet endings and intros stay with their song:** no extra entry for an ambient tail, and during a long quiet
   intro the next track of the record is shown.
 - **Your play history helps without Discogs:** the order you played tracks in before predicts the next one.
-- **On the page:** *Played* by day, week or month; *Learned tracks* grouped by record; and *Probable records*, the
+- **On the page:** *Played* for today or the last 7 or 30 days; *Learned tracks* grouped by record; and *Probable records*, the
   records you play that are not in your collection yet, ready to save or add to Discogs.
 - **Lighter on small hardware**, and a player switch mid-song stays one play.
 

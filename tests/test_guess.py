@@ -507,3 +507,37 @@ async def test_agreed_only_when_every_guessed_record_has_the_track_next() -> Non
     await _settle(guesser)
     following = [guesser.following(t) for t in guesser.lookup("Artist 2", "Song 2")]
     assert not any(guesser.agreed(t) for t in following if t is not None)  # Song 3 vs Song 9
+
+
+async def test_the_likeliest_record_comes_first() -> None:
+    # the album over box sets numbered per disc, then the most common, then the fewest tracks
+    boxed = DiscogsRelease(
+        500,
+        "The Box",
+        "Various",
+        1990,
+        ("CD",),
+        None,
+        tuple(
+            DiscogsTrack(f"1-{n}", "1", f"Artist {song}", f"Song {song}", 30.0)
+            for n, song in enumerate([1, 2, 3], start=1)
+        ),
+    )
+    long_one = _release(
+        600, "Long One", {"A": [(1, 60.0), (2, 40.0), (3, 30.0), (5, 1.0), (6, 1.0)]}
+    )
+    hits = [
+        SearchHit(500, 5000, "The Box", 50),  # the most common, but numbered per disc
+        SearchHit(600, 6000, "Long One", 3),
+        SearchHit(100, 1000, "The Guess", 3),  # as common as Long One, fewer tracks
+        SearchHit(200, 2000, "Other", 9),
+    ]
+    client = FakeDiscogs([boxed, long_one, THE_GUESS, OTHER], hits)
+    guesser, _ = _guesser(client)
+    guesser.heard_track("Artist 1", "Song 1")
+    guesser.heard_track("Artist 2", "Song 2")
+    await _settle(guesser)
+    view = guesser.view()
+    assert view is not None
+    assert [c["release_id"] for c in view["candidates"]] == [200, 100, 600, 500]
+    assert [t.release_id for t in guesser.lookup("Artist 2", "Song 2")] == [200, 100, 600, 500]

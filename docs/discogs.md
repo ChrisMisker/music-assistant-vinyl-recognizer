@@ -102,21 +102,25 @@ your own record: no guess, no card. This finds a record of yours filed under ano
 - While the candidates agree on what comes next, the **next track is shown as it starts**, like a record from your
   collection. Unlike your own records, a guessed track is always confirmed by a recognition (a local match, or one
   Shazam/AudD check) before it is learned: the length alone is not trusted.
-- The album name and cover are shown once one candidate is left, or for the record most Discogs users own when
-  several still fit.
+- The album name and cover are shown for the likeliest candidate. Box sets and collections often hold the album in
+  the same order, so several records can fit: the likeliest is one not numbered per disc (box sets and multi-disc
+  compilations are), then the most common (Discogs users owning it, or MusicBrainz editions), then the one with the
+  fewest tracks (an album over a collection). Measured on 15 guesses with several records: the record played came
+  first every time. Plays are kept under that record too, so it reaches *Probable records*.
 - Each recognized track drops the candidates it does not fit. When it fits none, the last three titles are searched
   again (a compilation that moved on, another record).
 - After three tracks in a row on the only candidate left, the guess is trusted like a record of yours.
-- Searches: at most one a minute and 12 an hour. Candidates are kept in memory only, for at most 6 hours, and
-  **nothing is added to your collection.** Each play on a guessed record keeps that record's id, web page and artist
+- Searches: at most one a minute and 12 an hour. A search that finds no record with all of the last titles tries
+  the newest ones alone too (a record change): on Discogs one or two more requests, on MusicBrainz none.
+  Candidates are kept in memory only, for at most 6 hours, and **nothing is added to your collection.** Each play on a guessed record keeps that record's id, web page and artist
   in your play history, so you can come back to it under *Probable records*.
 - **No record found?** Then the order you played those tracks in before, from your own play history, predicts the
   next track in the same way (shown at once, confirmed by a recognition). Nothing is sent for it.
 - Measured on 182 real sequences of played tracks: after two tracks the right next track was predicted in about 7 of
   10 cases; after three, the right record was found in 6 of 10 and a wrong one in less than 1 of 10 (mostly a box set
   that repeats a studio album: the track names were right anyway).
-- **On the *Played* page** the guess is shown at the top while it lasts: the record (or the records still in the
-  running, with the next track each expects), its cover and a link to it. Buttons:
+- **On the *Played* page** the guess is shown at the top while it lasts: the likeliest record, its cover, a link to
+  it and the next track it expects; the other records that still fit are folded away below it. Buttons:
   - **This is it**: when several fit, tell the provider which one plays (it is then used like your own records).
   - **Save as my record**: keep it under *My records* with its tracklist (and its MusicBrainz cover; never a Discogs
     one). Tracks already played move to it. Stored only on your server.

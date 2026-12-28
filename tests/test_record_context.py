@@ -1345,6 +1345,20 @@ async def test_a_play_on_a_guessed_record_keeps_its_page_and_artist(make_harness
     assert play.details["release_artist"] == "Various"
 
 
+async def test_a_play_on_several_guessed_records_goes_on_the_likeliest(make_harness: Any) -> None:
+    # Doors L.A. Woman (2026-12-27): the album and 7 box sets; the play reaches Probable records
+    album = [replace(t, guessed=True, release_link="https://example.invalid/7") for t in RECORD]
+    box = [
+        replace(t, release_id=8, release_title="The Box", position=f"3-{t.track_index + 1}")
+        for t in album
+    ]
+    h = make_harness(audd_known={1}, durations={1: 60.0}, records=FakeRecords([*album, *box]))
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    (play,) = [p for p in h.plays if isinstance(p, PlayRecord)]
+    assert (play.release_id, play.position) == (7, "A1")  # the guesser lists the likeliest first
+
+
 async def test_an_answer_past_its_length_on_the_record_is_not_taken(
     make_harness: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
