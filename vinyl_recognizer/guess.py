@@ -384,33 +384,11 @@ class RecordGuesser:
         return self._finder.source
 
     async def _search(self, heard: list[_Heard]) -> None:
-        searched = heard
         self.searches += 1
-        # the oldest titles can be another record's (a record change within the sequence gap):
-        # without a record for all of them, the newest ones alone (MusicBrainz: no new request)
-        for start in range(len(heard) - GUESS_MIN_TRACKS + 1):
-            searched = heard[start:]
-            titles = [h.title for h in searched]
-            try:
-                found = await self._finder.find([(h.artist, h.title) for h in searched])
-            except (DiscogsError, MusicBrainzError) as err:
-                self._logger.info(
-                    "RECORD GUESS: %s search failed (%s): no guess", self._finder.source, err
-                )
-                return
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                self._logger.exception("RECORD GUESS: search failed")
-                return
-            candidates: list[_Candidate] = await self._run_blocking(
-                self._read_candidates, found, titles
-            )
-            if candidates:
-                break
-        heard_titles = [h.title for h in heard]
-        if not candidates:
-            titles = heard_titles
+        result = await self._find(heard)
+        if result is None:
+            return
+        candidates, titles = result
         if await self._in_collection(candidates, titles):
             self._candidates = []
             if self._on_ready is not None:
@@ -441,6 +419,36 @@ class RecordGuesser:
         )
         if self._on_ready is not None:
             self._on_ready()
+
+    async def _find(self, heard: list[_Heard]) -> tuple[list[_Candidate], list[str]] | None:
+        """
+        Return the records with the heard titles in this order, and the titles searched.
+
+        The oldest titles can be another record's (a record change within the sequence gap):
+        without a record for all of them, the newest ones alone are searched (MusicBrainz: no new
+        request). None when a search failed.
+        """
+        for start in range(len(heard) - GUESS_MIN_TRACKS + 1):
+            searched = heard[start:]
+            titles = [h.title for h in searched]
+            try:
+                found = await self._finder.find([(h.artist, h.title) for h in searched])
+            except (DiscogsError, MusicBrainzError) as err:
+                self._logger.info(
+                    "RECORD GUESS: %s search failed (%s): no guess", self._finder.source, err
+                )
+                return None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._logger.exception("RECORD GUESS: search failed")
+                return None
+            candidates: list[_Candidate] = await self._run_blocking(
+                self._read_candidates, found, titles
+            )
+            if candidates:
+                return candidates, titles
+        return [], [h.title for h in heard]
 
     async def _in_collection(self, candidates: list[_Candidate], titles: list[str]) -> bool:
         """

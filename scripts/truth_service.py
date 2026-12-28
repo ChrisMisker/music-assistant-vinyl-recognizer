@@ -39,13 +39,15 @@ class TruthService:
 
     def _song_at(self, when: datetime) -> dict[str, Any] | None:
         for song in self.songs:
-            if datetime.fromisoformat(song["music_from"]) <= when <= datetime.fromisoformat(
-                song["music_to"]
+            if (
+                datetime.fromisoformat(song["music_from"])
+                <= when
+                <= datetime.fromisoformat(song["music_to"])
             ):
                 return song
         return None
 
-    async def recognize(self, wav: bytes, **extra: Any) -> dict[str, Any] | NoMatch:  # noqa: ARG002
+    async def recognize(self, wav: bytes, **extra: Any) -> dict[str, Any] | NoMatch:
         """Return the truth's answer for the sample that ends now."""
         self.asked += 1
         end = self.now()
@@ -66,7 +68,7 @@ class TruthService:
             "service": "Shazam",
         }
 
-    async def apple_length(self, apple_id: Any) -> float | None:  # noqa: ARG002
+    async def apple_length(self, apple_id: Any) -> float | None:
         """No catalogue: the truth carries the lengths."""
         return None
 
@@ -108,13 +110,11 @@ class ShazamReplayService:
         self.asked = 0
         self.hits = 0
 
-    async def recognize(self, wav: bytes, **extra: Any) -> dict[str, Any] | NoMatch:  # noqa: ARG002
+    async def recognize(self, wav: bytes, **extra: Any) -> dict[str, Any] | NoMatch:
         """Return the nearest cached sample's answer."""
         self.asked += 1
         end = self.now()
-        best = min(
-            self.samples, key=lambda s: abs((s[0] - end).total_seconds()), default=None
-        )
+        best = min(self.samples, key=lambda s: abs((s[0] - end).total_seconds()), default=None)
         if best is None or abs((best[0] - end).total_seconds()) > self.MAX_OFFSET_SECONDS:
             return NoMatch("no match")
         sample_end, answer = best

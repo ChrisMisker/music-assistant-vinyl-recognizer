@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from ..collection import similar_title
 from ..fingerprints import DENSITY_DIVISOR, Fingerprints
 from ..recognition import hit_timecode
 from . import rules
@@ -43,7 +44,6 @@ from .evidence import (
     evidence_release,
     other_tracks,
 )
-from ..collection import similar_title
 from .names import describe, same_song
 from .passage import Passage
 from .play import ClosedPlay
@@ -428,9 +428,60 @@ class SegmentPart(Part):
         self.engine.start(self._check_length_end(passage, bytes(passage.pcm), passage.seconds))
         return True
 
-    async def _check_length_end(  # noqa: PLR0911 - one return per outcome
-        self, passage: Passage, pcm: bytes, window_end: float
+    def _still_plays(
+        self, passage: Passage, hit: dict[str, Any], old_metadata: dict[str, Any]
     ) -> None:
+        """Handle a length check that heard the same song again."""
+        passage.next_heard = None
+        if passage.length_unknown:
+            self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
+            self.logger.info(
+                "%s still plays (no length known): asking again in %.0fs (passage %s)",
+                describe(old_metadata),
+                rules.LENGTH_CHECK_AGAIN_SECONDS,
+                passage.short_id,
+            )
+            return
+        timecode = hit_timecode(hit)
+        start = passage.song_start_at
+        end = passage.track_end_at
+        known_end = (end or 0.0) - rules.LENGTH_CHECK_AGAIN_SECONDS
+        if (
+            timecode is not None
+            and start is not None
+            and end is not None
+            and start + timecode * self.speed.passage_factor(passage) <= known_end + 3
+        ):
+            # the sample still held this song's own last seconds (a gapless crossfade)
+            self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_TAIL_SECONDS)
+            self.logger.info(
+                "%s heard at %.0fs, within its length: its tail; asking again in %.0fs "
+                "(passage %s)",
+                describe(old_metadata),
+                timecode,
+                rules.LENGTH_CHECK_TAIL_SECONDS,
+                passage.short_id,
+            )
+            return
+        self.logger.info(
+            "%s still plays: its catalogue length was another edit's; no boundary there "
+            "(passage %s)",
+            describe(old_metadata),
+            passage.short_id,
+        )
+        self.memory.learn_on(passage)  # learn the rest of the longer edit
+        if self.record.check_predictions:
+            # a free service: its length is unusable now, so ask on as for a song with no
+            # length (Moody Blues Tuesday Afternoon 2026-12-27 named 16 min through the side)
+            self.timeline.length_now_unknown(passage)
+            return
+        # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
+        # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
+        passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
+        self.timeline.forget_end(passage)
+        return
+
+    async def _check_length_end(self, passage: Passage, pcm: bytes, window_end: float) -> None:
         """Ask the service whether the song past its known length has ended."""
         old_id, old_metadata = passage.track_id, passage.metadata
         if old_id is None or old_metadata is None:
@@ -458,53 +509,7 @@ class SegmentPart(Part):
         ):
             # the same title under another credit is this song, not the next (Ertha/Eartha Kitt,
             # Nat King Cole / Trio, a karaoke edit of it: measured 2026-12-26)
-            passage.next_heard = None
-            if passage.length_unknown:
-                self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_AGAIN_SECONDS)
-                self.logger.info(
-                    "%s still plays (no length known): asking again in %.0fs (passage %s)",
-                    describe(old_metadata),
-                    rules.LENGTH_CHECK_AGAIN_SECONDS,
-                    passage.short_id,
-                )
-                return
-            timecode = hit_timecode(hit)
-            start = passage.song_start_at
-            end = passage.track_end_at
-            known_end = (end or 0.0) - rules.LENGTH_CHECK_AGAIN_SECONDS
-            if (
-                timecode is not None
-                and start is not None
-                and end is not None
-                and start + timecode * self.speed.passage_factor(passage) <= known_end + 3
-            ):
-                # the sample still held this song's own last seconds (a gapless crossfade)
-                self.timeline.check_end_again_in(passage, rules.LENGTH_CHECK_TAIL_SECONDS)
-                self.logger.info(
-                    "%s heard at %.0fs, within its length: its tail; asking again in %.0fs "
-                    "(passage %s)",
-                    describe(old_metadata),
-                    timecode,
-                    rules.LENGTH_CHECK_TAIL_SECONDS,
-                    passage.short_id,
-                )
-                return
-            self.logger.info(
-                "%s still plays: its catalogue length was another edit's; no boundary there "
-                "(passage %s)",
-                describe(old_metadata),
-                passage.short_id,
-            )
-            self.memory.learn_on(passage)  # learn the rest of the longer edit
-            if self.record.check_predictions:
-                # a free service: its length is unusable now, so ask on as for a song with no
-                # length (Moody Blues Tuesday Afternoon 2026-12-27 named 16 min through the side)
-                self.timeline.length_now_unknown(passage)
-                return
-            # the service confirmed the song: a longer edit; no end guard and no more checks (AudD
-            # is spared: asking every 30 s cost Sheet Music 2026-12-05 three calls)
-            passage.length_checks = rules.LENGTH_CHECK_ATTEMPTS
-            self.timeline.forget_end(passage)
+            self._still_plays(passage, hit, old_metadata)
             return
         timecode = hit_timecode(hit)
         new_start = self.timeline.start_from_timecode(passage, window_end, timecode)

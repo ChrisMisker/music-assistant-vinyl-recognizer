@@ -169,8 +169,8 @@ lists:
 - **Played:** while a record that is not among yours is guessed, it is shown at the top (keep it with *Save as my
   record* or *Add to Discogs…*). Below: every track played on your inputs, with when, which record and side (with Discogs),
   and how it was recognized (locally, Shazam, AudD, or as the next track on the record).
-  Stretches of music that were not recognized are listed too. Show *All* (the last year), *Today*, *This week* or
-  *This month*, with the number of plays in it. *Details* shows more: after how many
+  Stretches of music that were not recognized are listed too. Show *All* (the last year), *Today*, *Last 7 days* or
+  *Last 30 days*, with the number of plays in it. *Details* shows more: after how many
   seconds, how many requests, what was learned.
 - **Learned tracks:** everything the provider has learned, grouped by record (click a record to unfold it; or show
   all tracks), with how often each was played in the last year and how much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps

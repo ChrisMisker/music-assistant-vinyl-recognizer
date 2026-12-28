@@ -455,16 +455,17 @@ const REFRESH_MS = 10000;
 let historyKey = "";
 let historyExtended = false;  // earlier plays were loaded: keep the list, update "playing now" only
 let nowBox = null;
-// the period shown on Played (discussion #4): its start in the browser's local time, weeks from Monday
+// the period shown on Played (discussion #4): today from midnight in the browser's local time,
+// else the last 7 or 30 days up to now (user 2026-12-28: not the calendar week or month)
 let period = "all";
-const PERIODS = [["all", "All"], ["day", "Today"], ["week", "This week"], ["month", "This month"]];
+const PERIODS = [["all", "All"], ["day", "Today"], ["week", "Last 7 days"], ["month", "Last 30 days"]];
 
 function periodStart() {
   const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  if (period === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-  else if (period === "month") start.setDate(1);
-  else if (period !== "day") return null;
+  if (period === "week") start.setDate(start.getDate() - 7);
+  else if (period === "month") start.setDate(start.getDate() - 30);
+  else if (period === "day") start.setHours(0, 0, 0, 0);
+  else return null;
   return start.getTime() / 1000;
 }
 
@@ -478,7 +479,7 @@ function historyUrl(before) {
 
 function periodCount(data) {
   const plays = data.count === 1 ? "1 play" : `${data.count} plays`;
-  const when = { day: "today", week: "this week", month: "this month" }[period];
+  const when = { day: "today", week: "in the last 7 days", month: "in the last 30 days" }[period];
   // older plays are deleted, so "all" is the last year
   return when ? `${plays} ${when}` : `${plays} in the last year`;
 }

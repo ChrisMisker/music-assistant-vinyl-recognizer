@@ -21,6 +21,7 @@ from vinyl_recognizer.engine import (
     GapEvent,
     GapSettings,
     MatchConfirmer,
+    Passage,
     TimelineEvidence,
     rules,
 )
@@ -1028,6 +1029,49 @@ async def test_a_long_song_without_length_learns_on_while_it_is_asked_about(
     assert seconds[-1] >= 280
     # no holes around the moments it asked: every 6 s window is learned
     assert all(b - a <= 6 for a, b in itertools.pairwise(seconds))
+
+
+async def test_a_free_service_asks_on_when_the_catalogue_length_proves_another_edits(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Moody Blues Tuesday Afternoon (2026-12-27): the name stayed 16 min through the side."""
+    caplog.set_level(logging.INFO)
+    h = make_harness(check_predictions=True, audd_known={1, 2}, durations={1: 40, 2: 200})
+    await h.play(1, 130)  # the record's edit is much longer than the catalogue's
+    await h.play(2, 90)  # the next song without a gap
+    assert messages(caplog, "still plays: its catalogue length was another edit's")
+    # asked on as a song with no length, so the next song ends it
+    assert messages(caplog, "still plays (no length known)")
+    assert [m["title"] for m in h.published][-1] == "Song 2"
+
+
+async def test_the_same_title_under_another_credit_is_the_same_song(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Eartha Kitt / Ertha Kitt (2026-12-26): another credit of the same song is no next track."""
+    caplog.set_level(logging.INFO)
+    other_credit = metadata_for(1) | {"artist": "Another Credit"}
+    h = make_harness(check_predictions=True, audd_known={1})  # no length anywhere: asked on
+    h.audd_script = [PLAYING, PLAYING, *[other_credit] * 30]
+    await h.play(1, 200)
+    assert len(messages(caplog, "still plays (no length known)")) >= 2
+    assert messages(caplog, "Track boundary (no gap)") == []
+    assert {m["title"] for m in h.published} == {"Song 1"}
+
+
+async def test_a_service_start_inside_the_quiet_intro_is_trusted(make_harness: Any) -> None:
+    h = make_harness()
+    timeline = h.engine.timeline
+    quiet = Passage(window_bytes=2400, after_gap=True, intro_seconds=10.0)
+    # the sample ends 24 s into the passage, 50 s into the song: it began 26 s before the passage
+    start, exact = timeline.audd_song_start(quiet, None, metadata_for(1), 24.0, 50.0)
+    assert (round(start or 0), exact) == (-26, True)
+    plain = Passage(window_bytes=2400, after_gap=True)
+    start, exact = timeline.audd_song_start(plain, None, metadata_for(1), 24.0, 50.0)
+    assert exact is False  # no quiet audio before it: another edit's timecode
+    far = Passage(window_bytes=2400, after_gap=True, intro_seconds=10.0)
+    start, exact = timeline.audd_song_start(far, None, metadata_for(1), 24.0, 90.0)
+    assert exact is False  # 66 s before the passage: more than the quiet intro explains
 
 
 async def test_early_windows_from_before_the_song_are_not_learned(

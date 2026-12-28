@@ -188,11 +188,14 @@ async def test_a_track_on_none_of_the_records_searches_again() -> None:
     clock.now += GUESS_MIN_SEARCH_INTERVAL_SECONDS
     guesser.heard_track("Artist 7", "Song 7")
     await _settle(guesser)
-    # no record has song 7 after song 2: the titles are searched with the artist as well
+    # no record has song 7 after song 2: the titles are searched with the artist as well, then
+    # the newest titles alone (song 1 may be another record's)
     assert client.queries == [
         "Song 1 Song 2",
         "Song 1 Song 2 Song 7",
         "Song 1 Song 2 Song 7 [artist=Artist 7]",
+        "Song 2 Song 7",
+        "Song 2 Song 7 [artist=Artist 7]",
     ]
     assert guesser.lookup("Artist 7", "Song 7") == []
 
@@ -465,3 +468,42 @@ async def test_titles_that_find_no_record_in_order_are_searched_with_the_artist(
     client = FakeDiscogs([THE_GUESS])
     await DiscogsFinder(client).find([("Artist 1", "Song 1"), ("Artist 2", "Song 2")])  # type: ignore[arg-type]
     assert client.queries == ["Song 1 Song 2"]
+
+
+BOX = _release(400, "The Box", {"A": [(1, 60.0), (2, 40.0), (3, 30.0)], "B": [(8, 50.0)]})
+
+
+async def test_the_newest_titles_find_the_record_after_a_record_change() -> None:
+    clock = Clock()
+    client = FakeDiscogs([THE_GUESS])
+    guesser, ready = _guesser(client, clock)
+    guesser.heard_track("Artist 8", "Song 8")  # the last track of the record before
+    guesser.heard_track("Artist 1", "Song 1")
+    await _settle(guesser)
+    clock.now += GUESS_MIN_SEARCH_INTERVAL_SECONDS
+    guesser.heard_track("Artist 2", "Song 2")
+    await _settle(guesser)
+    assert client.queries[-1] == "Song 1 Song 2"  # all three found nothing; the newest two did
+    assert [(t.release_title, t.position) for t in guesser.lookup("Artist 2", "Song 2")] == [
+        ("The Guess", "A2")
+    ]
+    assert ready
+
+
+async def test_agreed_only_when_every_guessed_record_has_the_track_next() -> None:
+    client = FakeDiscogs([THE_GUESS, BOX])
+    guesser, _ = _guesser(client)
+    guesser.heard_track("Artist 1", "Song 1")
+    guesser.heard_track("Artist 2", "Song 2")
+    await _settle(guesser)
+    following = [guesser.following(t) for t in guesser.lookup("Artist 2", "Song 2")]
+    assert {t.title for t in following if t is not None} == {"Song 3"}
+    assert all(guesser.agreed(t) for t in following if t is not None)
+
+    client = FakeDiscogs([THE_GUESS, OTHER])
+    guesser, _ = _guesser(client)
+    guesser.heard_track("Artist 1", "Song 1")
+    guesser.heard_track("Artist 2", "Song 2")
+    await _settle(guesser)
+    following = [guesser.following(t) for t in guesser.lookup("Artist 2", "Song 2")]
+    assert not any(guesser.agreed(t) for t in following if t is not None)  # Song 3 vs Song 9
