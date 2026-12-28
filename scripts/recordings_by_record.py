@@ -96,8 +96,13 @@ def _place(folder: Folder, store: CollectionStore) -> None:
 def main() -> None:
     """Write the overview and print the newest recording per record."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    newest_db = max(ROOT.glob("2026*/fingerprints.sqlite3"), default=None)
-    parser.add_argument("--db", type=Path, default=newest_db, help="a database with the collection")
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=Path(_measure_env()["MEASURE_COLLECTION"]),
+        help="a database with the collection and its tracklists (default: measure.sh's; since "
+        "0.2.6 a fresh copy holds only the tracklists read so far)",
+    )
     parser.add_argument("--recent", default="2026-12-10", help="older recordings count as old")
     parser.add_argument("--out", type=Path, default=ROOT / "regression" / "recordings-by-record.md")
     args = parser.parse_args()
@@ -148,13 +153,14 @@ def main() -> None:
     print(f"\n{len(rows)} records; written to {args.out} and {latest.name}")
 
 
+def _measure_env() -> dict[str, str]:
+    lines = (ROOT.parent / ".measure.env").read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line)
+
+
 def _problem_cases(folders: dict[str, Folder]) -> list[str]:
     """Return the overview of the measure.sh case sets: the recordings of known problems."""
-    env = dict(
-        line.split("=", 1)
-        for line in (ROOT.parent / ".measure.env").read_text().splitlines()
-        if "=" in line
-    )
+    env = _measure_env()
     cards = Path(env["MEASURE_LIBRARY_CASES"]).with_name("RULE-CARDS.md")
     rules: dict[str, list[str]] = defaultdict(list)
     for row in cards.read_text().splitlines() if cards.exists() else []:
