@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vinyl_recognizer.collection import CollectionStore
+from vinyl_recognizer.collection import CollectionStore, CollectionTrack
 from vinyl_recognizer.database import FingerprintDatabase
 
 ROOT = Path(__file__).resolve().parent.parent / "debug-recordings"
@@ -73,6 +73,15 @@ def _read(folder: Path) -> Folder:
     return found
 
 
+def _release(track: CollectionTrack) -> str:
+    return f"{track.release_artist} - {track.release_title}"
+
+
+def _found(store: CollectionStore, name: str) -> list[CollectionTrack]:
+    artist, _, title = name.partition(" - ")
+    return store.find_tracks(artist, title)
+
+
 def _place(folder: Folder, store: CollectionStore) -> None:
     per_release: dict[str, set[str]] = defaultdict(set)
     hits: Counter[str] = Counter()
@@ -85,6 +94,17 @@ def _place(folder: Folder, store: CollectionStore) -> None:
             hits[record] += 1
             per_release[record].add(re.sub(r"\d.*", "", track.position) or "?")
     own = {r: per_release[r] for r, n in hits.items() if n >= 2 or len(hits) == 1}
+    # a record whose heard tracks another record with more of them holds too is not this one
+    # (Faith's Father Figure and One More Try on a side of Live In Paris)
+    tracks = {
+        r: {n for n in folder.titles if any(_release(t) == r for t in _found(store, n))}
+        for r in own
+    }
+    own = {
+        r: sides
+        for r, sides in own.items()
+        if not any(o != r and tracks[r] < tracks[o] for o in own)
+    }
     if own:
         folder.records = own  # the user's records beat a guess
     elif not folder.records and artists:
