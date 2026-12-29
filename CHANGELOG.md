@@ -46,6 +46,10 @@ and runs lighter on small hardware.
   instrumental opening and closing a soundtrack) is placed by the order you play the record in, or as the first
   track of a side when the side just started: it used to show its first place and stay off the record on *Played*.
   And a title with words joined or split ("Wipe Out" from the service, "Wipeout" on your record) is the same song.
+- **A band named after its leader.** Shazam's "Nat King Cole" now finds "The Nat King Cole Trio" on your record,
+  and "Love Unlimited Orchestra" finds "Love Unlimited": a needle dropped in the middle of such a side used to put
+  the track on no record of yours (or on a guessed record you do not have). "... And His Orchestra" no longer counts
+  as an act of its own, so two different bandleaders' orchestras are not taken for one act.
 - **Your play history helps without Discogs.** When no record is found for the tracks playing, the order you played
   those tracks in before predicts the next one, just like a record's tracklist. It uses your own play history only:
   nothing is sent.
