@@ -42,6 +42,10 @@ and runs lighter on small hardware.
   next track of your record, one answer is enough (it took two, about a minute later). The same title under another
   credit (a duet, a karaoke edit) counts as the same song. While every guessed record expects the same next track, one
   stray answer against it waits for a second. A song that starts in the quiet before the music gets its real start.
+- **A song twice on one record, and other word breaks.** A song that a record holds twice (a reprise, the same
+  instrumental opening and closing a soundtrack) is placed by the order you play the record in, or as the first
+  track of a side when the side just started: it used to show its first place and stay off the record on *Played*.
+  And a title with words joined or split ("Wipe Out" from the service, "Wipeout" on your record) is the same song.
 - **Your play history helps without Discogs.** When no record is found for the tracks playing, the order you played
   those tracks in before predicts the next one, just like a record's tracklist. It uses your own play history only:
   nothing is sent.
