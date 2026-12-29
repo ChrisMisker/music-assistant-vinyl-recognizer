@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
-from vinyl_recognizer.quiet_gc import FULL, LIGHT, QuietCollector, tracked_objects
+from vinyl_recognizer.quiet_gc import FULL, LIGHT, QuietCollector
 
 FULL_SILENCE = 12.0  # the provider passes the engine's WITHDRAW_AFTER_SILENCE_SECONDS
 
@@ -129,15 +130,6 @@ def test_the_last_session_ending_during_a_light_collection_thaws_the_heap() -> N
     assert gc.get_freeze_count() == 0  # not left frozen without a session
 
 
-def test_tracked_objects_counts_the_process_heap() -> None:
-    gc.collect()  # garbage from earlier tests would vanish in between
-    before = tracked_objects()
-    keep = [[i] for i in range(5000)]  # lists are tracked
-    gc.collect()
-    assert tracked_objects() >= before + 5000
-    assert keep
-
-
 def test_the_engine_decides_how_long_the_silence_must_be_for_the_full_collection() -> None:
     collector = _holding()
     # after a side's last track: at once (3 s), instead of the light one
@@ -204,3 +196,10 @@ def test_a_new_session_recounts_and_a_full_walk_starts_again() -> None:
     collector.collected()
     assert _counts(collector) == (None, 0)  # counted again at the next light collection
     assert not collector.grown()
+
+
+def test_nothing_lists_the_whole_heap() -> None:
+    """Issue #5: gc.get_objects() over the whole heap stalled an HA Green 164-206 ms for a log line."""
+    package = Path(__file__).resolve().parents[1] / "vinyl_recognizer"
+    for source in package.rglob("*.py"):
+        assert "gc.get_objects()" not in source.read_text(encoding="utf-8"), source.name

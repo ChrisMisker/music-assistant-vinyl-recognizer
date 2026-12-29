@@ -36,7 +36,9 @@ since the last one: Python's own rule for its full collections (it skips them un
 objects grew by 25 %). Cyclic garbage among frozen objects stays frozen, so it counts in that growth:
 what waits is bounded as in Music Assistant without us. Each light collection counts the objects it
 is about to freeze (its survivors, a short list); the whole frozen heap is counted once per session
-and after a full walk.
+and after a full walk, by the next light collection. Nothing lists the whole heap just for a log line:
+listing all ~344k objects (gc.get_objects without a generation) stalled an HA Green 164-206 ms after each full walk (issue #5,
+2026-12-29); the debug line after a full walk says the frozen heap is counted next.
 Why: on the HA Blue the heap stayed flat (277.5k -> 280.2k tracked objects in 45 min), each full
 walk freed only ~300-6,000 objects, yet paused everything 0.3-0.4 s (~1 s on a Green), and Music
 Assistant's loop watchdog named Vinyl Recognizer for it (a provider holding the loop >= ~0.35 s).
@@ -164,15 +166,3 @@ class QuietCollector:
         # the survivors, frozen when this returns (a short list: only what is not frozen yet)
         self.frozen_since += sum(len(gc.get_objects(generation)) for generation in range(3))
         return found
-
-
-def tracked_objects() -> int:
-    """
-    Return how many objects the collector tracks in the whole process (blocking, ~1 list).
-
-    A full collection walks all of them: ~1 ms per 1,000 on the HA Blue (2026-12-04). Logged
-    at debug level after each full collection, to see whether Music Assistant's heap grows
-    during a session (the pause grew from 334 to 539 ms on 2026-12-04). Not after a light one:
-    listing ~344k objects stalled the loop ~194 ms on an HA Green (issue #5).
-    """
-    return len(gc.get_objects())

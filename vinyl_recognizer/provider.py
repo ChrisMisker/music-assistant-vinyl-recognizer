@@ -57,7 +57,7 @@ from .noise_floor import (
     save_noise_floor,
 )
 from .page import PageApi, PageResponse
-from .quiet_gc import FULL, LIGHT_SILENCE_SECONDS, Kind, QuietCollector, tracked_objects
+from .quiet_gc import FULL, LIGHT_SILENCE_SECONDS, Kind, QuietCollector
 from .recording import (
     FLUSH_SECONDS,
     MAX_RECORDING_SECONDS,
@@ -1119,28 +1119,26 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
 
     async def _collect_garbage(self, kind: Kind) -> None:
         started = time.monotonic()
-        tracked: int | None = None
         try:
             async with self._loopwatch.busy(f"gc {kind} in a silence"):
                 found = await asyncio.to_thread(self._quiet_gc.collect, kind)
             elapsed_ms = (time.monotonic() - started) * 1000
-            if not self.logger.isEnabledFor(logging.DEBUG):
-                return
-            if kind == FULL:  # listing every object stalls too (~194 ms on an HA Green)
-                async with self._loopwatch.busy("gc object count"):
-                    tracked = await asyncio.to_thread(tracked_objects)
         finally:
             self._quiet_gc.collected()
+        if not self.logger.isEnabledFor(logging.DEBUG):
+            return
+        # no listing of the whole heap for this line (gc.get_objects stalled an HA Green 164-206 ms
+        # after each full walk, issue #5): the next light collection counts the frozen heap anyway
         base, since = self._quiet_gc.frozen_base, self._quiet_gc.frozen_since
         self.logger.debug(
             "Collected garbage in a silence (%s): %d unreachable objects, %.0f ms%s",
             kind,
             found,
             elapsed_ms,
-            f", {tracked} objects tracked"
-            if tracked is not None
-            else f", frozen heap {base} +{since} (full walk at +25%)"
+            f", frozen heap {base} +{since} (full walk at +25%)"
             if base is not None
+            else ", frozen heap counted at the next light collection"
+            if kind == FULL
             else "",
         )
 
