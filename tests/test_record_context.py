@@ -253,12 +253,13 @@ async def test_a_quiet_intro_shown_early_then_plays_as_the_predicted_track(
 async def test_the_full_garbage_collection_waits_for_the_sides_end(make_harness: Any) -> None:
     # quiet_gc: a gap within a side may last 12-25 s; after the side's last track one is expected
     h = make_harness(audd_known={1, 3}, durations={1: 60.0, 3: 30.0}, records=FakeRecords(RECORD))
-    assert h.engine.full_collection_silence() == rules.WITHDRAW_AFTER_SILENCE_SECONDS  # no record
+    # without a record too: a needle move or a record change takes 10-30 s (issue #5)
+    assert h.engine.full_collection_silence() == rules.RECORD_SIDE_END_SILENCE_SECONDS  # no record
     await h.play(1, 60)
     await h.quiet(GAP)
     assert h.engine.full_collection_silence() == rules.RECORD_SIDE_END_SILENCE_SECONDS
     await h.quiet(SIDE_END)
-    assert h.engine.full_collection_silence() == rules.WITHDRAW_AFTER_SILENCE_SECONDS  # side ended
+    assert h.engine.full_collection_silence() == rules.RECORD_SIDE_END_SILENCE_SECONDS  # side ended
     await h.play(3, 30)  # side A's last track
     await h.quiet(GAP)
     assert h.engine.full_collection_silence() == rules.FULL_GC_AFTER_LAST_TRACK_SECONDS

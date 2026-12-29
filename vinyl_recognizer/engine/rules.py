@@ -222,8 +222,11 @@ RECORD_LAST_TRACK_SILENCE_SECONDS = 12.0
 # HA Green, quiet_gc.py). It waits for a silence that is expected to last (0.3, 2026-12-24: after
 # WITHDRAW_AFTER_SILENCE_SECONDS it fell into the soft intro of Dirty Old Town and onto the start
 # of From Both Sides Now, gaps of 12-25 s within a side): this much silence after the side's last
-# track (as the record says); RECORD_SIDE_END_SILENCE_SECONDS while a record plays and its side has
-# not ended; WITHDRAW_AFTER_SILENCE_SECONDS without a record (Record.full_collection_silence). Since
+# track (as the record says); else RECORD_SIDE_END_SILENCE_SECONDS, with or without a record
+# (Record.full_collection_silence). Without a record it was WITHDRAW_AFTER_SILENCE_SECONDS (12 s, the
+# withdraw time reused in 0.2.5) until 2026-12-29: issue #5 had two ~1 s full walks 3-4 s before the
+# music resumed (a needle move, a record change), and in 826 resumed silences of 256 sessions
+# (2026-12-10..28) a walk at 12 s had the music back within 3 s 51 times, at 30 s 4 times. Since
 # 2026-12-25 it also waits until the frozen heap grew by a quarter (quiet_gc.FULL_AFTER_GROWTH)
 FULL_GC_AFTER_LAST_TRACK_SECONDS = 3.0
 # A predicted passage is not identified: local lookups go on (a local hit on another track wins),

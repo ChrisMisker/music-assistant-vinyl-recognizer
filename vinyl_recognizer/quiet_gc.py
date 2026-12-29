@@ -27,7 +27,8 @@ than the players' ~1 s buffer, and a vinyl gap of 3-5 s let it run into the next
 - FULL, thawed, only in a long silence and at most once per MIN_INTERVAL_SECONDS: frees the cyclic
   garbage among frozen objects too (on the Green ~300-1,000 objects per collection). How long the
   silence must be, the engine says (0.3, RecognitionEngine.full_collection_silence): 3 s after a
-  side's last track, the side's end (30 s) while a record plays, else the withdraw time (12 s). At the end of
+  side's last track, else the side's end (30 s), with or without a record (12 s without one until
+  2026-12-29: issue #5, a needle move or record change takes 10-30 s). At the end of
   a session only when it ended in such a silence: a player switch or a reconnect ends a session in
   the middle of the music, and the next one starts seconds later (0.3 session, 2026-12-24).
 

@@ -68,8 +68,11 @@ and runs lighter on small hardware.
   an HA Green, now about a millisecond. Comparing names against a record's tracklist moved off Music Assistant's
   event loop. The full memory clean-up, which stops all of Music Assistant for a moment (about 0.3 s on an HA Blue,
   up to 1 s on an HA Green), now runs only when Python itself would: once memory has grown by a quarter, and then
-  only after a side has really ended. Memory hardly grows while records play, so during a listening session it
-  practically no longer runs; when the analysis ends, Python's own clean-up takes over again.
+  only in a silence of at least 30 seconds or after a side has really ended (it waited 12 seconds without a record:
+  long enough for a needle move or a record change to bring the music back during it). Memory hardly grows while
+  records play, so during a listening session it practically no longer runs; when the analysis ends, Python's own
+  clean-up takes over again. With debug logging on, the provider no longer counts every object in memory after that
+  clean-up just for a log line (another 0.2 s pause on an HA Green).
   The collection's index is now built when the provider loads (not at the first track on none of your records, in
   the middle of a song), and a Discogs re-read that changes nothing keeps it. Thanks to @rywill1322 for tracking
   these pauses down in the logs (#5).

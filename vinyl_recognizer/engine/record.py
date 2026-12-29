@@ -204,15 +204,13 @@ class RecordPart(Part):
         """
         Return how long the current silence must last for a full garbage collection (quiet_gc.py).
 
-        Short after the side's last track (the side has ended), the side's end while a record plays
-        (a gap of 12-25 s within a side would get the pause at the next track's start), the
-        withdraw time without a record.
+        Short after the side's last track (the side has ended), else the side's end, with or
+        without a record: a gap of 12-25 s within a side, a needle move or a record change would
+        get the pause at the next track's start (issue #5, 2026-12-29: 12 s without a record).
         """
         if self.side_end_epoch == self.record_epoch and self.engine.passage is None:
             return rules.FULL_GC_AFTER_LAST_TRACK_SECONDS
-        if self.previous_record_tracks or self.next_prediction is not None:
-            return rules.RECORD_SIDE_END_SILENCE_SECONDS
-        return rules.WITHDRAW_AFTER_SILENCE_SECONDS
+        return rules.RECORD_SIDE_END_SILENCE_SECONDS
 
     def show_waiting_prediction(self) -> bool:
         """
