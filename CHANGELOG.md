@@ -12,7 +12,10 @@ and runs lighter on small hardware.
   a song that is not on the side playing, the predicted track stays until a second answer agrees. A needle drop or
   another record is still recognized: it only takes one more answer. An answer that names a song at a point past its
   length on your record (and past the service's own edit of it) is not taken either: it is asked again. A doubted
-  name is still learned when the next song on your record follows it, also without a silence in between.
+  name is still learned when the next song on your record follows it, also without a silence in between. An answer
+  that names another song of the side playing waits too when your own fingerprints know that song well but heard
+  none of it in this one: the predicted track stays and the service is asked again. And when one song runs into the
+  next, a first answer that still hears the last seconds of the song before no longer brings that song back.
 - **Quiet endings and intros stay with their song.** An ambient tail or a long fade-out no longer makes a second
   entry on *Played*, and a "hidden track" after a silence on the same track no longer renames the song before it.
   During a long quiet intro, Music Assistant now shows the next track of the record instead of switching back to
@@ -35,7 +38,8 @@ and runs lighter on small hardware.
   records*, including the tracks that played before the record was found. When the guess finds nothing after a record change, it searches again with the newest titles only, so
   the new record is found one track sooner.
 - **Fewer wrong names on long and live records.** When a catalogue length turns out to be another edit's, Shazam
-  keeps being asked whether the song still plays, so the next song takes over in time. The same title under another
+  keeps being asked whether the song still plays, so the next song takes over in time; when that answer names the
+  next track of your record, one answer is enough (it took two, about a minute later). The same title under another
   credit (a duet, a karaoke edit) counts as the same song. While every guessed record expects the same next track, one
   stray answer against it waits for a second. A song that starts in the quiet before the music gets its real start.
 - **Your play history helps without Discogs.** When no record is found for the tracks playing, the order you played
@@ -95,7 +99,9 @@ and runs lighter on small hardware.
   records from Discogs (at most 10 at a time, like *Played*); saving an older guess reads it again from Discogs or
   MusicBrainz. Stored: for a play on a guessed record, that record's web page and artist (in the play's details).
   Each play also stores whether it was cut short (in the play's details). The log has a few new lines (an answer
-  held or asked again, the record of the previous session in context).
+  held or asked again, the record of the previous session in context). An answer your own fingerprints contradict
+  costs one more request; one check that names the record's next track saves one: in our tests about 1 % fewer
+  Shazam requests overall.
 
 ## 0.2.6 (2026-12-25)
 

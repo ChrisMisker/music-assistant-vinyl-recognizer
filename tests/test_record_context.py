@@ -1452,3 +1452,64 @@ async def test_a_doubted_name_is_confirmed_by_the_next_track_without_a_gap(
     assert h.engine.passage.metadata["title"] == "Song 2"
     assert any(p == first.id for _, p in h.references())
     assert any("is confirmed by the record's order" in m for m in _messages(caplog))
+
+
+async def test_an_answer_the_stored_plays_never_heard_does_not_replace_the_prediction(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Bee Gees D5 2026-12-26: Shazam named D3 (learned minutes before) three times; the lookups of
+    # this passage found D3 0 times: the predicted D5 stays shown
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 3},
+        durations={1: 60.0, 3: 30.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.audd_script = [metadata_for(1)] * 4  # another track of the side, learned, never heard here
+    await h.play(2, 40)
+    assert any("LOCAL EVIDENCE" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["title"] == "Song 2"
+    assert h.engine.passage is not None
+    assert h.engine.passage.prediction is not None
+
+
+async def test_a_length_check_naming_the_records_next_track_once_ends_the_song(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Live In Paris side A: a length check that names the record's next track once is enough (a
+    # second agreeing answer came a minute later, the next song's start learned under the old name)
+    caplog.set_level(logging.INFO)
+    no_length = [SIDE_A[0], replace(SIDE_A[1], duration_seconds=None), SIDE_A[2]]
+    h = make_harness(records=FakeRecords(no_length), check_predictions=True)
+    following = {**metadata_for(3), "audd_timecode": "00:10"}  # A3 follows A2 on the record
+    named = {**metadata_for(2), "audd_timecode": "00:24"}
+    h.audd_script = [named, {**named, "audd_timecode": "00:54"}, following, *[None] * 10]
+    await h.play(2, 95)
+    await h.play(3, 60)
+    assert any("No length known for Artist 2 - Song 2" in r.getMessage() for r in caplog.records)
+    assert any("one answer is enough" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["title"] == "Song 3"
+
+
+async def test_a_prediction_check_hearing_the_previous_songs_tail_keeps_the_prediction(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Live In Paris B4 2026-12-23: after the soft boundary the first sample held Lady Marmalade's
+    # last seconds, at its length on the record; it re-opened that song for a minute
+    caplog.set_level(logging.INFO)
+    h = make_harness(
+        audd_known={1, 2},
+        durations={1: 60.0, 2: 40.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 30)
+    tail = {**metadata_for(1), "audd_timecode": "01:00"}  # 60 s: A1's length on the record
+    h.audd_script = [PLAYING, tail, PLAYING, PLAYING]  # the title check of A1, then A2's check
+    await h.play(1, 30, start=30)
+    await h.play(2, 40)  # no gap: a soft boundary at A1's end
+    assert any("previous song's last seconds" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["title"] == "Song 2"
