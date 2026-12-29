@@ -768,6 +768,42 @@ class FingerprintDatabase:
                     )
         return dict(Counter(bucket for buckets in plays.values() for bucket in buckets))
 
+    def plays_from_start(self, metadata: dict[str, Any], seconds: float) -> tuple[int, int] | None:
+        """
+        Return (track id, plays) for a known song: how many learned plays hold its first seconds.
+
+        Read only: None for a song that is not stored (by its key or an alias). A play counts when
+        one of its windows starts within seconds of its song start (the stored one, else the start
+        of its passage: a play after a gap starts with the song).
+        """
+        key = track_key(metadata)
+        with self._transaction() as db:
+            row = (
+                db.execute(
+                    "SELECT id, metadata_json FROM tracks WHERE track_key=?", (key,)
+                ).fetchone()
+                or db.execute(
+                    "SELECT id, metadata_json FROM tracks WHERE EXISTS (SELECT 1 FROM "
+                    "json_each(tracks.metadata_json, ?) WHERE value=?) ORDER BY id",
+                    (f"$.{ALIASES}", key),
+                ).fetchone()
+            )
+            if row is None:
+                return None
+            starts = dict(json.loads(str(row[1])).get(SONG_STARTS) or {})
+            plays = set()
+            for passage_id, offset in db.execute(
+                "SELECT passage_id, passage_offset_seconds FROM reference_windows WHERE track_id=?",
+                (row[0],),
+            ):
+                start = starts.get(passage_id)
+                begin = 0.0
+                if isinstance(start, int | float) and not isinstance(start, bool):
+                    begin = float(start)
+                if 0.0 <= float(offset) - begin <= seconds:
+                    plays.add(passage_id)
+        return int(row[0]), len(plays)
+
     def _update_metadata(self, track_id: int, change: Callable[[dict[str, Any]], Any]) -> Any:
         """Apply change(metadata) to a track's metadata JSON in one transaction; return its result."""
         with self._transaction() as db:

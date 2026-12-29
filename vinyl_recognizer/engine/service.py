@@ -77,10 +77,16 @@ class ServicePart(Part):
             return f"error backoff ({self.audd_backoff_seconds}s)"
         if (
             self.last_audd_at is not None
-            and self.engine.stream_seconds - self.last_audd_at < rules.AUDD_MIN_INTERVAL_SECONDS
+            and self.engine.stream_seconds - self.last_audd_at < self._min_interval()
         ):
             return "stream-wide minimum interval"
         return None
+
+    def _min_interval(self) -> float:
+        """Return the stream-wide seconds between two requests (a free service: its own)."""
+        if self.engine.record.check_predictions:
+            return float(rules.FREE_SERVICE_MIN_INTERVAL_SECONDS)
+        return float(rules.AUDD_MIN_INTERVAL_SECONDS)
 
     async def try_audd(
         self,

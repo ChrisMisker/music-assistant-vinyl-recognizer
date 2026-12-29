@@ -290,6 +290,8 @@ AUDD_MAX_ATTEMPTS_PER_PASSAGE = 20
 AUDD_THOROUGH_MAX_ATTEMPTS = 40
 # Stream-wide: never two AudD calls closer than this, whatever the passages do.
 AUDD_MIN_INTERVAL_SECONDS = 30
+# a free service (Shazam): the same until measured lower (2026-12-29 experiment: 8)
+FREE_SERVICE_MIN_INTERVAL_SECONDS = 30
 # Speed correction per attempt (2026-11-20, Barry White singles in the AudD dashboard): AudD holds
 # several uploads of one recording, mastered ~1-2 % apart in speed, and accepts a sample only within
 # ~±0.5-1 % of the one it matches, so no single correction finds them all. Retries therefore go
@@ -484,3 +486,17 @@ QUIET_START_LOG_DB = 3.0
 # this many recent ones, started at most this long before (the guess's own sequence gap).
 PLACE_EARLIER_PLAYS = 6
 PLACE_EARLIER_WITHIN_SECONDS = 20 * 60.0
+
+# -- doubting a service answer with a prediction (2026-12-29, measured before building) --
+# The prediction check heard the song the soft boundary just closed, at a timecode within this many
+# seconds of its length on the record: the sample held that song's last seconds, not this passage's
+# song (Live In Paris B4 2026-12-23: Lady Marmalade at 356 s of its 356 s, its 402 s edit's length
+# let it re-open for 63 s over Careless Whisper). Kept: the prediction; asked again.
+PREVIOUS_TAIL_SECONDS = 10.0
+# A known song whose learned plays hold its first UNHEARD_START_SECONDS, which this passage's
+# lookups (at least UNHEARD_MIN_LOOKUPS from its start, after a gap) gave at most
+# UNHEARD_MAX_VOTES, is not what plays: a service answer naming it against a prediction is not
+# taken (Bee Gees D5 2026-12-26: Shazam named D3, learned 3 min before, 3 times; 0 votes).
+UNHEARD_START_SECONDS = 20.0
+UNHEARD_MIN_LOOKUPS = 3
+UNHEARD_MAX_VOTES = 1

@@ -341,11 +341,90 @@ class SongPart(Part):
                 passage.short_id,
             )
             return False
+        if await self._tail_of_previous(passage, hit) or await self._unheard_locally(passage, hit):
+            return True  # not even a second such answer is taken: asked again
         if await self.record.contradicts(passage, hit):
             if self.is_current(passage):
                 passage.contradiction = hit
             return True
         return passage.prediction is None and await self._past_record_length(passage, hit)
+
+    async def _tail_of_previous(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """
+        Return True (and say so) when a prediction check heard the previous song's last seconds.
+
+        After a soft boundary the first sample can still hold the song before it: an answer
+        naming that song at a timecode within PREVIOUS_TAIL_SECONDS of its length on the user's
+        records (Discogs is the truth; a longer edit of the service does not count) ends there,
+        so it is not what this passage plays. The prediction stays; the service is asked again.
+        """
+        follows, timecode = passage.follows, hit_timecode(hit)
+        if passage.prediction is None or follows is None or timecode is None:
+            return False
+        previous = await self.run_blocking(self.db.track_metadata, follows.track_id)
+        if previous is None or not same_song(hit, previous):
+            return False
+        length = await self.record.length_on_records(hit)
+        if length is None or not self.is_current(passage):
+            return False
+        position = timecode * self.speed.passage_factor(passage)
+        if position < length - rules.PREVIOUS_TAIL_SECONDS:
+            return False
+        self.logger.info(
+            "%s names %s at %.0fs of its %.0fs on your records: the previous song's last "
+            "seconds; keeping the predicted %s %s, asking again (passage %s)",
+            self.service.service_name,
+            describe(hit),
+            position,
+            length,
+            passage.prediction.position,
+            passage.prediction.title,
+            passage.short_id,
+        )
+        return True
+
+    async def _unheard_locally(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """
+        Return True (and say so) when the stored plays say a service answer against a prediction is wrong.
+
+        The answer names a known song whose learned plays hold its start, yet this passage's
+        lookups from its start (after a gap) found it no more than UNHEARD_MAX_VOTES times: a
+        replay of a learned song is heard within a few seconds. With the record predicting
+        another track, the answer is not taken (a service's mislabelled entry: Bee Gees D5
+        2026-12-26); the prediction stays and the service is asked again.
+        """
+        predicted = passage.prediction
+        if (
+            predicted is None
+            or not passage.after_gap
+            or passage.evidence.lookups < rules.UNHEARD_MIN_LOOKUPS
+            or same_song(hit, {"artist": predicted.artist, "title": predicted.title})
+        ):
+            return False
+        known = await self.run_blocking(
+            self.db.plays_from_start, hit, float(rules.UNHEARD_START_SECONDS)
+        )
+        if known is None or known[1] == 0 or not self.is_current(passage):
+            return False
+        track_id, plays = known
+        best = await self.run_blocking(evidence_best, passage.evidence, track_id, 0, None)
+        votes = best.votes if best is not None else 0
+        if votes > rules.UNHEARD_MAX_VOTES or not self.is_current(passage):
+            return False
+        self.logger.info(
+            "LOCAL EVIDENCE: %s names %s, but %d lookups of this passage found it %d times "
+            "(%d learned plays hold its start): keeping the predicted %s %s, asking again "
+            "(passage %s)",
+            self.service.service_name,
+            describe(hit),
+            passage.evidence.lookups,
+            votes,
+            plays,
+            predicted.position,
+            predicted.title,
+            passage.short_id,
+        )
+        return True
 
     async def _past_record_length(self, passage: Passage, hit: dict[str, Any]) -> bool:
         """Return True (and say so) when an answer's timecode lies past its length on the records."""

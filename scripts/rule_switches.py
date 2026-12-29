@@ -54,6 +54,21 @@ SWITCHES: dict[str, tuple[str, Any, str]] = {
         False,
         "send a sample with stream holes",
     ),
+    "previous-tail": (
+        "SongPart._tail_of_previous",
+        False,
+        "a prediction check that hears the previous song's last seconds names the passage",
+    ),
+    "unheard-locally": (
+        "SongPart._unheard_locally",
+        False,
+        "a service answer against a prediction is taken although the stored plays never heard it",
+    ),
+    "record-backs-next": (
+        "SegmentPart._record_backs_next",
+        False,
+        "a length check needs two answers even for the record's next track",
+    ),
     "title-check": (
         "SongPart.title_check_due",
         False,

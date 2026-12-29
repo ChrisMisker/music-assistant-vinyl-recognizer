@@ -481,6 +481,18 @@ class SegmentPart(Part):
         self.timeline.forget_end(passage)
         return
 
+    async def _record_backs_next(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """Return True (and say so) when a length check named the record's next track."""
+        if not await self.record.names_next_track(passage, hit) or not self.is_current(passage):
+            return False
+        self.logger.info(
+            "%s names %s, the next track on the record: one answer is enough (passage %s)",
+            self.service.service_name,
+            describe(hit),
+            passage.short_id,
+        )
+        return True
+
     async def _check_length_end(self, passage: Passage, pcm: bytes, window_end: float) -> None:
         """Ask the service whether the song past its known length has ended."""
         old_id, old_metadata = passage.track_id, passage.metadata
@@ -515,7 +527,9 @@ class SegmentPart(Part):
         new_start = self.timeline.start_from_timecode(passage, window_end, timecode)
         if new_start is None or not 0 < new_start < window_end:
             new_start = window_end - rules.SAMPLE_SECONDS
-        if passage.next_heard is None or not same_song(hit, passage.next_heard):
+        if (
+            passage.next_heard is None or not same_song(hit, passage.next_heard)
+        ) and not await self._record_backs_next(passage, hit):
             # one answer is not enough for a boundary without a gap (applause on a live record
             # sounds like another track: Live In Paris 2026-12-22): the same song twice, under
             # any of its names (Shazam alternates "I'm Your Man (Live)" and "... (Live in Paris,

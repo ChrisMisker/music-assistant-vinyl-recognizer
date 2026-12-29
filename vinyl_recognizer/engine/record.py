@@ -414,6 +414,27 @@ class RecordPart(Part):
         )
         return True
 
+    async def names_next_track(self, passage: Passage, hit: dict[str, Any]) -> bool:
+        """
+        Return whether an answer names the track that follows the passage's track on its record.
+
+        A length check's answer for the next song needs a second one (applause sounds like
+        another track); the record's own next track is backed by the record: one is enough
+        (Live In Paris B3 -> B4 2026-12-23: Careless Whisper named once, then a junk answer for
+        the transition, cost a minute). Not for a guessed record.
+        """
+        records = self.collection
+        if records is None:
+            return False
+        title = str(hit.get("title") or "")
+        for track in passage.record_tracks:
+            if track.guessed:
+                continue
+            following = await records.following(track)
+            if following is not None and similar_title(title, following.title):
+                return True
+        return False
+
     async def length_on_records(self, hit: dict[str, Any]) -> float | None:
         """
         Return the longest length on the user's records of the song an answer names, or None.
