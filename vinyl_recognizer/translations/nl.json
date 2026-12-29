@@ -5,7 +5,7 @@
   },
   "config_entries": {
     "use_shazam": {
-      "label": "Shazam gebruiken (onofficieel, gratis)",
+      "label": "Shazam gebruiken (optioneel, gratis, onofficieel)",
       "description": "Herkent muziek die de provider nog niet geleerd heeft met Shazam, gratis en zonder account. Er wordt alleen een Shazam-vingerafdruk van een fragment van 12 seconden verstuurd, geen audio; de lengte van het nummer wordt opgezocht in de openbare muziekcatalogus van Apple. Dit gebruikt de onofficiële API van Shazam, wat tegen de gebruiksvoorwaarden van Shazam ingaat: Shazam kan het op elk moment vertragen of stoppen. Zet het uit om alleen AudD (hieronder) te gebruiken, of alleen de nummers die al geleerd zijn."
     },
     "audd_api_token": {

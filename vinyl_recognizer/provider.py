@@ -355,7 +355,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 type=ConfigEntryType.BOOLEAN,
                 default_value=True,
                 required=False,
-                label="Use Shazam (unofficial, free)",
+                label="Use Shazam (optional, free, unofficial)",
                 description=(
                     "Identifies music the provider has not learned yet with Shazam, for free and "
                     "without an account. Only a Shazam fingerprint of a 12-second sample is sent, "

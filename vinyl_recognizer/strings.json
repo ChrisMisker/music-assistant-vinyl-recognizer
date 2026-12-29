@@ -5,7 +5,7 @@
   },
   "config_entries": {
     "use_shazam": {
-      "label": "Use Shazam (unofficial, free)",
+      "label": "Use Shazam (optional, free, unofficial)",
       "description": "Identifies music the provider has not learned yet with Shazam, for free and without an account. Only a Shazam fingerprint of a 12-second sample is sent, no audio; the track's length is looked up in Apple's public music catalogue. This uses Shazam's unofficial API, which is against Shazam's terms of use: Shazam may slow it down or stop it at any time. Turn it off to use only AudD (below) or only the tracks learned so far."
     },
     "audd_api_token": {

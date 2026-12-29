@@ -1,7 +1,7 @@
 # Shazam
 
 Shazam identifies music the provider has not learned yet. It is **on by default** (*Use Shazam
-(unofficial, free)*), free, and needs no account or key.
+(optional, free, unofficial)*), free, and needs no account or key.
 
 ## Unofficial
 
