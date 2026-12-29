@@ -44,6 +44,11 @@ Why: on the HA Blue the heap stayed flat (277.5k -> 280.2k tracked objects in 45
 walk freed only ~300-6,000 objects, yet paused everything 0.3-0.4 s (~1 s on a Green), and Music
 Assistant's loop watchdog named Vinyl Recognizer for it (a provider holding the loop >= ~0.35 s).
 Without growth, a session ends with the heap thawed and Python's own collector takes over.
+Music Assistant itself freezes the objects of its start since server #8957 (2026-12-13: a full
+collection over them took ~180 ms on an N355) and thaws them when it unloads a provider loaded at
+startup. So (2026-12-29): when the heap was frozen before our first session, the end of the last
+session leaves it frozen (thawing would undo the server's freeze until its next restart), and when
+the server thaws it during a session (a provider reloaded), `refreeze` freezes it again at once.
 """
 
 from __future__ import annotations
@@ -81,19 +86,38 @@ class QuietCollector:
         self._recount = True  # a session started: count the whole frozen heap once
         self.running = False
         self.holding = False  # a session runs: keep the heap frozen between collections
+        # Music Assistant froze its own startup objects (server #8957): leave the heap frozen
+        # when the last session ends instead of thawing it (see the module docstring)
+        self.server_freezes = False
 
     def hold(self) -> None:
         """Freeze the heap while a session runs (event loop thread; costs nothing)."""
+        if not self.holding and not self.running and not self.server_freezes:
+            # objects frozen before our first session: the server's own (one list walk, once)
+            self.server_freezes = gc.get_freeze_count() > 0
         self.holding = True
         self._recount = True  # what Music Assistant made between sessions is frozen now too
         if not self.running:  # a collection in flight freezes again when it is done
             gc.freeze()
 
+    def refreeze(self) -> None:
+        """
+        Freeze again after Music Assistant thawed the heap (event loop thread; costs nothing).
+
+        The server gives its frozen startup objects back when it unloads a provider loaded at
+        startup (`gc.unfreeze`, server #8957): that thaws what our session froze too, and the next
+        collection, ours or Python's, walks the whole heap (2026-12-29: a light one took 535 ms
+        while Music Assistant reloaded its Home Assistant provider).
+        """
+        if self.holding and not self.running:  # a collection in flight freezes when it is done
+            gc.freeze()
+            self._recount = True
+
     def release(self) -> None:
-        """Thaw the heap: the last session ended (event loop thread)."""
+        """Thaw the heap, unless the server keeps its own frozen: the last session ended."""
         self.holding = False
         if not self.running:  # a collection in flight thaws it when it is done
-            gc.unfreeze()
+            self._thaw()
 
     def collected(self) -> None:
         """Call on the event loop thread after `collect` returned: freeze again, or thaw."""
@@ -101,6 +125,12 @@ class QuietCollector:
         if self.holding:
             gc.freeze()
         else:  # the last session ended during a light collection (heap still frozen)
+            self._thaw()
+
+    def _thaw(self) -> None:
+        if self.server_freezes:
+            gc.freeze()  # as the server leaves it: its next provider unload gives everything back
+        else:
             gc.unfreeze()
 
     def wants_full(

@@ -81,6 +81,10 @@ and runs lighter on small hardware.
   records play, so during a listening session it practically no longer runs; when the analysis ends, Python's own
   clean-up takes over again. With debug logging on, the provider no longer counts every object in memory after that
   clean-up just for a log line (another 0.2 s pause on an HA Green).
+  Music Assistant itself now keeps the objects of its start out of the full clean-up (since mid-December): the
+  provider no longer undoes that when the analysis ends, and when Music Assistant reloads one of its providers
+  during a record (which hands those objects back), the provider puts them aside again at once (that cost a
+  0.5 s pause on an HA Blue, about 1.4 s on an HA Green).
   The collection's index is now built when the provider loads (not at the first track on none of your records, in
   the middle of a song), and a Discogs re-read that changes nothing keeps it. Thanks to @rywill1322 for tracking
   these pauses down in the logs (#5).

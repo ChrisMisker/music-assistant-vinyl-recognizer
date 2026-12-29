@@ -23,7 +23,7 @@ from music_assistant_models.config_entries import (
     ConfigEntry,
     ConfigValueOption,
 )
-from music_assistant_models.enums import ConfigEntryType, MediaType, ProviderFeature
+from music_assistant_models.enums import ConfigEntryType, EventType, MediaType, ProviderFeature
 from music_assistant_models.errors import MusicAssistantError
 from music_assistant_models.streamdetails import StreamMetadata
 
@@ -217,6 +217,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
         # a shorter GIL switch interval while a session runs (see switch_interval.py)
         self._switch_interval = SwitchInterval()
         self._gc_done_in_gap: dict[str, Kind] = {}  # per session: what ran in its current silence
+        self._unsubscribe_providers: Callable[[], None] = lambda: None
         # background work started at load (warm-up); unload waits for it
         self._load_tasks: list[asyncio.Task[Any]] = []
         self._collection: CollectionStore | None = None
@@ -267,6 +268,11 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
                 SCHEMA_VERSION,
             )
         await self._remove_expired_recordings()
+        # the server thaws the whole heap when it unloads a provider loaded at startup (#8957) and
+        # then signals PROVIDERS_UPDATED: freeze again while a session runs (quiet_gc.py)
+        self._unsubscribe_providers = self.mass.subscribe(
+            lambda _event: self._quiet_gc.refreeze(), EventType.PROVIDERS_UPDATED
+        )
         self._snapshots = DatabaseSnapshots(self._db, storage_dir)
         if self.config.get_value(CONF_RECORD_INPUT):
             # MA just started (nothing plays yet): the first recording can then reuse this copy
@@ -874,7 +880,13 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
             "on" if self._fast_start() else "off",
         )
         self._placeholders[session_id] = streamdetails.stream_metadata
+        server_froze = self._quiet_gc.server_freezes
         self._quiet_gc.hold()  # Python's own collections walk only new objects (quiet_gc.py)
+        if self._quiet_gc.server_freezes and not server_froze:
+            self.logger.info(
+                "Music Assistant keeps its startup objects out of garbage collection: the heap "
+                "stays frozen between sessions too"
+            )
         self._switch_interval.hold()
         self._engines[session_id] = RecognitionEngine(
             fmt=fmt,
@@ -1318,6 +1330,7 @@ class VinylRecognizerProvider(AudioAnalysisProvider):
 
     async def unload(self, is_removed: bool = False) -> None:  # noqa: FBT001, FBT002 - MA API
         """Unload; when the user removes the provider, also delete its fingerprint database."""
+        self._unsubscribe_providers()
         for task in (self._discogs_task, self._resync_task):
             if task is not None:
                 task.cancel()

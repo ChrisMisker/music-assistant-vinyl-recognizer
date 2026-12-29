@@ -203,3 +203,39 @@ def test_nothing_lists_the_whole_heap() -> None:
     package = Path(__file__).resolve().parents[1] / "vinyl_recognizer"
     for source in package.rglob("*.py"):
         assert "gc.get_objects()" not in source.read_text(encoding="utf-8"), source.name
+
+
+def test_a_heap_the_server_froze_stays_frozen_when_the_last_session_ends() -> None:
+    # server #8957 freezes its startup objects: thawing at our release would undo that
+    gc.freeze()  # Music Assistant, at its start
+    collector = QuietCollector(full_silence_seconds=FULL_SILENCE, min_interval=120.0)
+    collector.hold()
+    assert collector.server_freezes
+    collector.release()
+    assert gc.get_freeze_count() > 0
+    # also when the last session ends during a light collection
+    collector.hold()
+    collector.running = True
+    collector.release()
+    collector.collected()
+    assert gc.get_freeze_count() > 0
+
+
+def test_a_heap_nobody_froze_before_is_thawed_when_the_last_session_ends() -> None:
+    collector = QuietCollector(full_silence_seconds=FULL_SILENCE, min_interval=120.0)
+    collector.hold()
+    assert not collector.server_freezes
+    collector.release()
+    assert gc.get_freeze_count() == 0
+
+
+def test_a_heap_the_server_thawed_during_a_session_is_frozen_again() -> None:
+    # 2026-12-29: Music Assistant reloaded its Home Assistant provider mid-session (gc.unfreeze)
+    collector = _holding()
+    gc.unfreeze()
+    collector.refreeze()
+    assert gc.get_freeze_count() > 0
+    collector.release()
+    gc.unfreeze()
+    collector.refreeze()  # no session: nothing to keep frozen
+    assert gc.get_freeze_count() == 0
