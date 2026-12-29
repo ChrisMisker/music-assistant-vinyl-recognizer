@@ -497,6 +497,9 @@ PREVIOUS_TAIL_SECONDS = 10.0
 # lookups (at least UNHEARD_MIN_LOOKUPS from its start, after a gap) gave at most
 # UNHEARD_MAX_VOTES, is not what plays: a service answer naming it against a prediction is not
 # taken (Bee Gees D5 2026-12-26: Shazam named D3, learned 3 min before, 3 times; 0 votes).
+# Accidental votes grow with the lookups (NKC Sings With The Trio B2 2026-12-29: 1 after 5, 2 after
+# 10-15, 3 after 30, the last prediction check); a replay of a learned start is accepted locally at
+# >= 6 first. 3 instead of 1: identical on the 78 measured folders (2026-12-29).
 UNHEARD_START_SECONDS = 20.0
 UNHEARD_MIN_LOOKUPS = 3
-UNHEARD_MAX_VOTES = 1
+UNHEARD_MAX_VOTES = 3

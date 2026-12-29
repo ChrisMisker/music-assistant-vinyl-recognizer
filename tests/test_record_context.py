@@ -21,6 +21,8 @@ from vinyl_recognizer.collection import (
 )
 from vinyl_recognizer.database import FingerprintDatabase
 from vinyl_recognizer.engine import rules, same_audio_votes
+from vinyl_recognizer.engine import song as song_module
+from vinyl_recognizer.engine.evidence import Coherence, evidence_best
 from vinyl_recognizer.engine.rules import PREDICTED
 from vinyl_recognizer.history import PlayRecord, PlayUpdate
 
@@ -1477,6 +1479,35 @@ async def test_an_answer_the_stored_plays_never_heard_does_not_replace_the_predi
     assert h.published[-1]["title"] == "Song 2"
     assert h.engine.passage is not None
     assert h.engine.passage.prediction is not None
+
+
+async def test_a_few_accidental_votes_do_not_make_an_answer_heard(
+    make_harness: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # NKC Sings With The Trio B2 2026-12-29: Shazam named B1 Lonely One (one recording of B1+B2);
+    # the lookups of B2 gave B1's start 1 accidental vote after 5 lookups, 2 after 10-15, 3 after
+    # 30: at the second check the answer was taken and B2 joined to B1
+    caplog.set_level(logging.INFO)
+
+    def with_accidental_votes(evidence: Any, track_id: int | None, *args: Any) -> Any:
+        best = evidence_best(evidence, track_id, *args)
+        if track_id != 1 or (best is not None and best.votes >= 3):
+            return best
+        return Coherence(1, "elsewhere", 3, 3, 1, 0.0, 1)  # 3 accidental votes, as live
+
+    monkeypatch.setattr(song_module, "evidence_best", with_accidental_votes)
+    h = make_harness(
+        audd_known={1, 3},
+        durations={1: 60.0, 3: 30.0},
+        records=FakeRecords(RECORD),
+        check_predictions=True,
+    )
+    await h.play(1, 60)
+    await h.quiet(GAP)
+    h.audd_script = [metadata_for(1)] * 4
+    await h.play(2, 40)
+    assert any("LOCAL EVIDENCE" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["title"] == "Song 2"
 
 
 async def test_a_length_check_naming_the_records_next_track_once_ends_the_song(

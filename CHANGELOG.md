@@ -14,7 +14,8 @@ and runs lighter on small hardware.
   length on your record (and past the service's own edit of it) is not taken either: it is asked again. A doubted
   name is still learned when the next song on your record follows it, also without a silence in between. An answer
   that names another song of the side playing waits too when your own fingerprints know that song well but heard
-  none of it in this one: the predicted track stays and the service is asked again. And when one song runs into the
+  none of it in this one (a few chance matches do not count): the predicted track stays and the service is asked
+  again. And when one song runs into the
   next, a first answer that still hears the last seconds of the song before no longer brings that song back.
 - **Quiet endings and intros stay with their song.** An ambient tail or a long fade-out no longer makes a second
   entry on *Played*, and a "hidden track" after a silence on the same track no longer renames the song before it.
