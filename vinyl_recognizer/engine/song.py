@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from ..collection import similar_title
 from ..fingerprints import DENSITY_DIVISOR, Fingerprints, QueryMatch
 from ..recognition import hit_timecode
 from . import rules
@@ -341,12 +342,14 @@ class SongPart(Part):
                 passage.short_id,
             )
             return False
-        if await self._tail_of_previous(passage, hit) or await self._unheard_locally(passage, hit):
+        if await self._tail_of_previous(passage, hit):
             return True  # not even a second such answer is taken: asked again
         if await self.record.contradicts(passage, hit):
             if self.is_current(passage):
                 passage.contradiction = hit
             return True
+        if await self._unheard_locally(passage, hit):
+            return True  # another track of the side playing, which the stored plays never heard
         return passage.prediction is None and await self._past_record_length(passage, hit)
 
     async def _tail_of_previous(self, passage: Passage, hit: dict[str, Any]) -> bool:
@@ -387,18 +390,22 @@ class SongPart(Part):
         """
         Return True (and say so) when the stored plays say a service answer against a prediction is wrong.
 
-        The answer names a known song whose learned plays hold its start, yet this passage's
-        lookups from its start (after a gap) found it no more than UNHEARD_MAX_VOTES times: a
-        replay of a learned song is heard within a few seconds. With the record predicting
-        another track, the answer is not taken (a service's mislabelled entry: Bee Gees D5
-        2026-12-26); the prediction stays and the service is asked again.
+        Only for what Record.contradicts lets through: another track of the side playing (an answer
+        off the side already waits for a second one; the predicted track itself, under any
+        spelling, is never doubted). The answer names a known song whose learned plays hold its
+        start, yet this passage's lookups from its start (after a gap) found it no more than
+        UNHEARD_MAX_VOTES times: a replay of a learned song is heard within a few seconds. So it is
+        not taken (a service's mislabelled entry: Bee Gees D5 2026-12-26, Shazam named D3 three
+        times); the prediction stays and the service is asked again. Measured 2026-12-29: an
+        answer off the side from another recording of the song (a long album version) has 0-1
+        votes too, which is why those are left to Record.contradicts.
         """
         predicted = passage.prediction
         if (
             predicted is None
             or not passage.after_gap
             or passage.evidence.lookups < rules.UNHEARD_MIN_LOOKUPS
-            or same_song(hit, {"artist": predicted.artist, "title": predicted.title})
+            or similar_title(str(hit.get("title") or ""), predicted.title)
         ):
             return False
         known = await self.run_blocking(
