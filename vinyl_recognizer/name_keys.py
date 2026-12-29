@@ -38,14 +38,28 @@ _TYPO_MIN_LETTERS = 5
 _TYPO_MIN_WORDS = 3
 # where a subtitle starts: "Going Home: Theme Of The Local Hero", "Going Home (Theme From ...)"
 _SUBTITLE = re.compile(r"\s*(?::|\(|\[|\s-\s)")
+# a band named after its leader: "The Nat King Cole Trio", "Love Unlimited Orchestra" (2026-12-29)
+_ENSEMBLE = r"(?:big band|trio|quartet|quintet|sextet|septet|octet|orchestra|band|singers|combo|group|ensemble)"
+_LEADERS_BAND = re.compile(rf"\s+{_ENSEMBLE}$")
+# "... And His Orchestra" credits no act of its own: Mantovani's is not Leon Young's
+_ACCOMPANIMENT = re.compile(rf"^(?:his|her|their)\s+(?:\w+\s+)?{_ENSEMBLE}$")
 
 
 def artist_parts(name: str) -> frozenset[str]:
-    """Return the acts an artist line credits, normalized ("The" dropped)."""
+    """Return the acts an artist line credits, normalized ("The" dropped, a leader's band also as the leader)."""
     # split before normalizing, which drops the commas ("Bing Crosby, David Bowie", 2026-12-17);
     # "The Love Unlimited Orchestra" and "Love Unlimited Orchestra": one act
-    parts = (artist_key(part) for part in _ARTIST_SPLIT.split(name.casefold()))
-    return frozenset(part.removeprefix("the ") for part in parts if part)
+    parts = (artist_key(part).removeprefix("the ") for part in _ARTIST_SPLIT.split(name.casefold()))
+    acts = set()
+    for part in parts:
+        if not part or _ACCOMPANIMENT.match(part):
+            continue
+        acts.add(part)
+        # the band also stands for its leader: Shazam's "Nat King Cole" is Discogs' "The Nat King
+        # Cole Trio" (measured 2026-12-29: 10 learned names joined, all right; no cover joined)
+        if leader := _LEADERS_BAND.sub("", part):
+            acts.add(leader)
+    return frozenset(acts)
 
 
 def core_words(title: str) -> tuple[str, ...]:

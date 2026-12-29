@@ -251,6 +251,19 @@ def test_same_artist_is_lenient_about_credits() -> None:
     assert not same_artist("", "Barry White")
 
 
+def test_a_leaders_band_is_the_leader() -> None:
+    # Shazam's "Nat King Cole" for Discogs' "The Nat King Cole Trio" (2026-12-29: a needle drop in
+    # B3 found the track on none of the records, and a guessed record was shown instead)
+    assert same_artist('Nat "King" Cole', "The Nat King Cole Trio")
+    assert same_artist("Nat King Cole Quartet", "Nat King Cole")
+    assert same_artist("The Love Unlimited Orchestra", "Love Unlimited")
+    assert same_artist("Nat 'King' Cole And His Trio", "Nat King Cole")
+    # "... And His Orchestra" is no act of its own
+    assert not same_artist("Mantovani And His Orchestra", "Leon Young And His Orchestra")
+    assert not same_artist("Nat King Cole Trio", "Oscar Peterson Trio")
+    assert not same_artist("Roger Whittaker", "Cat Stevens")
+
+
 def test_refresh_for_display_after_six_hours(db_path: Path) -> None:
     db = FingerprintDatabase(db_path)
     store = CollectionStore(db)

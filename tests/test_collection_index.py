@@ -58,6 +58,23 @@ def test_the_fallbacks_answer_from_the_index(db_path: Path) -> None:
     assert [(t.release_id, t.position) for t in karaoke] == [(2, "A1")]
     # another act's track with the same title: not when the act is in the collection elsewhere
     assert store.find_tracks("Dire Straits", "I Write The Songs") == []
+
+
+def test_a_track_credited_to_the_leaders_band_is_found_by_the_leader(db_path: Path) -> None:
+    store = CollectionStore(FingerprintDatabase(db_path))
+    store.save_tracklist_of_new(
+        _release(
+            3,
+            "The Nat King Cole Trio",
+            ("B3", "The Nat King Cole Trio", "I Know That You Know", 144.0),
+        )
+    )
+    # the leader has a record of his own too, so the fallback for an act on no record stays shut
+    store.save_tracklist_of_new(
+        _release(4, "Nat King Cole", ("A1", "Nat King Cole", "Pretend", 160.0))
+    )
+    found = store.find_tracks('Nat "King" Cole', "I Know That You Know")
+    assert [(t.release_id, t.position) for t in found] == [(3, "B3")]
     # nor when both lengths are known and differ
     assert store.find_tracks("Someone", "I Write The Songs", 300.0) == []
 
