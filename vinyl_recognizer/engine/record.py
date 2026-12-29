@@ -1026,6 +1026,9 @@ class RecordPart(Part):
                 if not self.is_current(passage):
                     return
             candidates = await self._in_play_order(records, candidates, passage.short_id)
+            if len(candidates) > 1 and len({t.release_id for t in candidates}) == 1:
+                # one record holds the song twice (a reprise): the side start picks the place
+                candidates = await self._side_openers(records, candidates, passage)
             if not self.is_current(passage):
                 return
             passage.record_tracks = tuple(candidates)
@@ -1160,13 +1163,14 @@ class RecordPart(Part):
         self, records: RecordSource, candidates: list[CollectionTrack], source_id: str
     ) -> list[CollectionTrack]:
         """
-        Of a track on several records, keep those where it follows the previous passage's track.
+        Of a track in several places, keep those where it follows the previous passage's track.
 
         2026-12-11, Jim Croce: B1, B2, B3 of one record are also F1, E2, F3 of another; the
-        order played tells them apart, so the next track can be predicted.
+        order played tells them apart, so the next track can be predicted. Also on one record
+        (2026-12-29, More Dirty Dancing: the same instrumental as A1 and B8; B8 follows B7).
         """
         previous = self.previous_record_tracks
-        if not previous or len({track.release_id for track in candidates}) < 2:
+        if not previous or len(candidates) < 2:
             return candidates
         nexts = set()
         for track in previous:
@@ -1176,13 +1180,31 @@ class RecordPart(Part):
         if not in_order or len(in_order) == len(candidates):
             return candidates
         self.logger.info(
-            "RECORD CONTEXT: %s follows %s only on %s: that record plays (passage %s)",
+            "RECORD CONTEXT: %s follows %s only as %s: that record plays (passage %s)",
             in_order[0].title,
             previous[0].title,
-            ", ".join(f"{t.release_title} [{t.release_id}]" for t in in_order),
+            ", ".join(f"{t.position} on {t.release_title} [{t.release_id}]" for t in in_order),
             source_id,
         )
         return in_order
+
+    async def _side_openers(
+        self, records: RecordSource, candidates: list[CollectionTrack], passage: Passage
+    ) -> list[CollectionTrack]:
+        """
+        Of a track in several places, keep those that open a side when the side just started.
+
+        SIDE_START_MAX_INTO_SONG_SECONDS: the song started at most that far before the passage.
+        """
+        if (
+            passage.opens_side
+            and passage.song_start_at is not None
+            and passage.song_start_at >= -rules.SIDE_START_MAX_INTO_SONG_SECONDS
+        ):
+            firsts = [track for track in candidates if await records.preceding(track) is None]
+            if firsts and len(firsts) < len(candidates):
+                return firsts
+        return candidates
 
     async def _shown_of_several(
         self,
@@ -1200,14 +1222,8 @@ class RecordPart(Part):
         tie (or without plays) the linked record; else None: nothing is shown from a record.
         """
         reason = ""
-        if (
-            passage.opens_side
-            and passage.song_start_at is not None
-            and passage.song_start_at >= -rules.SIDE_START_MAX_INTO_SONG_SECONDS
-        ):
-            firsts = [track for track in candidates if await records.preceding(track) is None]
-            if firsts and len(firsts) < len(candidates):
-                candidates, reason = firsts, "the first track of a side, the side just started"
+        if len(firsts := await self._side_openers(records, candidates, passage)) < len(candidates):
+            candidates, reason = firsts, "the first track of a side, the side just started"
         counts = await records.play_counts(candidates)
         most = max(counts.values(), default=0)
         top = {release for release, count in counts.items() if count == most}

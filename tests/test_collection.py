@@ -337,6 +337,8 @@ def test_spelling_differences_count_as_the_same_title() -> None:
         ("I Started a Joke", "I Started A Hoke"),
         ("Mammy Blue", "Mamy Blue"),
         ("Oh What A Night For Dancing - Edit", "Oh, What A Night For Dancing"),
+        ("Wipe Out", "Wipeout"),  # words joined or split (2026-12-29)
+        ("Moonshadow", "Moon Shadow"),
     ]:
         assert close_title(service, record), (service, record)
         assert similar_title(service, record), (service, record)

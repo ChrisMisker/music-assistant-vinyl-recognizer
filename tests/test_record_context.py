@@ -1064,7 +1064,7 @@ async def test_the_order_played_tells_two_records_with_the_same_tracks_apart(
     await h.play(1, 60)
     await h.quiet(GAP)
     await h.play(2, 40)  # on both records; after song 1 only on record 7
-    assert any("follows Song 1 only on The Record" in r.getMessage() for r in caplog.records)
+    assert any("follows Song 1 only as A2 on The Record" in r.getMessage() for r in caplog.records)
     await h.quiet(GAP)
     await h.play(3, 1)
     assert _titles(h)[-1] == ("Song 3", True)  # predicted from record 7
@@ -1106,7 +1106,10 @@ async def test_a_link_does_not_decide_for_a_track_on_two_records(
     assert any("shown from The Record [7] (linked)" in r.getMessage() for r in caplog.records)
     await h.quiet(GAP)
     await h.play(1, 60)  # after song 2 only on Definitive (until 0.1.0: A1 of the linked record)
-    assert any("follows Song 2 only on Definitive" in r.getMessage() for r in caplog.records)
+    assert any(
+        "follows Song 2 only as " in m and " on Definitive [" in m
+        for m in (r.getMessage() for r in caplog.records)
+    )
     assert h.published[-1]["album"] == "Definitive"
     await h.quiet(GAP)
     await h.play(6, 1)
@@ -1530,3 +1533,43 @@ async def test_the_records_length_replaces_the_check_for_a_song_with_no_length(
     assert any("Expected end of Artist 1 - Song 1 at 60s" in r.getMessage() for r in caplog.records)
     assert any("Track boundary (no gap)" in r.getMessage() for r in caplog.records)
     assert h.published[-1]["title"] == "Song 2"
+
+
+# one record holds song 1 twice (a reprise): A2 after A1, and B1 opening side B
+REPRISE = [
+    _track(0, "A1", 3, 30.0),
+    _track(1, "A2", 1, 60.0),
+    _track(2, "B1", 1, 60.0),
+    _track(3, "B2", 4, 50.0),
+]
+
+
+def _positions(h: Harness) -> list[str | None]:
+    return [p.position for p in h.plays if isinstance(p, PlayRecord)]
+
+
+async def test_a_song_twice_on_one_record_is_placed_by_the_play_order(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # More Dirty Dancing 2026-12-29: the instrumental is A1 and B8; B8 after B7 was shown as A1
+    # and kept on Played without a place (two places: none chosen)
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1, 3}, records=FakeRecords(REPRISE))
+    await h.play(3, 30)
+    await h.quiet(GAP)
+    await h.play(1, 40)
+    await h.quiet(GAP)
+    assert any("Reported the record's names: A2" in r.getMessage() for r in caplog.records)
+    assert _positions(h) == ["A1", "A2"]
+
+
+async def test_a_song_twice_on_one_record_opening_a_side_is_that_sides_first_track(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    h = make_harness(audd_known={1}, records=FakeRecords(REPRISE))
+    h.audd_script = [{**metadata_for(1), "audd_timecode": "00:24"}]  # from the song's start
+    await h.play(1, 40)  # the stream starts with it: a side just started
+    await h.quiet(GAP)
+    assert any("Reported the record's names: B1" in r.getMessage() for r in caplog.records)
+    assert _positions(h) == ["B1"]

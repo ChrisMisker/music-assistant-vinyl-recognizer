@@ -96,11 +96,16 @@ def close_words(wa: Sequence[str], wb: Sequence[str]) -> bool:
     """
     Return whether two titles' loose words are the same apart from spelling.
 
-    The words must be equal, except one word that may differ by one edit when it has 5+ letters
-    or the title has 3+ words (see collection.close_title).
+    The words must be equal (or the same letters with other word breaks), except one word that
+    may differ by one edit when it has 5+ letters or the title has 3+ words (collection.close_title).
     """
     if wa == wb:
         return bool(wa)
+    if "".join(wa) == "".join(wb):
+        # words joined or split: Shazam's "Wipe Out" is Discogs' "Wipeout", "Moonshadow" a
+        # record's "Moon Shadow" (2026-12-29; no two different songs in the collection or in 491
+        # service names collide this way)
+        return True
     if len(wa) != len(wb):
         return False
     diff = [(x, y) for x, y in zip(wa, wb, strict=True) if x != y]
