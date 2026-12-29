@@ -1066,7 +1066,9 @@ class RecordPart(Part):
                 return
             if (
                 decided
-                and passage.track_end_at is None
+                # no end yet, or only the moment to ask about a song with no length at all
+                # (Timeline._check_unknown_length runs at the identification, before this)
+                and (passage.track_end_at is None or passage.length_unknown)
                 and passage.song_start_at is not None
                 and positive_number(shown.duration_seconds)
             ):

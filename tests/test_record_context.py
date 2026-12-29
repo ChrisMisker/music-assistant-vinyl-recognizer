@@ -1513,3 +1513,20 @@ async def test_a_prediction_check_hearing_the_previous_songs_tail_keeps_the_pred
     await h.play(2, 40)  # no gap: a soft boundary at A1's end
     assert any("previous song's last seconds" in r.getMessage() for r in caplog.records)
     assert h.published[-1]["title"] == "Song 2"
+
+
+async def test_the_records_length_replaces_the_check_for_a_song_with_no_length(
+    make_harness: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # More Dirty Dancing 2026-12-29: Shazam gave no length for B5 Trot The Fox, so a check was set
+    # up at its identification; the record's 2:04 that came a moment later was not taken, and B6
+    # (no gap) played two minutes under B5's name
+    caplog.set_level(logging.INFO)
+    h = make_harness(records=FakeRecords(RECORD), check_predictions=True)
+    h.audd_script = [{**metadata_for(1), "audd_timecode": "00:24"}, PLAYING, *[PLAYING] * 6]
+    await h.play(1, 60)
+    await h.play(2, 40)  # no gap
+    assert any("No length known for Artist 1 - Song 1" in r.getMessage() for r in caplog.records)
+    assert any("Expected end of Artist 1 - Song 1 at 60s" in r.getMessage() for r in caplog.records)
+    assert any("Track boundary (no gap)" in r.getMessage() for r in caplog.records)
+    assert h.published[-1]["title"] == "Song 2"
