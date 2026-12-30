@@ -28,6 +28,7 @@ from .database import (
     artist_key,
     title_key,
 )
+from .musicbrainz import MUSICBRAINZ_ID_BASE
 from .name_keys import close_words
 
 if TYPE_CHECKING:
@@ -36,6 +37,18 @@ if TYPE_CHECKING:
     from .database import FingerprintDatabase
 
 KEEP_DAYS = 365  # plays older than this are deleted (user, 2026-12-10)
+
+# A play on a probable record: none of the user's records, and placed there by a guess, which
+# stores the record's page and artist with the play (0.3; a MusicBrainz number is always one). A
+# play on one of the user's Discogs records stores neither, so with the Discogs token removed (the
+# cached collection gone) those plays do not all become probable records (user, 2026-12-30).
+_PROBABLE_PLAY = (
+    "release_id > 0 AND release_id NOT IN (SELECT release_id FROM discogs_releases)"  # noqa: S608 - a constant
+    f" AND (release_id >= {MUSICBRAINZ_ID_BASE}"
+    " OR json_extract(details_json, '$.release_link') IS NOT NULL"
+    " OR json_extract(details_json, '$.release_artist') IS NOT NULL)"
+)
+
 MIN_UNKNOWN_SECONDS = 20.0  # shorter unrecognized passages (a needle set down, noise) are not kept
 DAY_SECONDS = 86400.0
 
@@ -272,9 +285,8 @@ class HistoryStore:
         """
         with self._db.transaction() as db:
             rows = db.execute(
-                "SELECT release_id, position, artist, title, album, artwork, started_at,"
-                " details_json FROM plays WHERE release_id > 0 AND release_id NOT IN"
-                " (SELECT release_id FROM discogs_releases) ORDER BY started_at DESC"
+                "SELECT release_id, position, artist, title, album, artwork, started_at,"  # noqa: S608 - fixed
+                f" details_json FROM plays WHERE {_PROBABLE_PLAY} ORDER BY started_at DESC"
             ).fetchall()
         records: dict[int, dict[str, Any]] = {}
         for release_id, position, artist, title, album, artwork, started, details_json in rows:
@@ -329,8 +341,7 @@ class HistoryStore:
         """Return how many probable records there are (see probable_records)."""
         with self._db.transaction() as db:
             row = db.execute(
-                "SELECT COUNT(DISTINCT release_id) FROM plays WHERE release_id > 0 AND release_id"
-                " NOT IN (SELECT release_id FROM discogs_releases)"
+                f"SELECT COUNT(DISTINCT release_id) FROM plays WHERE {_PROBABLE_PLAY}"  # noqa: S608 - fixed
             ).fetchone()
         return int(row[0])
 
@@ -338,8 +349,7 @@ class HistoryStore:
         """Return how many plays are placed on a record (a probable one: none of the user's)."""
         with self._db.transaction() as db:
             row = db.execute(
-                "SELECT COUNT(*) FROM plays WHERE release_id=? AND release_id NOT IN"
-                " (SELECT release_id FROM discogs_releases)",
+                f"SELECT COUNT(*) FROM plays WHERE release_id=? AND {_PROBABLE_PLAY}",  # noqa: S608 - fixed
                 (release_id,),
             ).fetchone()
         return int(row[0])

@@ -66,7 +66,8 @@ and runs lighter on small hardware.
   - *Probable records*: records the provider guessed for tracks you played that are on none of your records. Save
     one as your own record, add your pressing to Discogs, or dismiss it with *Not mine*. The tab only appears when
     there is something to show, and a guessed record whose songs all turn out to be on one of your records (found
-    later) is no longer offered.
+    later) is no longer offered. Plays of your own Discogs records never show up there, also not after you remove
+    your Discogs token.
   - An opened record (*My records*, and *Learned tracks* by record) is laid out like the record: a card per disc,
     with its sides next to each other, each under a round label with its letter and the side's playing time. On a set
     of more than one disc each card says which disc it is (counted from the side letters, two sides per disc).

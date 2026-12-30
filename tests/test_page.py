@@ -1110,6 +1110,31 @@ async def test_a_guess_whose_songs_are_on_your_record_is_not_probable(db_path: P
     assert (await _get(api, "api/probable"))["records"] == []
 
 
+async def test_plays_of_your_discogs_records_are_not_probable_without_the_token(
+    db_path: Path,
+) -> None:
+    # user 2026-12-30: with the Discogs token removed, every play on a former Discogs record of the
+    # user's showed up under Probable records (14 of them, Jim Croce 44 plays, ...)
+    api, history = _probable_api(db_path, None)
+    history.add(
+        PlayRecord(
+            "c1",
+            NOW - 100,
+            180.0,
+            artist="Jim Croce",
+            title="Operator",
+            album="Time In A Bottle",
+            release_id=4900779,  # was in the collection; the token removal forgot it
+            position="A2",
+            via="local",
+        )
+    )
+    data = await _get(api, "api/probable")
+    assert [r["release_id"] for r in data["records"]] == [555]  # only the guessed one
+    assert (await _get(api, "api/history"))["probable"] == 1
+    assert (await _send(api, "api/probable/4900779/save", {})).status == 404
+
+
 async def test_a_probable_record_without_discogs_shows_the_services_names(db_path: Path) -> None:
     api, _ = _probable_api(db_path, MasteredDiscogs(reachable=False))
     (record,) = (await _get(api, "api/probable"))["records"]
