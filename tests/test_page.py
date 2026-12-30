@@ -354,6 +354,30 @@ async def test_link_a_learned_track_and_one_play_to_a_record_track(db_path: Path
     assert one.status == 200
     plays = {p["passage_id"]: p for p in (await _get(api, "api/history", before=str(NOW)))["plays"]}
     assert (plays["b" * 32]["title"], plays["b" * 32]["album"]) == ("Last One", "Live At Home")
+    # one play of a learned track: only that play moves, the track stays linked to A1 (a song on
+    # two of the user's records, Jim Croce 2026-12-30; user: Link on Played = this play only)
+    history.add(
+        PlayRecord(
+            passage_id="d" * 32,
+            started_at=NOW - 30,
+            seconds=170.0,
+            track_id=track,
+            artist="The Band Next Door",
+            title="Opening",
+            album="Live At Home",
+            via="local",
+        )
+    )
+    moved = await _post(
+        api, f"api/plays/{'d' * 32}/link", {"release_id": release_id, "position": "A2"}
+    )
+    assert moved.status == 200, moved.payload
+    assert moved.payload["plays"] == 1
+    plays = {p["passage_id"]: p for p in (await _get(api, "api/history", before=str(NOW)))["plays"]}
+    assert (plays["d" * 32]["title"], plays["d" * 32]["position"]) == ("Second Song", "A2")
+    assert (plays["a" * 32]["title"], plays["a" * 32]["position"]) == ("Opening", "A1")
+    assert (db.track_metadata(track) or {}).get("discogs_position") == "A1"
+    assert (await _post(api, f"api/plays/{'d' * 32}/link", {"release_id": None})).status == 400
     missing = await _post(
         api, f"api/tracks/{track}/link", {"release_id": release_id, "position": "Z9"}
     )

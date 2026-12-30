@@ -175,8 +175,8 @@ lists:
 - **Learned tracks:** everything the provider has learned, grouped by record (click a record to unfold it; or show
   all tracks), with how often each was played in the last year and how much space it takes. **Rename** a track that was learned under a wrong name (the old name keeps
   reaching it; if the right name is learned already, the two are merged), or **forget** it: the next play asks a recognition service again. A single play can
-  be forgotten from *Played* (it is removed from the list, also one that taught nothing). **Link** a track (or a single play) to a track on one of your records
-  when it was not placed on the right one; a linked track takes the record's names (and its cover:
+  be forgotten from *Played* (it is removed from the list, also one that taught nothing). **Link** a track to a track on one of your records
+  when it was not placed on the right one (on *Played*, *Link* moves only that one play); a linked track takes the record's names (and its cover:
   a cover that came with a wrong artist is dropped). Only users who may change provider settings can do this.
 - **My records:** your Discogs collection, and per record which tracks have been learned and how long they are
   (the record's lengths, else measured on your turntable). **Refresh

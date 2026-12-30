@@ -14,7 +14,8 @@ response. The page runs sandboxed in its own origin and calls these sub-paths of
 - POST ``api/tracks/<id>/rename`` (JSON ``{artist, title}``), ``api/tracks/<id>/forget``,
   ``api/plays/<passage id>/forget``: only for a user who may change provider settings
 - POST ``api/tracks/<id>/link``, ``api/plays/<passage id>/link`` (JSON ``{release_id,
-  position}``, ``release_id`` null = unlink): which record track a learned track (or one play) is
+  position}``, ``release_id`` null = unlink a track): which record track a learned track is (all
+  its plays, also next time), or one play only
 - POST ``api/records/refresh`` (the Discogs collection list now; tracklists are read when a record
   plays or is opened),
   ``api/records/<id>/refresh`` (one tracklist again)
@@ -322,21 +323,28 @@ class PageApi:
         assert self._collection is not None  # the provider always passes one
         return self._collection
 
-    async def _link(  # noqa: C901, PLR0911, PLR0912 - one guard per wrong request
+    async def _link(  # noqa: C901, PLR0911 - one guard per wrong request
         self, kind: str, key: str, data: dict[str, Any]
     ) -> PageResponse:
-        """Link a learned track (all its plays), or one play, to a record track; or unlink."""
+        """
+        Link a learned track (all its plays, also next time), or one play, to a record track.
+
+        One play (Played, user 2026-12-30): only that play moves to the record track; its learned
+        track and the other plays stay as they are (a song on two of the user's records: Jim
+        Croce's Time In A Bottle). A track is linked, or unlinked, on Learned tracks.
+        """
         store = self._collection_store()
         track_id: int | None = int(key) if kind == "tracks" else None
         passage_id = key if kind == "plays" else None
-        if passage_id is not None:
-            track_id = await self._run_blocking(self._history.play_track, passage_id)
-            if track_id is False:
-                return PageResponse(404, {"error": "That play is no longer in the history."})
+        if (
+            passage_id is not None
+            and await self._run_blocking(self._history.play_track, passage_id) is False
+        ):
+            return PageResponse(404, {"error": "That play is no longer in the history."})
         release_id, position = data.get("release_id"), str(data.get("position") or "")
         if release_id is None:
             if track_id is None:
-                return PageResponse(400, {"error": "This play has no learned track to unlink."})
+                return PageResponse(400, {"error": "Choose a record and a track."})
             await self._run_blocking(self._db.unlink_record_track, track_id)
             return PageResponse(200, {"unlinked": track_id})
         if not isinstance(release_id, int) or not position:

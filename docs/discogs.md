@@ -78,7 +78,8 @@ Records that are not in your collection are shown with the service's names, as w
 - The copy lives in the provider's database on your server. Removing the token deletes it
   (records you added yourself stay).
 - A track placed on the wrong record (or on none) can be linked by hand on the page: *Link* next
-  to it under *Learned tracks* or *Played*. A linked track is placed on that record from then on.
+  to it under *Learned tracks*. A linked track is placed on that record from then on. *Link* next to
+  a play on *Played* moves only that play (a song on two of your records, played from the other one).
 - A track shown from your collection is checked once by Shazam (with Shazam on), else confirmed
   by its length. If it ends at a clearly different length, one sample is sent to Shazam (or AudD);
   when no service can answer, the fingerprints of that play are kept (a few tens of KB) until the

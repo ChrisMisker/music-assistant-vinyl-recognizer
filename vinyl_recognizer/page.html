@@ -178,7 +178,7 @@
     <input type="hidden" name="record">
     <div id="link-results" class="picker" role="listbox"></div>
     <select name="position" required disabled><option value="">Choose the track…</option></select>
-    <div class="meta">The track is then shown with the record's names and cover, also next time.</div>
+    <div class="meta" id="link-note"></div>
     <div class="buttons">
       <button class="small danger" value="unlink" formnovalidate id="link-unlink">Unlink</button>
       <button class="small" value="cancel" formnovalidate>Cancel</button>
@@ -669,11 +669,10 @@ function playRow(play) {
     `passage ${play.details.passage || play.passage_id.slice(0, 8)}`,
   ].filter(Boolean).join(" · ");
   const actions = el("div", { class: "actions" });
-  if (canEdit && (play.track_id || !play.title)) {
-    actions.append(el("button", { class: "small", title: "Say which record track this was",
-      onclick: () => linkDialog(
-        play.track_id ? `All plays of “${name}”` : "This play only (nothing was learned from it)",
-        play.track_id ? `api/tracks/${play.track_id}/link` : `api/plays/${play.passage_id}/link`,
+  if (canEdit) {
+    // one play only (user 2026-12-30): the learned track itself is linked on Learned tracks
+    actions.append(el("button", { class: "small", title: "Say which record track this play was",
+      onclick: () => linkDialog(`This play of “${name}” only`, `api/plays/${play.passage_id}/link`,
         false, () => show("history")) }, "Link"));
   }
   if (canEdit) {
@@ -947,6 +946,9 @@ async function linkDialog(what, path, linked, done) {
   const results = document.getElementById("link-results");
   const positionSelect = fields.namedItem("position");
   document.getElementById("link-what").textContent = what;
+  document.getElementById("link-note").textContent = path.startsWith("api/plays/")
+    ? "Only this play is shown with that record track's names; the learned track and its other plays stay as they are (to change the track itself: Learned tracks → Link)."
+    : "The track is then shown with the record's names and cover, also next time.";
   document.getElementById("link-unlink").hidden = !linked;
   let records;
   try { records = (await loadRecords()).records; } catch (err) { window.alert(err.message); return; }
