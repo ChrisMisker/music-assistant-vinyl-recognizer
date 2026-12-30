@@ -162,6 +162,23 @@ def test_a_song_reads_its_acts_tracklists_just_in_time(db_path: Path) -> None:
     assert client.requests == []  # no record by that act, no compilation: nothing to read
 
 
+def test_a_song_found_on_one_record_reads_its_acts_other_records(db_path: Path) -> None:
+    # Jim Croce 2026-12-30: Operator was on Time In A Bottle (read) and The Definitive Croce (not
+    # read); placed on the first only, its next tracks were predicted from the wrong record
+    store = CollectionStore(FingerprintDatabase(db_path))
+    client = FakeClient([_item(1), _artist_item(2, "Barry White"), _artist_item(3, "Barry White")])
+    _sync(client, store, "2026-12-10")
+    store.save_tracklist(RELEASES[2])  # read earlier, by another song
+    client.requests.clear()
+    lookup = _lookup(client, store)
+    found = asyncio.run(lookup.candidates("Barry White", "You See The Trouble With Me"))
+    assert {t.release_id for t in found} == {2, 3}
+    assert client.requests == ["release 3"]  # the act's other record, not the compilation
+    client.requests.clear()
+    asyncio.run(lookup.candidates("Barry White", "You See The Trouble With Me"))
+    assert client.requests == []  # each tracklist once
+
+
 def test_a_song_on_no_record_of_its_act_reads_compilations(db_path: Path) -> None:
     store = CollectionStore(FingerprintDatabase(db_path))
     client = FakeClient([_item(1), _artist_item(2, "Barry White")])  # 1: "Various"

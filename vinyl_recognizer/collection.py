@@ -427,7 +427,7 @@ class CollectionStore:
             ).fetchall()
         return [int(row[0]) for row in rows]
 
-    def untracked_by_artist(self, artist: str) -> list[int]:
+    def untracked_by_artist(self, artist: str, compilations: bool = True) -> list[int]:  # noqa: FBT001, FBT002 - run_blocking passes positionals
         """
         Return the user's records whose tracklist was not read yet that may hold a song by artist.
 
@@ -435,7 +435,8 @@ class CollectionStore:
         on a compilation is credited to its own act, never to "Various".
         """
         index = self.collection_index()
-        return [*index.untracked_by_act(artist_keys(artist)), *index.untracked_compilations]
+        own = index.untracked_by_act(artist_keys(artist))
+        return [*own, *index.untracked_compilations] if compilations else own
 
     def unread_copies(self, release_id: int, artist: str, title: str) -> list[int]:
         """
@@ -1177,17 +1178,21 @@ class RecordLookup:
         if guesser is not None:
             guesser.use_collection(self.read_own_copies)
 
-    async def _read_tracklists_of(self, artist: str) -> int:
+    async def _read_tracklists_of(self, artist: str, *, compilations: bool = True) -> int:
         """
         Read the tracklists of the user's records by this act not read yet; return how many.
 
         Just in time, for a song that plays (the catalog's rule against library sweeps: the
         collection list is read page by page, a record's tracklist only when it may play).
+        compilations: also the compilations ("Various") not read yet, for a song on none of the
+        records read so far.
         """
         if self._client is None:
             return 0
         async with self._reading:
-            waiting = await self._run_blocking(self._store.untracked_by_artist, artist)
+            waiting = await self._run_blocking(
+                self._store.untracked_by_artist, artist, compilations
+            )
             read = 0
             for release_id in waiting[:JUST_IN_TIME_MAX_RELEASES]:
                 try:
@@ -1259,7 +1264,12 @@ class RecordLookup:
         found: list[CollectionTrack] = await self._run_blocking(
             self._store.find_tracks, artist, title, length_seconds
         )
-        if not found and await self._read_tracklists_of(artist):
+        # A song found on one record still reads its act's other records not read yet, so they
+        # compete from its first song (2026-12-30: Operator from The Definitive Croce was placed
+        # on Time In A Bottle, the only Croce record read, and its next tracks were predicted
+        # from it). Compilations only for a song on none of the records read: reading them for
+        # every song would read the whole "Various" shelf, one song at a time.
+        if await self._read_tracklists_of(artist, compilations=not found):
             found = await self._run_blocking(self._store.find_tracks, artist, title, length_seconds)
         if found:
             if self._guesser is not None:
