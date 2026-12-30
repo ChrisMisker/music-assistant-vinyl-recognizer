@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -20,6 +20,7 @@ from vinyl_recognizer.database import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 META = {"artist": "Nat King Cole", "title": "Unforgettable", "album": "20 Greatest Hits"}
@@ -96,6 +97,43 @@ def test_upsert_is_case_insensitive_and_updates_metadata(db_path: Path) -> None:
     second = db.upsert_track({**META, "artist": " nat king cole ", "album": "Other"})
     assert first == second
     assert track_key(META) == track_key({"artist": "NAT KING COLE", "title": "unforgettable"})
+    assert db.stats().tracks == 1
+
+
+def test_upsert_of_a_track_another_session_stores_meanwhile(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # T15 2026-12-30: two inputs named the same new track within 1 ms; the second insert failed
+    # with "UNIQUE constraint failed: tracks.track_key" and that session lost 30 s
+    db = FingerprintDatabase(db_path)
+    real = db._transaction
+    raced: list[bool] = []
+
+    class Racing:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self.conn = conn
+
+        def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
+            cursor = self.conn.execute(sql, params)
+            if sql.startswith("SELECT id, metadata_json FROM tracks WHERE track_key") and not raced:
+                raced.append(True)  # the other session inserts right after this one looked
+                with closing(sqlite3.connect(db_path)) as other, other:
+                    other.execute(
+                        "INSERT INTO tracks(track_key, metadata_json) VALUES(?, ?)",
+                        (track_key(META), json.dumps(META)),
+                    )
+            return cursor
+
+    @contextmanager
+    def racing() -> Iterator[Any]:
+        with real() as conn:
+            yield Racing(conn)
+
+    monkeypatch.setattr(db, "_transaction", racing)
+    track_id = db.upsert_track(META)
+    assert raced
+    monkeypatch.undo()
+    assert db.upsert_track(META) == track_id
     assert db.stats().tracks == 1
 
 

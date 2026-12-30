@@ -100,6 +100,8 @@ and runs lighter on small hardware.
   The collection's index is now built when the provider loads (not at the first track on none of your records, in
   the middle of a song), and a Discogs re-read that changes nothing keeps it. Thanks to @rywill1322 for tracking
   these pauses down in the logs (#5).
+- **Two inputs at once.** When two inputs played the same record and both named a new song in the same moment, one
+  of them stopped with an error and named it only 30 seconds later. Both now name it at once.
 - **Clearer stall lines in the debug log.** Every piece of the provider's work in the background is named in the
   *Event loop stalled* lines, and when nothing named explains a stall but the provider's code is busy in another
   thread, the line says where (`nothing labelled, but our code runs in …`) instead of *nothing of ours*.

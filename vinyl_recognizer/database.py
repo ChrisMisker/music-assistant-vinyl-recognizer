@@ -512,6 +512,14 @@ class FingerprintDatabase:
         album on every hit, so the values stored first are kept and a new result only fills
         fields that are still empty (e.g. artwork or ISRC that an earlier result lacked).
         """
+        try:
+            return self._upsert_track(metadata)
+        except sqlite3.IntegrityError:
+            # another session stored the same new track between this one's look and its insert
+            # (two inputs, T15 2026-12-30: both named Too Hot Ta Trot within 1 ms): it is there now
+            return self._upsert_track(metadata)
+
+    def _upsert_track(self, metadata: dict[str, Any]) -> int:
         metadata = _without_discogs_image(metadata)  # else every hit would "fill" it again
         key = track_key(metadata)
         with self._transaction() as db:
