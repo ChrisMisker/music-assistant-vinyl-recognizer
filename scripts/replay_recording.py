@@ -201,8 +201,10 @@ class _LazyDiscogs:
         return self.releases[release_id]
 
 
-def _strip_tracklists(db: FingerprintDatabase, store: CollectionStore) -> dict[int, DiscogsRelease]:
-    """Take every Discogs tracklist out (as after a list-only sync); return them to serve."""
+def _strip_tracklists(
+    db: FingerprintDatabase, store: CollectionStore, keep: tuple[int, ...] = ()
+) -> dict[int, DiscogsRelease]:
+    """Take every Discogs tracklist but keep's out (as after a list-only sync); return them to serve."""
     with db.transaction() as conn:
         heads = conn.execute(
             "SELECT release_id, title, artist, year, cover_url FROM discogs_releases"
@@ -223,9 +225,14 @@ def _strip_tracklists(db: FingerprintDatabase, store: CollectionStore) -> dict[i
                 for t in tracks
             ),
         )
+    marks = ",".join("?" * len(keep))
+    kept = f" AND release_id NOT IN ({marks})" if keep else ""
     with db.transaction() as conn:
-        conn.execute("DELETE FROM discogs_tracks WHERE release_id > 0")
-        conn.execute("UPDATE discogs_releases SET tracks_fetched_at=NULL WHERE release_id > 0")
+        conn.execute(f"DELETE FROM discogs_tracks WHERE release_id > 0{kept}", keep)  # noqa: S608 - only marks
+        conn.execute(
+            f"UPDATE discogs_releases SET tracks_fetched_at=NULL WHERE release_id > 0{kept}",  # noqa: S608 - only marks
+            keep,
+        )
     return served
 
 
@@ -311,6 +318,7 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
     without: tuple[int, ...] = (),
     history: bool = False,
     lazy: bool = False,
+    keep_read: tuple[int, ...] = (),
     service: Any = None,
     previous: tuple[Handover, datetime] | None = None,
     guess: tuple[Any, Any] | None = None,
@@ -324,7 +332,14 @@ async def _replay(  # noqa: PLR0913 - the replay's whole setup
         options = {
             **options,
             **await _record_options(
-                db, collection, guesser, current, without, played=played, lazy=lazy
+                db,
+                collection,
+                guesser,
+                current,
+                without,
+                played=played,
+                lazy=lazy,
+                keep_read=keep_read,
             ),
         }
     rate, channels = _segment_format(files[0])
@@ -401,6 +416,7 @@ async def _record_options(  # noqa: PLR0913 - every record source of the replay
     *,
     played: PlayedRecords | None = None,
     lazy: bool = False,
+    keep_read: tuple[int, ...] = (),
 ) -> dict[str, Any]:
     """Return the engine options of the record context: a collection and/or guessed records."""
     if collection is None:
@@ -412,7 +428,7 @@ async def _record_options(  # noqa: PLR0913 - every record source of the replay
         await asyncio.to_thread(_remove_releases, db, without)
     client: Any = _NoDiscogs()
     if lazy and collection is not None:  # tracklists read just in time (2026-12-25)
-        client = _LazyDiscogs(await asyncio.to_thread(_strip_tracklists, db, store))
+        client = _LazyDiscogs(await asyncio.to_thread(_strip_tracklists, db, store, keep_read))
     if guesser is not None:
         # a guess looks the playing passage up again, as the provider's _records_changed
         guesser._on_ready = lambda: current["engine"].records_changed()  # noqa: PLW0108, SLF001
@@ -585,6 +601,15 @@ def _parse_args() -> argparse.Namespace:
         "2026-12-25 (the worst case: nothing read in earlier sessions)",
     )
     parser.add_argument(
+        "--read-tracklist",
+        type=int,
+        action="append",
+        default=[],
+        metavar="ID",
+        help="with --lazy-tracklists: this release's tracklist is read already at the start "
+        "(repeatable), e.g. a record an earlier session read (2026-12-30, Jim Croce)",
+    )
+    parser.add_argument(
         "--guess",
         action="store_true",
         help="record context as without Discogs: guess the records from MusicBrainz searches "
@@ -703,6 +728,7 @@ def main() -> None:
                     without=tuple(args.without_release),
                     history=args.history,
                     lazy=args.lazy_tracklists,
+                    keep_read=tuple(args.read_tracklist),
                     service=service,
                     previous=previous,
                     guess=guess,
