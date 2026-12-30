@@ -111,6 +111,7 @@ echo
 echo "== Watched issues in other projects (state, comments, last activity)"
 WATCHED_ISSUES=(
   "rkkpc6b497-png/SpinVinyl#1"  # does this ESP32-S3 + ADC line-in work with us? then docs/hardware.md (ours, 2026-12-25)
+  "ApolloAutomation/CAST_PRO-1#47"  # Line In freezes ~1 s every 6-20 min while streaming (the user's report, 2026-12-30)
 )
 for item in "${WATCHED_ISSUES[@]}"; do
   gh api "repos/${item%#*}/issues/${item##*#}" \
