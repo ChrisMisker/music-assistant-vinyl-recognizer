@@ -1095,6 +1095,21 @@ async def test_probable_records_are_the_guessed_records_played(db_path: Path) ->
     assert [t["times_played"] for t in owned["tracks"]] == [1, 1, 0]
 
 
+async def test_a_guess_whose_songs_are_on_your_record_is_not_probable(db_path: Path) -> None:
+    # NKC 2026-12-30: plays stored on the guessed After Midnight before the user's "The Nat King
+    # Cole Trio" record was found stayed under Probable records
+    api, _ = _probable_api(db_path, MasteredDiscogs())
+    store = CollectionStore(FingerprintDatabase(db_path))
+    mine = CollectionItem(777, "My Album", "Act", 1980, ("Vinyl",), None, "2026-01-01")
+    store.replace_collection([mine])
+    one_song = replace(GUESSED, release_id=777, title="My Album", tracks=GUESSED.tracks[:1])
+    store.save_tracklist(one_song)
+    assert (await _get(api, "api/history"))["probable"] == 1  # Song Two is on none of mine
+    store.save_tracklist(replace(GUESSED, release_id=777, title="My Album"))
+    assert (await _get(api, "api/history"))["probable"] == 0
+    assert (await _get(api, "api/probable"))["records"] == []
+
+
 async def test_a_probable_record_without_discogs_shows_the_services_names(db_path: Path) -> None:
     api, _ = _probable_api(db_path, MasteredDiscogs(reachable=False))
     (record,) = (await _get(api, "api/probable"))["records"]

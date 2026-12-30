@@ -48,6 +48,7 @@ from .collection import (
     parse_tracklist,
     refresh_collection_list,
     refresh_for_display,
+    same_artist,
     sync_collection,
 )
 from .database import is_discogs_image
@@ -686,9 +687,48 @@ class PageApi:
 
     # --- probable records: guessed records the user plays, not saved or added yet -------------
 
+    def _shown_probable(self) -> list[dict[str, Any]]:
+        """
+        Return the probable records but those whose every song heard is on one record of the user's.
+
+        Blocking. Plays keep the guessed record they were placed on; when the user's own record
+        is found later (a fix, a record added to Discogs, a tracklist read), that guess is not
+        offered any more (NKC 2026-12-30: After Midnight, guessed before "Nat King Cole" found
+        the user's "The Nat King Cole Trio", stayed under Probable records).
+        """
+        records = self._history.probable_records()
+        if self._collection is None:
+            return records
+        return [record for record in records if not self._on_one_own_record(record)]
+
+    def _on_one_own_record(self, record: dict[str, Any]) -> bool:
+        """Return whether every song heard of a probable record is on one record of the user's."""
+        store = self._collection_store()
+        common: set[int] | None = None
+        for track in record["tracks"]:
+            here: set[int] = set()
+            for artist, title in {
+                (track["service_artist"], track["service_title"]),
+                (track["artist"], track["title"]),
+            }:
+                if artist and title:
+                    here |= {
+                        found.release_id
+                        for found in store.find_tracks(artist, title)
+                        if same_artist(found.artist, artist)  # not a title by another act
+                    }
+            common = here if common is None else common & here
+            if not common:
+                return False
+        return bool(common)
+
+    def _shown_probable_count(self) -> int:
+        """Return how many probable records the page shows (blocking)."""
+        return len(self._shown_probable()) if self._history.probable_count() else 0
+
     async def _probable(self) -> dict[str, Any]:
         """Return the probable records, with Discogs' names only from a fresh copy."""
-        records = await self._run_blocking(self._history.probable_records)
+        records = await self._run_blocking(self._shown_probable)
         fetched = 0
         for record in records:
             release_id = record["release_id"]
@@ -829,7 +869,7 @@ class PageApi:
             "can_edit": can_edit,
             "discogs": self._discogs is not None,
             "guess": self._guesser.view() if self._guesser is not None else None,
-            "probable": await self._run_blocking(self._history.probable_count),
+            "probable": await self._run_blocking(self._shown_probable_count),
         }
 
     async def _fresh_releases(self, release_ids: set[int]) -> set[int]:
