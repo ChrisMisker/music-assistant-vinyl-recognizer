@@ -1039,6 +1039,7 @@ function recordDialog(existing) {
     } catch (err) {
       note.textContent = err.message;
       note.classList.add("error");  // in red: in the hint's grey it read as a hint
+      window.alert(err.message);  // and said out loud (user, 2026-12-30): clearer than a line
     } finally {
       fill.disabled = edition.disabled = false;
     }
