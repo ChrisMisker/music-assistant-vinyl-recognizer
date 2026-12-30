@@ -1008,6 +1008,7 @@ function recordDialog(existing) {
   const hint = note.dataset.hint || (note.dataset.hint = note.innerHTML);
   fields.namedItem("source_url").value = "";
   note.innerHTML = hint;
+  note.classList.remove("error");
   const fill = document.getElementById("record-fill");
   const edition = document.getElementById("record-edition");
   edition.hidden = true;
@@ -1015,6 +1016,7 @@ function recordDialog(existing) {
   const fillFrom = async (url, keepEditions) => {
     fill.disabled = edition.disabled = true;
     note.textContent = "Looking it up…";
+    note.classList.remove("error");
     try {
       const found = await postJson("api/records/fill-in", {
         url,
@@ -1036,6 +1038,7 @@ function recordDialog(existing) {
       if (!edition.hidden) edition.value = found.link;
     } catch (err) {
       note.textContent = err.message;
+      note.classList.add("error");  // in red: in the hint's grey it read as a hint
     } finally {
       fill.disabled = edition.disabled = false;
     }
