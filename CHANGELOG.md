@@ -47,6 +47,10 @@ and runs lighter on small hardware.
   instrumental opening and closing a soundtrack) is placed by the order you play the record in, or as the first
   track of a side when the side just started: it used to show its first place and stay off the record on *Played*.
   And a title with words joined or split ("Wipe Out" from the service, "Wipeout" on your record) is the same song.
+- **Two records by one artist.** A song found on one of your records now also reads that artist's other records
+  that were not read yet, so a song on two of them is placed by the order you play: Operator from *The Definitive
+  Croce* used to land on *Time In A Bottle*, and the next tracks were predicted from the wrong record until a song
+  on no *Time In A Bottle* side came by. Each tracklist is still read once, just in time.
 - **A band named after its leader.** Shazam's "Nat King Cole" now finds "The Nat King Cole Trio" on your record,
   and "Love Unlimited Orchestra" finds "Love Unlimited": a needle dropped in the middle of such a side used to put
   the track on no record of yours (or on a guessed record you do not have). "... And His Orchestra" no longer counts
@@ -56,6 +60,8 @@ and runs lighter on small hardware.
   nothing is sent.
 - **New on the page:**
   - *Played* for today or the last 7 or 30 days, with the number of plays in that period.
+  - *Link* on *Played* now moves only that one play to the record track you choose (a song on two of your records,
+    played from the other one). To change a learned track itself, also for next time, use *Link* on *Learned tracks*.
   - *Learned tracks* grouped by record, folded, so a large library stays easy to browse (or switch to all tracks).
   - *Probable records*: records the provider guessed for tracks you played that are on none of your records. Save
     one as your own record, add your pressing to Discogs, or dismiss it with *Not mine*. The tab only appears when
