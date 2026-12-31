@@ -61,7 +61,9 @@ Records that are not in your collection are shown with the service's names, as w
   Records you no longer own are removed from the copy.
 - A record's **tracklist** is read when it is needed, never for the whole collection at once: when a recognized song is
   on none of the tracklists read so far, those of your records by its artist are read, newest first, then those of your
-  compilations ("Various"); at most 5 per song, about 1.5 seconds apart. Also when you open the record on the page,
+  compilations ("Various"); at most 5 per song, about 1.5 seconds apart. When a song is found on one of your records,
+  your other records by that artist whose tracklist was not read yet are read too (at most 5, not the compilations), so
+  a song on two of them is placed by the order you play. Also when you open the record on the page,
   when *Played* shows a play of it, when you link a track to it or add it with *Add to Discogs…*, and for a record you also entered yourself (to merge the two).
   Once read it is kept. Until then *My records* says "tracklist read when it plays or when you open it".
 - A record you added on Discogs today is picked up by itself: when a recognized track is on none
@@ -93,7 +95,9 @@ Playing a record you have not added to Discogs (new, borrowed, a friend's)? Afte
 that are on none of your records, the provider searches Discogs for vinyl records with those titles together (the
 titles only: no audio, nothing about you) and reads the tracklists of the best few. Short, common titles can drown in
 other records ("Another Love", "I Know"): when none of the records found has the tracks one after the other, one more
-search adds the artist. (Not first, because compilations are credited to "Various".) Every record
+search adds the artist. (Not first, because compilations are credited to "Various".) When nothing is found for all
+the titles together, the oldest may be another record's (you changed records): then the newest titles alone are
+searched again (with MusicBrainz this needs no new request). Every record
 that has the two tracks one after the other on one side is kept as a candidate.
 
 When a record the search found is **in your collection** (the same pressing, or one with the same artist and title)

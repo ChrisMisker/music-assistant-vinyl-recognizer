@@ -118,7 +118,10 @@ and runs lighter on small hardware.
   already plays longer than its known length is checked until the service confirms it still plays (usually one
   request; it may be another edit, or the wrong name). A song with no known length at all is checked every 30 seconds
   from 90 seconds in, while it plays (with Shazam only; a few requests per song). When a record guess finds a record that is in your collection but not read yet, its
-  tracklist is read (at most two copies; no extra search). Opening *Probable records* reads those
+  tracklist is read (at most two copies; no extra search). When a song is found on one of your records, your other
+  records by that artist whose tracklist was not read yet are read too (at most 5; each tracklist still only once).
+  When a record guess finds nothing for all the titles heard, the newest titles are searched again (with Discogs: one
+  more search and its records; with MusicBrainz: no new request). Opening *Probable records* reads those
   records from Discogs (at most 10 at a time, like *Played*); saving an older guess reads it again from Discogs or
   MusicBrainz. Stored: for a play on a guessed record, that record's web page and artist (in the play's details).
   Each play also stores whether it was cut short (in the play's details). The log has a few new lines (an answer

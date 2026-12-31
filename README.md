@@ -222,7 +222,8 @@ What is **sent**, and to whom:
 - **Discogs** (only with a token): the **list of your records** is read once a day; also when a recognized track
   is on none of your records (a record added today), at most once every 10 minutes. A record's **tracklist** is
   requested only when it is needed: when a recognized song is on none of the tracklists read so far, those of your
-  records by its artist, then of your compilations (at most 5 per song); when you open the record on the page, link a
+  records by its artist, then of your compilations (at most 5 per song); when a song is found on one of your records,
+  your other records by that artist whose tracklist was not read yet (at most 5); when you open the record on the page, link a
   track to it, see a play of it in *Played* or add it to Discogs there; or when you also entered that record yourself. So Discogs can tell which of
   your records you may be playing, not which song. Before a record's names and cover are shown, Discogs is asked again if the
   copy is older than 6 hours (Discogs' rule). **Guessing a record**: see the next point.
@@ -231,7 +232,8 @@ What is **sent**, and to whom:
   token their **titles** go to the Discogs search, and only when the titles alone find no record with them in a row
   a second search adds the **artist**; without a token their **artist and title** go to
   [MusicBrainz](https://musicbrainz.org) (no account). Never audio. At most one search a minute and 12 an hour (each
-  one or two requests), plus the tracklists of the best few records; when one of them is in your Discogs collection,
+  one or two requests; with Discogs a few more when the oldest titles turn out to be another record's, then the newest
+  ones are searched again), plus the tracklists of the best few records; when one of them is in your Discogs collection,
   the tracklist of your copy too (at most two, no extra search). Covers of records found on MusicBrainz come from the Cover Art Archive.
   MusicBrainz is asked through Music Assistant's own MusicBrainz connection (Music Assistant's MusicBrainz mirror,
   with its cache); only when that is not available, musicbrainz.org directly. When no record is found, the order you
